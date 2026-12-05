@@ -74,8 +74,8 @@ read from `vendor/glue/ue_abi.h` (2), `loaderStyle: global-module`, the git sha,
 fetched libraries, the main link flags and the files' checksums. The frontend's build validates it.
 
 - **Threads.** The engine runs on a pthread (`-sPROXY_TO_PTHREAD`, `PTHREAD_POOL_SIZE=4`) and `#canvas` is
-  transferred to it. NSDLViewport creates the WebGL context itself (`emscripten_webgl_create_context`; WebGL 2,
-  or WebGL 1 with `-WEBGL=1` or where WebGL 2 is missing) and presents each frame with
+  transferred to it. NSDLViewport creates the WebGL context itself (`emscripten_webgl_create_context`; WebGL 2
+  only, `-sMIN_WEBGL_VERSION=2`; without it SoftDrv draws instead) and presents each frame with
   `emscripten_webgl_commit_frame` under `-sOFFSCREEN_FRAMEBUFFER`; SDL2 keeps the window and input. SoftDrv
   draws into a driver-owned framebuffer that the viewport blits through a 2D context.
 - **Frame loop.** `MainLoop` (`Source/Unreal/Src/SDLLaunch.cpp`) returns to the worker's event loop every frame,
@@ -93,7 +93,7 @@ fetched libraries, the main link flags and the files' checksums. The frontend's 
   `ue_exec_command`, which runs a console command and returns its output.
 - **Rendering.** NOpenGLESDrv runs its GLES2 calls on WebGL 2. Its antialiasing (`NumAASamples`) is a
   multisampled replacement for Emscripten's emulated back buffer (`msaa-backbuffer.js`), resolved at the present
-  and before any read of framebuffer 0; WebGL 1 has none. `Source/Unreal/offscreen-depth24.sh` rewrites the
+  and before any read of framebuffer 0. `Source/Unreal/offscreen-depth24.sh` rewrites the
   emitted loader so that emulated framebuffer has 24-bit depth and a stencil, and fails the build if the
   expected rewrites are not found.
 - **Exceptions.** The engine's objects are compiled without exception support, so on the web a throw is never
