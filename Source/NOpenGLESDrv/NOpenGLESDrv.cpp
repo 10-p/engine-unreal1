@@ -209,14 +209,14 @@ UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport )
 	}
 
 #ifdef __EMSCRIPTEN__
-	// Antialiasing is a multisampled emulated back buffer (msaa-backbuffer.js), which needs WebGL 2 (multisampled
-	// renderbuffers); requested or released on every Init, since a context outlives a device.
+	// Antialiasing is a multisampled emulated back buffer (msaa-backbuffer.js); requested or released on every Init,
+	// since a context outlives a device.
 	{
 		const INT Got = ufront_backbuffer_samples( NumAASamples > 1 ? NumAASamples : 0 );
 		if( Got > 1 )
 			debugf( "GLES2: antialiasing %dx (multisampled back buffer)", Got );
 		else if( NumAASamples > 1 )
-			debugf( "GLES2: antialiasing (%d samples) unavailable on this context (WebGL 1)", NumAASamples );
+			debugf( "GLES2: antialiasing (%d samples) unavailable on this context", NumAASamples );
 		else
 			debugf( "GLES2: antialiasing off" );
 	}

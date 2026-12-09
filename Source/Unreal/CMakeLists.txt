@@ -131,11 +131,10 @@ if(EMSCRIPTEN)
     "SHELL:--js-library ${CMAKE_SOURCE_DIR}/../vendor/glue/wasmfs-shim.js"
     # Emscripten's canvas resize with the viewport read guarded: a lost WebGL context answers it with null.
     "SHELL:--js-library ${CMAKE_SOURCE_DIR}/../vendor/glue/webgl-shim.js"
-    # WebGL 2 (NOpenGLESDrv's GLES2 calls run on it unchanged), for the multisampled emulated back buffer
-    # (msaa-backbuffer.js: ufront_backbuffer_samples) that is NOpenGLESDrv's antialiasing; WebGL 1 stays the fallback
-    # of a browser without WebGL 2 (NSDLViewport.cpp).
+    # WebGL 2 only (NOpenGLESDrv's GLES2 calls run on it unchanged), for the multisampled emulated back buffer
+    # (msaa-backbuffer.js: ufront_backbuffer_samples) that is NOpenGLESDrv's antialiasing (NSDLViewport.cpp).
     -sMAX_WEBGL_VERSION=2
-    -sMIN_WEBGL_VERSION=1
+    -sMIN_WEBGL_VERSION=2
     "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/msaa-backbuffer.js"
   )
   if(UE_WEB_PERF)

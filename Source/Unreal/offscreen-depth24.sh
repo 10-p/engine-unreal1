@@ -6,7 +6,7 @@
 # whatever the context's depth/stencil attributes say. NOpenGLESDrv draws into framebuffer 0, and with its
 # 1..65k frustum 16 bits of depth are whole units of z at mid distance: surfaces trade places in bands as the
 # player moves. This rewrites the emitted loader so the renderbuffer is DEPTH_STENCIL (D24S8 on every desktop
-# implementation; valid on WebGL 1 and 2) on the DEPTH_STENCIL_ATTACHMENT. The literals are Emscripten's GL
+# implementation) on the DEPTH_STENCIL_ATTACHMENT. The literals are Emscripten's GL
 # enums in decimal, as -O2 emits them; the counts are asserted so a toolchain change fails the build. Runs
 # POST_BUILD on SDLLaunch.js (the minified and the -g loader spell them the same, up to a space).
 #
