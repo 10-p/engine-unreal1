@@ -116,6 +116,7 @@ CORE_API extern DWORD					GProcessorCount;
 CORE_API extern DWORD					GPhysicalMemory;
 CORE_API extern UBOOL					GIsEditor;
 CORE_API extern UBOOL					GIsClient;
+CORE_API extern UBOOL					GIsRemoteClient;
 CORE_API extern UBOOL					GIsServer;
 CORE_API extern UBOOL					GIsCriticalError;
 CORE_API extern UBOOL					GIsStarted;
@@ -187,8 +188,8 @@ inline FArchive& operator<<( FArchive& Ar, TArray<T>& A )
 		// Load array.
 		A.Empty();
 		Ar << AR_INDEX(A.ArrayMax);
-		A.Realloc( sizeof(T) );
 		Ar.ValidCount( A.ArrayMax );
+		A.Realloc( sizeof(T) );
 		for( INT i=0; i<A.ArrayMax; i++ )
 			Ar << *new(A)T;
 		check(A.ArrayNum==A.ArrayMax);

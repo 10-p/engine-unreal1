@@ -371,6 +371,7 @@ UBOOL UGameEngine::Browse( FURL URL, char* Error256 )
 		guard(FailedURL);
 		debugf( NAME_Log, LocalizeError("AbortToEntry") );
 		GLevel = GEntry;
+		GIsRemoteClient = 0;
 		GLevel->GetLevelInfo()->LevelAction = LEVACT_None;
 		check(Client && Client->Viewports.Num());
 		MatchViewportsToActors( Client, GLevel, URL );
@@ -637,6 +638,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, char* Err
 
 	// Handle pending level.
 	guard(ActivatePending);
+	GIsRemoteClient = Pending!=NULL;
 	if( Pending )
 	{
 		check(Pending==GPendingLevel);

@@ -381,6 +381,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   `[Engine.GameEngine] AllowNetCheats=True`; each use logs a `Cheat:` line. `[Engine.GameEngine]
   FpsLogSeconds=<s>` or `FPSLOG <s>` logs an `FPS:` line every `<s>` seconds.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache.
+- **Playing on a server.** While the level comes from a remote server (`GIsRemoteClient`), `RELAUNCH` is not available.
+  An address outside the game opens only when it is http or https, on any level.
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the

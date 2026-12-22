@@ -234,6 +234,11 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
+		if( GIsRemoteClient )
+		{
+			Out->Logf( "RELAUNCH is not available while playing on a server." );
+			return 1;
+		}
 		Out->Logf( "Relaunch: %s", Cmd );
 #ifdef PLATFORM_WIN32
 		char ThisFile[256];
@@ -1073,11 +1078,6 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 	guard(appLaunchURL);
 	Error256[0]=0;
 	debugf( NAME_Log, "LaunchURL %s", URL );
-#ifdef PLATFORM_WIN32
-	INT Code = (INT)(PTRINT)ShellExecute(NULL,"open",URL,Parms,"",SW_SHOWNORMAL);
-	if( Code<=32 )
-		appSprintf( Error256, LocalizeError("UrlFailed") );
-#endif
 
 	// A web address only: anything else names a program or a file.
 	if( appStrnicmp( URL, "http://", 7 )!=0 && appStrnicmp( URL, "https://", 8 )!=0 )
@@ -1085,6 +1085,11 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 		appSprintf( Error256, LocalizeError("UrlFailed") );
 		return;
 	}
+#ifdef PLATFORM_WIN32
+	INT Code = (INT)(PTRINT)ShellExecute(NULL,"open",URL,Parms,"",SW_SHOWNORMAL);
+	if( Code<=32 )
+		appSprintf( Error256, LocalizeError("UrlFailed") );
+#endif
 	unguard;
 }
 
@@ -1103,12 +1108,12 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 	if( strlen(In)>4 && stricmp( In + strlen(In) - (sizeof(DLLEXT)-1), DLLEXT )==0 )
 		return 0;
 
+	// Out holds 256 characters: a longer path is cut, and names no file.
 	// Try file as specified.
 	appStrncpy( Out, In, 256 );
 	if( appFSize( Out ) >= 0 )
 		return 1;
 
-	// Out holds 256 characters: a longer path is cut, and names no file.
 	// Try all of the predefined paths.
 	for( DWORD i=0; i<ARRAY_COUNT(GSys->Paths)+(Guid!=NULL); i++ )
 	{

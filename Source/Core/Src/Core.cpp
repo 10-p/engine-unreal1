@@ -32,6 +32,7 @@ CORE_API DWORD GProcessorCount=1;
 CORE_API DWORD GPhysicalMemory=16384*1024;
 CORE_API UBOOL GIsEditor=0;
 CORE_API UBOOL GIsClient=0;
+CORE_API UBOOL GIsRemoteClient=0;	// Whether the level played is a remote server's: its script may not start programs here.
 CORE_API UBOOL GIsServer=0;
 CORE_API UBOOL GIsCriticalError=0;
 CORE_API UBOOL GIsStarted=0;
