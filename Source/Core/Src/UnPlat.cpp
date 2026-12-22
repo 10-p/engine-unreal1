@@ -1078,6 +1078,13 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 	if( Code<=32 )
 		appSprintf( Error256, LocalizeError("UrlFailed") );
 #endif
+
+	// A web address only: anything else names a program or a file.
+	if( appStrnicmp( URL, "http://", 7 )!=0 && appStrnicmp( URL, "https://", 8 )!=0 )
+	{
+		appSprintf( Error256, LocalizeError("UrlFailed") );
+		return;
+	}
 	unguard;
 }
 
@@ -1097,10 +1104,11 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 		return 0;
 
 	// Try file as specified.
-	strcpy( Out, In );
+	appStrncpy( Out, In, 256 );
 	if( appFSize( Out ) >= 0 )
 		return 1;
 
+	// Out holds 256 characters: a longer path is cut, and names no file.
 	// Try all of the predefined paths.
 	for( DWORD i=0; i<ARRAY_COUNT(GSys->Paths)+(Guid!=NULL); i++ )
 	{
@@ -1111,20 +1119,20 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 		{
 			if( *GSys->Paths[i]==0 )
 				continue;
-			strcpy( Temp, PATH(GSys->Paths[i]) );
+			appStrncpy( Temp, PATH(GSys->Paths[i]), 256 );
 			Ext = appStrstr(Temp,"*");
 			if( Ext )
 				*Ext++ = 0;
-			strcpy( Out, Temp );
-			strcat( Out, In );
+			appStrncpy( Out, Temp, 256 );
+			appStrncat( Out, In, 256 );
 		}
 		else
 		{
-			strcpy( Temp, PATH(GSys->CachePath) );
-			strcat( Temp, PATH_SEPARATOR );
+			appStrncpy( Temp, PATH(GSys->CachePath), 256 );
+			appStrncat( Temp, PATH_SEPARATOR, 256 );
 			Ext = GSys->CacheExt;
-			strcpy( Out, Temp );
-			strcat( Out, Guid->String(Temp) );
+			appStrncpy( Out, Temp, 256 );
+			appStrncat( Out, Guid->String(Temp), 256 );
 		}
 
 		// Check for file.
@@ -1132,7 +1140,7 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 		Found = (appFSize(Out)>=0);
 		if( !Found && Ext )
 		{
-			strcat( Out, Ext );
+			appStrncat( Out, Ext, 256 );
 			Found = (appFSize( Out )>=0);
 		}
 		if( Found )

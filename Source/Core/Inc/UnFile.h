@@ -314,9 +314,29 @@ CORE_API FLOAT appAtof( const char* Str );
 CORE_API INT appStrtoi( const char* Start, char** End, INT Base );
 CORE_API void appQsort( void* Base, INT num, INT width, int(CDECL *compare)(const void* A, const void* B ) );
 CORE_API INT appStrnicmp( const char* A, const char* B, INT Count );
-CORE_API INT appSprintf( char* Dest, const char* Fmt, ... );
-CORE_API INT appGetVarArgs( char* Dest,const char*Fmt, va_list va);
 CORE_API void appMemswap( void* Ptr1, void* Ptr2, DWORD Size );
+
+// Formats into Dest, which holds Count characters: longer text is cut. Returns the length written.
+CORE_API INT appVsnprintf( char* Dest, INT Count, const char* Fmt, va_list Args );
+
+// Formats into an array, cutting the text at the array's size.
+template<INT N> INT VARARGS appSprintf( char (&Dest)[N], const char* Fmt, ... )
+{
+	va_list Args;
+	va_start( Args, Fmt );
+	INT Result = appVsnprintf( Dest, N, Fmt, Args );
+	va_end( Args );
+	return Result;
+}
+// Formats through a pointer to at least 256 characters.
+template<class T> INT VARARGS appSprintf( T* const& Dest, const char* Fmt, ... )
+{
+	va_list Args;
+	va_start( Args, Fmt );
+	INT Result = appVsnprintf( Dest, 256, Fmt, Args );
+	va_end( Args );
+	return Result;
+}
 
 //
 // Case insensitive string hash function.

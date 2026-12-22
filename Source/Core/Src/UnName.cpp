@@ -67,7 +67,7 @@ FName::FName( const char* Name, EFindName FindType )
 	// Form a valid name by discarding any invalid characters.
 	char ValidName[NAME_SIZE];
 	INT Count=0;
-	while( *Name && Count<NAME_SIZE )
+	while( *Name && Count<NAME_SIZE-1 )
 	{
 		ValidName[Count++] = *Name;
 		Name++;

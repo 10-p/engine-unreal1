@@ -240,9 +240,9 @@ const char* UObject::GetPathName( UObject* StopParent, char* Str ) const
 		if( Parent!=StopParent )
 		{
 			Parent->GetPathName( StopParent, Result );
-			appStrcat( Result, "." );
+			appStrncat( Result, ".", 256 );
 		}
-		appStrcat( Result, GetName() );
+		appStrncat( Result, GetName(), 256 );
 	}
 	else appSprintf( Result, "None" );
 
@@ -265,7 +265,7 @@ const char* UObject::GetFullName( char* Str ) const
 	if( this )
 	{
 		appSprintf( Result, "%s ", GetClassName() );
-		GetPathName( NULL, Result + appStrlen( Result ) );
+		appStrncat( Result, GetPathName(), 256 );
 	}
 	else
 	{
@@ -1692,7 +1692,7 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 
 			// Resolve package name from filename.
 			char Tmp[256], *T=Tmp;
-			appStrcpy( Tmp, InFilename );
+			appStrncpy( Tmp, InFilename, ARRAY_COUNT(Tmp) );
 			while( 1 )
 			{
 				if( appStrchr(T,'\\') )
@@ -1809,8 +1809,7 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 	while( appStrchr(InName,'.') )
 	{
 		char PartialName[256];
-		appStrcpy( PartialName, InName );
-		*appStrchr( PartialName, '.' ) = 0;
+		appStrncpy( PartialName, InName, Min<INT>( ARRAY_COUNT(PartialName), appStrchr(InName,'.')-InName+1 ) );
 		if( Create )
 		{
 			InPackage = CreatePackage( InPackage, PartialName );
@@ -1824,6 +1823,7 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 		InName = appStrchr(InName,'.')+1;
 	}
 	return 1;
+		// A package part longer than the buffer is cut: no package has that name.
 	unguard;
 }
 

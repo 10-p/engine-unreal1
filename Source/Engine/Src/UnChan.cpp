@@ -925,6 +925,7 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 		APlayerPawn* Pawn = (APlayerPawn*)Actor;
 		Pawn->Role        = ROLE_AutonomousProxy;
 		Pawn->ShowFlags   = SHOW_Backdrop | SHOW_Actors | SHOW_Menu | SHOW_PlayerCtrl | SHOW_RealTime;
+						Mark.Pop();
 		Pawn->RendMap	  = REN_DynLight;
 		Pawn->SetPlayer( Viewport );
 		Actor->XLevel->Engine->Client->Viewports(0)->Input->ResetInput();

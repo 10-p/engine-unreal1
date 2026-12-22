@@ -47,8 +47,12 @@ struct FResolveInfo
 	char    Error   [256];
 	FResolveInfo( const char* InHostName )
 	{	
-		appStrcpy( HostName, InHostName );
+		appStrncpy( HostName, InHostName, ARRAY_COUNT(HostName) );
 		*Error = 0;
+		ThreadId = 0;
+		// Longer than a host name can be: failed, without asking the resolver.
+		if( appStrlen(InHostName) >= ARRAY_COUNT(HostName) )
+			appSprintf( Error, "Can't find host %s", HostName );
 	}
 };
 #ifdef PLATFORM_WIN32
@@ -494,7 +498,7 @@ UBOOL UTcpNetDriver::Init( UBOOL Connect, FNetworkNotify* InNotify, FURL& URL, c
 		{
 			// Create thread to resolve the address.
 			GetServerConnection()->ResolveInfo = new FResolveInfo( *URL.Host );
-			appThreadSpawn(
+			if( !*GetServerConnection()->ResolveInfo->Error ) appThreadSpawn(
 				ResolveThreadEntry,
 				(void*)GetServerConnection()->ResolveInfo,
 				"ResolveThread",

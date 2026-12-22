@@ -177,7 +177,7 @@ void UPendingLevel::NotifyReceivedText( UNetConnection* Connection, const char* 
 	{
 		// Dependency information.
 		FPackageInfo& Info = Connection->Driver->Map( Connection->Driver->Map.AddItem( FPackageInfo(NULL) ) );
-		char PackageName[NAME_SIZE];
+		char PackageName[NAME_SIZE]="";
 		Parse( Text, "GUID=", Info.Guid );
 		Parse( Text, "SIZE=", Info.FileSize );
 		Parse( Text, "FLAGS=", Info.PackageFlags );

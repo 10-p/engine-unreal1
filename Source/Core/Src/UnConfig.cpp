@@ -132,7 +132,10 @@ UBOOL FConfigFile::GetSection( const char* Section, char* Out, INT OutLen )
 		const char* Val = It.GetCurrent().Val;
 		if( ( End - Out ) + appStrlen( Key ) + 1 + appStrlen( Val ) + 1 >= OutLen )
 			break;
-		End += appSprintf( End, "%s=%s", Key, Val ) + 1;
+		appStrcpy( End, Key );
+		appStrcat( End, "=" );
+		appStrcat( End, Val );
+		End += appStrlen( End ) + 1;
 	}
 
 	*End++ = '\0';
