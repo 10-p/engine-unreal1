@@ -305,6 +305,11 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 				Channel->Close();
 			}
 		}
+		// A client's channels must not keep an actor that is gone.
+		if( NetDriver->ServerConnection )
+			for( FTypedChannelIterator<FActorChannel> It(NetDriver->ServerConnection); It; ++It )
+				if( It->Actor==ThisActor )
+					It->Actor = NULL;
 	}
 	unguard;
 

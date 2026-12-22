@@ -647,8 +647,8 @@ FActorChannel::~FActorChannel()
 	if( Connection->Driver->ServerConnection )
 	{
 		check(!Actor || Actor->IsValid());
-		check(Level);
-		check(Level->IsValid());
+		check(!Actor || Level);	// A channel refused while the level is still pending has neither.
+		check(!Level || Level->IsValid());
 		check(Connection);
 		check(Connection->IsValid());
 		check(Connection->Driver);
@@ -675,13 +675,26 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 		guard(InitialClientActor);
 
 		// Read class.
-		UObject* Object;
+		UObject* Object=NULL;
 		Bunch << Object;
 		Actor = Cast<AActor>( Object );
+		if( Actor && ((!Actor->bStatic && !Actor->bNoDelete) || Actor->XLevel!=Level) )
+		{
+			// A server names only the level's own lasting actors; others it describes by their class.
+			debugf( NAME_DevNet, "Received invalid actor %s", Actor->GetFullName() );
+			Actor = NULL;
+			return;
+		}
 		if( Actor==NULL )
 		{
 			// Transient actor.
 			UClass* ActorClass = Cast<UClass>( Object );
+			if( Bunch.Overflowed || !Level || !ActorClass || !ActorClass->IsChildOf(AActor::StaticClass) )
+			{
+				// Names no actor class: a bad bunch.
+				debugf( NAME_DevNet, "Received invalid actor class" );
+				return;
+			}
 #if CHECK_ALL
 			check(ActorClass);
 			check(ActorClass->IsChildOf(AActor::StaticClass));
@@ -694,6 +707,11 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 			check(Actor->Role<ROLE_Authority);
 			check(Actor->RemoteRole==ROLE_Authority);
 #endif
+			if( !Actor )
+			{
+				debugf( NAME_DevNet, "Actor not spawned for new channel" );
+				return;
+			}
 		}
 		debugfSlow( NAME_DevNetTraffic, "      Net spawn %s:", Actor->GetFullName() );
 		unguard;
@@ -762,8 +780,8 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 				EvalStack.Step( Actor, Val );
 				Exchange(Actor->Role,Actor->RemoteRole);
 
-				// Skip if no replication is desired.
-				if( !*(DWORD*)Val )
+				// Skip if no replication is desired, or the actor is not the sender's.
+				if( !*(DWORD*)Val || !Actor->bNetOwner )
 				{
 					debugf( NAME_DevNet, "Received unwanted property value %s in %s", *PropertyName, Actor->GetFullName() );
 					Bunch.Overflowed = 1;
@@ -787,6 +805,11 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 			Bunch << PropertyName;
 		}
 		unguard;
+
+		// An owner chain that comes back to the actor would never end.
+		for( AActor* Top=Actor->Owner; Top; Top=Top->Owner )
+			if( Top==Actor )
+				{Actor->Owner = NULL; break;}
 
 		// Handle changed properties.
 		guard(AssimilateChanges);
@@ -817,31 +840,42 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 		if( Actor->bCollideActors!= OldCollision )
 		{
 			Actor->SetCollision( OldCollision, Actor->bBlockActors, Actor->bBlockPlayers );
+			if( !Actor )
+				return;
 		}
 		if( Actor->CollisionRadius!=OldRadius || Actor->CollisionHeight!=OldHeight )
 		{
 			Actor->SetCollisionSize( OldRadius, OldHeight );
+			if( !Actor )
+				return;
 		}
 		if( Actor->Location!=SavedLocation )
 		{
 			//!! FIXME - teleport causes based actors to be lost. OK for network?
 			Level->FarMoveActor( Actor, SavedLocation, 0, 1 );
+			if( !Actor )
+				return;
 		}
 		if( Actor->Rotation!=SavedRotation )
 		{
 			FCheckResult Hit;
 			//!!teleport
 			Level->MoveActor( Actor, FVector(0,0,0), SavedRotation, Hit, 0, 0, 0, 1 );
+			if( !Actor )
+				return;
 		}
 		if( Actor->Base!=SavedBase )
 		{
 			// Base changed.
 			Exchange( Actor->Base, SavedBase );
 			Actor->eventBump( SavedBase );
-			if( SavedBase )
+			if( SavedBase && Actor )
 				SavedBase->eventBump( Actor );
-			Actor->SetBase( SavedBase );
+			if( Actor )
+				Actor->SetBase( SavedBase );
 		}
+		if( !Actor )
+			return;	// The script run by the changes destroyed the actor.
 		Actor->bJustTeleported=0;
 		unguard;
 
@@ -874,9 +908,9 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 				BYTE Buffer[MAX_CONST_SIZE], *Val=Buffer;
 				EvalStack.Step( Actor, Val );
 				Exchange(Actor->Role,Actor->RemoteRole);
-				if( !*(DWORD*)Val )
+				if( !*(DWORD*)Val || !Actor->bNetOwner )
 				{
-					debugf( NAME_DevNet, "Received unwanted function %s in ", *Message, Actor->GetFullName() );
+					debugf( NAME_DevNet, "Received unwanted function %s in %s", *Message, Actor->GetFullName() );
 					Ignore = 1;
 				}
 				unguard;
@@ -891,6 +925,7 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 					if( !Bunch.ReceiveProperty( *It, Parms, NULL ) )
 					{
 						debugf( NAME_DevNet, "Received invalid property value %s", It->GetName() );
+						Mark.Pop();
 						return;
 					}
 				}
@@ -898,6 +933,10 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 			if( !Ignore )
 				Actor->ProcessEvent( Function, Parms );
 			Mark.Pop();
+
+			// The call may have destroyed the actor, which took it from this channel.
+			if( !Actor )
+				return;
 			Bunch << PropertyName;
 			unguard;
 		}
@@ -925,7 +964,6 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 		APlayerPawn* Pawn = (APlayerPawn*)Actor;
 		Pawn->Role        = ROLE_AutonomousProxy;
 		Pawn->ShowFlags   = SHOW_Backdrop | SHOW_Actors | SHOW_Menu | SHOW_PlayerCtrl | SHOW_RealTime;
-						Mark.Pop();
 		Pawn->RendMap	  = REN_DynLight;
 		Pawn->SetPlayer( Viewport );
 		Actor->XLevel->Engine->Client->Viewports(0)->Input->ResetInput();
@@ -1156,7 +1194,7 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 		if( Bunch.Header.DataSize>0 )
 		{
 			// Receiving spooled file data.
-			if( Transfered==0 )
+			if( Transfered==0 && !File )
 			{
 				// Open temporary file initially.
 				debugf( NAME_DevNet, "Receiving package '%s'", Info.Parent->GetName() );
@@ -1193,7 +1231,7 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			// Finished transfer.
 			char Dest[256], GuidString[64];
 			appSprintf( Dest, "%s\\%s.uxx", GSys->CachePath, Info.Guid.String(GuidString) );
-			if( Transfered==0 && !File )
+			if( Transfered==0 )
 			{
 				appSprintf( Error, LocalizeError("NetRefused"), Info.Parent->GetName() );
 			}
@@ -1270,7 +1308,6 @@ void FFileChannel::Tick()
 {
 	guard(FFileChannel::Tick);
 	FChannel::Tick();
-	FPackageMap& Map = Connection->Driver->Map;
 	while( File && !OpenedLocally && IsNetReady(1) )
 	{
 		// Sending.
@@ -1317,6 +1354,7 @@ FFileChannel::~FFileChannel()
 char* FFileChannel::Describe( char* String256 )
 {
 	guard(FFileChannel::Describe);
+	FPackageMap& Map = Connection->Driver->Map;
 	char Extra256[256];
 	appSprintf
 	(

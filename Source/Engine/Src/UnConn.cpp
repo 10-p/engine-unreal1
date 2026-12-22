@@ -369,6 +369,7 @@ UNetConnection::UNetConnection( UNetDriver* InDriver )
 ,	QueuedBytes			( 0 )
 ,	OutNum				( 0 )
 ,	URL					()
+,	LoggedIn			( 0 )
 {
 	guard(UNetConnection::UNetConnection);
 
