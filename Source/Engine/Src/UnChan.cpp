@@ -1192,7 +1192,7 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			// Finished transfer.
 			char Dest[256], GuidString[64];
 			appSprintf( Dest, "%s\\%s.uxx", GSys->CachePath, Info.Guid.String(GuidString) );
-			if( Transfered==0 )
+			if( Transfered==0 && !File )
 			{
 				appSprintf( Error, LocalizeError("NetRefused"), Info.Parent->GetName() );
 			}
@@ -1224,10 +1224,10 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 	}
 	else
 	{
-		// Request to send a file.
+		// Request to send a file. A channel serves one at a time: another one while it sends is refused.
 		FGuid Guid;
 		Bunch << Guid;
-		if( !Bunch.Overflowed )
+		if( !Bunch.Overflowed && !File )
 		{
 			for( int i=0; i<Connection->Driver->Map.Num(); i++ )
 			{
@@ -1250,7 +1250,14 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			}
 		}
 
-		// Illegal request; refuse it and send a zero-length bunch.
+		// Illegal request; stop any transfer, refuse it and send a zero-length bunch.
+		if( File )
+		{
+			appFclose( File );
+			File = NULL;
+		}
+		if( !IsNetReady(1) )
+			return;
 		debugf( NAME_DevNet, LocalizeError("NetInvalid") );
 		FOutBunch Bunch( this );
 		Bunch.Header.ChIndex |= CHF_Reliable;
@@ -1262,7 +1269,7 @@ void FFileChannel::Tick()
 {
 	guard(FFileChannel::Tick);
 	FChannel::Tick();
-	FPackageInfo& Info = Connection->Driver->Map( PackageIndex );
+	FPackageMap& Map = Connection->Driver->Map;
 	while( File && !OpenedLocally && IsNetReady(1) )
 	{
 		// Sending.
@@ -1309,7 +1316,6 @@ FFileChannel::~FFileChannel()
 char* FFileChannel::Describe( char* String256 )
 {
 	guard(FFileChannel::Describe);
-	FPackageInfo& Info = Connection->Driver->Map( PackageIndex );
 	char Extra256[256];
 	appSprintf
 	(
@@ -1318,7 +1324,7 @@ char* FFileChannel::Describe( char* String256 )
 		Filename,
 		OpenedLocally ? "Received" : "Sent",
 		Transfered,
-		Info.FileSize,
+		Map.IsValidIndex(PackageIndex) ? Map(PackageIndex).FileSize : 0,
 		FChannel::Describe( Extra256 )
 	);
 	return String256;
