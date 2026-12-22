@@ -611,6 +611,7 @@ FActorChannel::FActorChannel( UNetConnection* InConnection, INT InChannelIndex, 
 ,	Recent			( NULL )
 ,	RelevantTime	( Connection->Driver->Time )
 ,	LastUpdateTime	( Connection->Driver->Time - Connection->Driver->SpawnPrioritySeconds )
+,	Broken			( 0 )
 {
 	guard(FActorChannel::FActorChannel);
 	unguard;
@@ -668,6 +669,8 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 {
 	guard(FActorChannel::ReceivedBunch);
 	check(State==UCHAN_Open);
+	if( Broken )
+		return;
 
 	// Initialize client if first time through.
 	if( Actor == NULL )
@@ -682,7 +685,8 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 		{
 			// A server names only the level's own lasting actors; others it describes by their class.
 			debugf( NAME_DevNet, "Received invalid actor %s", Actor->GetFullName() );
-			Actor = NULL;
+			Actor  = NULL;
+			Broken = 1;
 			return;
 		}
 		if( Actor==NULL )
@@ -693,6 +697,7 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 			{
 				// Names no actor class: a bad bunch.
 				debugf( NAME_DevNet, "Received invalid actor class" );
+				Broken = 1;
 				return;
 			}
 #if CHECK_ALL
@@ -710,6 +715,7 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 			if( !Actor )
 			{
 				debugf( NAME_DevNet, "Actor not spawned for new channel" );
+				Broken = 1;
 				return;
 			}
 		}

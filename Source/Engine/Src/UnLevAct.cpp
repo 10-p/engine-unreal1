@@ -309,7 +309,10 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 		if( NetDriver->ServerConnection )
 			for( FTypedChannelIterator<FActorChannel> It(NetDriver->ServerConnection); It; ++It )
 				if( It->Actor==ThisActor )
-					It->Actor = NULL;
+				{
+					It->Actor  = NULL;
+					It->Broken = 1;
+				}
 	}
 	unguard;
 
