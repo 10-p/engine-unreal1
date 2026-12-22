@@ -2648,7 +2648,12 @@ void UObject::execGetPropertyText( FFrame& Stack, BYTE*& Result )
 			break;
 	UProperty* Property = Cast<UProperty>( Field );
 	if( Property && (Property->GetFlags() & RF_Public) )
-		Property->ExportText( 0, (char*)Result, (BYTE*)this, (BYTE*)this, 1 );
+	{
+		// The result is a string[255].
+		char Temp[4096]="";
+		Property->ExportText( 0, Temp, (BYTE*)this, (BYTE*)this, 1 );
+		appStrncpy( (char*)Result, Temp, 255 );
+	}
 
 	unguardexecSlow;
 }

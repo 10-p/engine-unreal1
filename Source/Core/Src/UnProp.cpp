@@ -226,7 +226,7 @@ void UByteProperty::ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* D
 {
 	guard(UByteProperty::ExportTextItem);
 	if( Enum )
-		appSprintf( ValueStr, "%s", *Enum->Names(*(BYTE*)PropertyValue) );
+		appSprintf( ValueStr, "%s", Enum->Names.IsValidIndex(*(BYTE*)PropertyValue) ? *Enum->Names(*(BYTE*)PropertyValue) : "None" );
 	else
 		appSprintf( ValueStr, "%i", *(BYTE*)PropertyValue );
 	unguard;
