@@ -1618,7 +1618,7 @@ void FObjectManager::SafeLoadError( DWORD LoadFlags, const char* Error, const ch
 	GET_VARARGS( TempStr, Fmt );
 
 	guard(FObjectManager::SafeLoadError);
-	debugf( NAME_Warning, TempStr );
+	debugf( NAME_Warning, "%s", TempStr );
 #ifndef __EMSCRIPTEN__
 	if( LoadFlags & LOAD_Throw     ) appThrowf( "%s", Error   );
 #else
@@ -1891,7 +1891,7 @@ UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const c
 	catch( char* Error )
 	{
 		// Failed.
-		SafeLoadError( LoadFlags, Error, Error );
+		SafeLoadError( LoadFlags, Error, "%s", Error );
 		return NULL;
 	}
 	unguard;
@@ -1997,7 +1997,7 @@ void FObjectManager::EndLoad()
 		}
 		catch( const char* Error )
 		{
-			appErrorf( Error );
+			appErrorf( "%s", Error );
 		}
 	}
 	unguard;
