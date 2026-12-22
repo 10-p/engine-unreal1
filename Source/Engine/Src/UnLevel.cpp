@@ -559,7 +559,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 			{
 				Connection->Logf( "UPGRADE REVISION=%i", NET_REVISION );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
 
@@ -579,7 +579,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 			{
 				Connection->Logf( "FAILURE CHALLENGE" );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
 			char Str[1024]="", Error256[256]="";
@@ -592,7 +592,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 				debugf( NAME_DevNet, "PreLogin failure: %s", Error256 );
 				Connection->Logf( "FAILURE %s", Error256 );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
 			INT RequestedByteLimit;
@@ -632,7 +632,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 				debugf( NAME_DevNet, "Join failure: %s", Error256 );
 				Connection->Logf( "FAILURE %s", Error256 );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 			}
 			else
 			{

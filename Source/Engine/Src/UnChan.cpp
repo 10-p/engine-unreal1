@@ -553,6 +553,8 @@ void FControlChannel::ReceivedBunch( FInBunch& Bunch )
 		if( Bunch.Overflowed )
 			break;
 		Connection->Driver->Notify->NotifyReceivedText( Connection, Text );
+		if( Connection->State==USOCK_Closed )
+			break;
 	}
 	unguard;
 }
@@ -723,7 +725,7 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 	guard(HandleStream);
 	FName PropertyName;
 	Bunch << PropertyName;
-	while( !Bunch.Overflowed )
+	while( !Bunch.Overflowed && PropertyName!=NAME_None )	// No name: a bad bunch, with nothing to step over.
 	{
 		// Save key properties.
 		FVector   SavedLocation = Actor->Location;
@@ -1288,7 +1290,7 @@ FFileChannel::~FFileChannel()
 	guard(FFileChannel::~FFileChannel);
 	check(Connection);
 	check(Connection->Channels[ChIndex]==this);
-	check(Connection->Driver->Map.IsValidIndex(PackageIndex));
+	check(!OpenedLocally || Connection->Driver->Map.IsValidIndex(PackageIndex)); // A refused request has no package.
 
 	// Cleanup the file.
 	if( File )
