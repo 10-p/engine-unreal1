@@ -1735,7 +1735,23 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 
 		// Create new linker.
 		if( !Result )
+		{
 			Result = new( GetTransientPackage() )ULinkerLoad( InParent, NewFilename, LoadFlags );
+			if( !Result->Success )
+			{
+				// The file's header or tables are bad.
+				delete Result;
+				Result = NULL;
+				char Why[512];
+				appSprintf( Why, LocalizeError("BinaryFormat"), NewFilename );
+#ifdef __EMSCRIPTEN__
+				SafeLoadError( LoadFlags, Why, LocalizeError("FailedLoad"), InParent->GetName(), Why );
+				return NULL;
+#else
+				appThrowf( "%s", Why );
+#endif
+			}
+		}
 
 		// Verify compatibility.
 		if( CompatibleGuid )
@@ -1808,6 +1824,7 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 	// Handle specified packages.
 	while( appStrchr(InName,'.') )
 	{
+		// A package part longer than the buffer is cut: no package has that name.
 		char PartialName[256];
 		appStrncpy( PartialName, InName, Min<INT>( ARRAY_COUNT(PartialName), appStrchr(InName,'.')-InName+1 ) );
 		if( Create )
@@ -1823,7 +1840,6 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 		InName = appStrchr(InName,'.')+1;
 	}
 	return 1;
-		// A package part longer than the buffer is cut: no package has that name.
 	unguard;
 }
 

@@ -177,7 +177,7 @@ inline FArchive& operator<<( FArchive& Ar, TArray<T>& A )
 		Ar << AR_INDEX(A.ArrayNum);
 		if( Ar.IsLoading() )
 		{
-			A.ArrayMax = A.ArrayNum;
+			A.ArrayMax = Ar.ValidCount( A.ArrayNum );
 			A.Realloc( sizeof(T) );
 		}
 		Ar.Serialize( &A(0), A.Num() );
@@ -188,6 +188,7 @@ inline FArchive& operator<<( FArchive& Ar, TArray<T>& A )
 		A.Empty();
 		Ar << AR_INDEX(A.ArrayMax);
 		A.Realloc( sizeof(T) );
+		Ar.ValidCount( A.ArrayMax );
 		for( INT i=0; i<A.ArrayMax; i++ )
 			Ar << *new(A)T;
 		check(A.ArrayNum==A.ArrayMax);

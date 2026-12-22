@@ -73,6 +73,13 @@ public:
 	UBOOL ForServer()	{return ArForServer;}
 	virtual INT Tell()	{return -1;}
 
+	// The bytes a loader has left, as many as an INT counts for other archives.
+	virtual INT BytesLeft() {return 0x7fffffff;}
+
+	// Checks an element count read from a file: an element takes a byte or more, so a count over the bytes left, or
+	// over Max, is bad data and an error.
+	INT ValidCount( INT Count, INT Max=0x7fffffff );
+
 	// Friend archivers.
 	friend FArchive& operator<<( FArchive& Ar, BYTE& B )
 	{

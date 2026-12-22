@@ -57,6 +57,15 @@ void FArchive::String( char* S, INT MaxLength )
 	unguardSlow;
 }
 
+INT FArchive::ValidCount( INT Count, INT Max )
+{
+	guard(FArchive::ValidCount);
+	if( Count<0 || Count>Max || Count>BytesLeft() )
+		appErrorf( "Bad count in file: %i", Count );
+	return Count;
+	unguard;
+}
+
 //
 // Printf-style serialization.
 //
@@ -78,6 +87,8 @@ void FArchive::Printf( const char* Fmt, ... )
 void FArray::Realloc( INT ElementSize )
 {
 	guard(FArray::Realloc);
+	if( ArrayMax<0 || (SQWORD)ArrayMax*ElementSize>MAXINT )
+		appErrorf( "Array too large: %i*%i", ArrayMax, ElementSize );
 	Data = appRealloc( Data, ArrayMax*ElementSize, "FArray" );
 	unguardf(( "%i*%i", ArrayMax, ElementSize ));
 }
@@ -1506,6 +1517,7 @@ CORE_API UBOOL ParseToken( const char*& Str, char* Result, INT MaxLen, UBOOL Use
 				c = *Str;
 				if( !c )
 					break;
+				Str++;
 			}
 			if( (Len+1)<MaxLen )
 				Result[Len++] = c;
@@ -1517,7 +1529,6 @@ CORE_API UBOOL ParseToken( const char*& Str, char* Result, INT MaxLen, UBOOL Use
 	{
 		// Get unquoted string.
 		for( ; *Str && *Str!=' ' && *Str!=9; Str++ )
-				Str++;
 			if( (Len+1)<MaxLen )
 				Result[Len++] = *Str;
 	}

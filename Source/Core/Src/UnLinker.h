@@ -285,6 +285,10 @@ public:
 		Pos = St.SavedPos;
 		unguardSlow;
 	}
+	INT BytesLeft()
+	{
+		return Eof - Pos;
+	}
 	FArchive& Serialize( void* V, INT Length )
 	{
 		INT Count = appFread( V, Length, 1, File );
@@ -428,10 +432,12 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 
 	// Variables.
 	DWORD LoadFlags;
+	UBOOL BadTable;		// Whether the header or a table was found bad while loading them.
 	INT FileSize;
 	CHAR Status[256];
 
-	// Constructor; all errors here throw exceptions which are fully recoverable.
+	// Constructor; all errors here throw exceptions which are fully recoverable, but for a file whose header or tables
+	// are bad: it leaves Success at 0, for GetPackageLinker to report.
 	ULinkerLoad( UObject* InParent, const char* InFilename, DWORD InLoadFlags )
 	:	ULinker( InParent, InFilename )
 	,	FArchiveFileLoad( InFilename )
@@ -459,6 +465,8 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		unguard;
 
 		// Read summary from file.
+		Success = 0;
+		BadTable = 0;
 		guard(LoadSummary);
 		*this << Summary;
 		ArVer = Summary.FileVersion;
@@ -471,10 +479,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		// Check tag.
 		guard(CheckTag);
 		if( Summary.Tag != PACKAGE_FILE_TAG )
-		{
-			GSystem->Warnf( LocalizeError("BinaryFormat"), Filename );
-			throw( LocalizeError("Aborted") );
-		}
+			return;
 		unguard;
 
 		// Validate the summary.
@@ -483,6 +488,15 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 			if( !GSystem->YesNof( LocalizeQuery("OldVersion"), Filename ) )
 				throw( LocalizeError("Aborted") );
 		unguard;
+
+		// The tables must fit the file. The sizes are those of the shortest entry of each table.
+		if
+		(	BadTable
+		||	!TableFits( Summary.NameCount,     Summary.NameOffset,     5  )
+		||	!TableFits( Summary.ImportCount,   Summary.ImportOffset,   4  )
+		||	!TableFits( Summary.ExportCount,   Summary.ExportOffset,   8  )
+		||	!TableFits( Summary.HeritageCount, Summary.HeritageOffset, 16 ) )
+			return;
 
 		// Allocate everything according to summary.
 		ImportMap   .AddZeroed( Summary.ImportCount   );
@@ -540,6 +554,11 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		}
 		unguard;
 
+		// Every index in the tables must name an entry.
+		if( BadTable || !TablesValid() )
+			return;
+		Success = 1;
+
 		// Generate export in-memory info.
 		guard(GenerateExportInfo);
 		for( INT i=0; i<Summary.ExportCount; i++ )
@@ -588,9 +607,53 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 			throw( Error );
 		}
 
-		// Success.
-		Success = 1;
+		unguard;
+	}
 
+	// Whether Count entries of MinSize bytes or more, starting at Offset, fit the file.
+	UBOOL TableFits( INT Count, INT Offset, INT MinSize )
+	{
+		return Count==0 || (Count>0 && Offset>=0 && Offset<=Eof && Count<=(Eof-Offset)/MinSize);
+	}
+
+	// Whether the import and export tables name only entries that exist, no entry is inside itself, an import outside
+	// any other is a package, an imported class is in one, and every object's data is inside the file.
+	UBOOL TablesValid()
+	{
+		guard(ULinkerLoad::TablesValid);
+		INT i, j, Depth;
+		for( i=0; i<ImportMap.Num(); i++ )
+		{
+			FObjectImport& I = ImportMap(i);
+			if( I.PackageIndex>0 || I.PackageIndex<-ImportMap.Num() )
+				return 0;
+			if
+			(	Ver()>=50 && I.PackageIndex==0
+			&&	I.ClassPackage!=NAME_None && I.ClassName!=NAME_None && I.ObjectName!=NAME_None
+			&&	(I.ClassPackage!=NAME_Core || I.ClassName!=NAME_Package) )
+				return 0;
+		}
+		for( i=0; i<ImportMap.Num(); i++ )
+			for( j=ImportMap(i).PackageIndex, Depth=0; j!=0; j=ImportMap(-j-1).PackageIndex )
+				if( ++Depth>ImportMap.Num() )
+					return 0;
+		for( i=0; i<ExportMap.Num(); i++ )
+		{
+			FObjectExport& E = ExportMap(i);
+			if
+			(	E.ClassIndex  <-ImportMap.Num() || E.ClassIndex  >ExportMap.Num()
+			||	E.ParentIndex <-ImportMap.Num() || E.ParentIndex >ExportMap.Num()
+			||	E.PackageIndex<0                || E.PackageIndex>ExportMap.Num()
+			||	(Ver()>=50 && E.ClassIndex<0 && ImportMap(-E.ClassIndex-1).PackageIndex==0)
+			||	E.SerialSize<0
+			||	(E.SerialSize>0 && (E.SerialOffset<0 || E.SerialOffset>Eof-E.SerialSize)) )
+				return 0;
+		}
+		for( i=0; i<ExportMap.Num(); i++ )
+			for( j=ExportMap(i).PackageIndex, Depth=0; j!=0; j=ExportMap(j-1).PackageIndex )
+				if( ++Depth>ExportMap.Num() )
+					return 0;
+		return 1;
 		unguard;
 	}
 
@@ -625,7 +688,10 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 					check(Import.PackageIndex<0);
 					VerifyImport( -Import.PackageIndex-1 );
 					Import.SourceLinker = ImportMap(-Import.PackageIndex-1).SourceLinker;
-					check(Import.SourceLinker);
+#ifndef __EMSCRIPTEN__
+					if( !Import.SourceLinker )
+						appThrowf( LocalizeError("FailedImport"), *Import.ClassName, *Import.ClassPackage, *Import.ObjectName );
+#endif
 					FObjectImport* Top;
 					for
 					(	Top = &Import
@@ -640,6 +706,12 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 				Pkg = GObj.CreatePackage( NULL, *Import._ObjectPackage );
 				Import.SourceLinker = GObj.GetPackageLinker( Pkg, NULL, LOAD_Throw | (LoadFlags & LOAD_Propagate), NULL, NULL );
 			}
+
+#ifdef __EMSCRIPTEN__
+			// A missing package resolves to NULL: its imports stay unresolved.
+			if( !Import.SourceLinker )
+				return;
+#endif
 
 			//caveat: Fast enough, but could be much faster with hashing.
 			UBOOL SafeReplace = 0;
@@ -1009,6 +1081,17 @@ private:
 	}
 
 	// FArchive interface.
+	FArchive& Serialize( void* V, INT Length )
+	{
+		if( !Success && Length>BytesLeft() )
+		{
+			// The header or a table runs past the end of the file.
+			BadTable = 1;
+			appMemset( V, 0, Length );
+			return *this;
+		}
+		return FArchiveFileLoad::Serialize( V, Length );
+	}
 	FArchive& operator<<( UObject*& Object )
 	{
 		guard(ULinkerLoad<<UObject);
@@ -1027,6 +1110,13 @@ private:
 		NAME_INDEX NameIndex;
 		*this << AR_INDEX(NameIndex);
 
+		if( !Success && !NameMap.IsValidIndex(NameIndex) )
+		{
+			// A table names an entry that does not exist.
+			BadTable = 1;
+			Name     = NAME_None;
+			return *this;
+		}
 		if( !NameMap.IsValidIndex(NameIndex) )
 			appErrorf( "Bad name index %i/%i", NameIndex, NameMap.Num() );	
 		Name = NameMap( NameIndex );
