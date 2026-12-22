@@ -117,7 +117,7 @@ class DLL_EXPORT UTcpNetDriver : public UNetDriver
 
 	// UTcpNetDriver interface.
 	UTcpipConnection* GetServerConnection() {return (UTcpipConnection*)ServerConnection;}
-	UBOOL AcceptAddr( sockaddr_in& FromAddr );
+	UBOOL AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened );
 };
 IMPLEMENT_CLASS(UTcpNetDriver);
 
@@ -588,10 +588,10 @@ void UTcpNetDriver::Destroy()
 -----------------------------------------------------------------------------*/
 
 //
-// Counts a new connection from an address. Returns whether it is within the limit; a refusal is logged once per
-// address and minute.
+// Whether an address may open one more connection; a refusal is logged once per address and minute. With Opened it
+// has, and is counted.
 //
-UBOOL UTcpNetDriver::AcceptAddr( sockaddr_in& FromAddr )
+UBOOL UTcpNetDriver::AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened )
 {
 	guard(UTcpNetDriver::AcceptAddr);
 	INT Limit = MaxConnPerIPPerMinute ? MaxConnPerIPPerMinute : DEFAULT_CONN_PER_IP_PER_MINUTE;
@@ -614,7 +614,7 @@ UBOOL UTcpNetDriver::AcceptAddr( sockaddr_in& FromAddr )
 	}
 	if( Found->Count<Limit )
 	{
-		Found->Count++;
+		Found->Count += Opened;
 		return 1;
 	}
 	if( Found->Count==Limit )
@@ -681,8 +681,9 @@ void UTcpNetDriver::Tick()
 		if( Connection==NULL )
 		{
 			// Notify the server that the connection was created.
-			if( Notify->NotifyAcceptingConnection()!=ACCEPTC_Accept || !AcceptAddr(FromAddr) )
+			if( !AcceptAddr(FromAddr,0) || Notify->NotifyAcceptingConnection()!=ACCEPTC_Accept )
 				continue;
+			AcceptAddr( FromAddr, 1 );
 
 			// Create connection.
 			Connection = new UTcpipConnection( this, FromAddr, USOCK_Open, 0 );
