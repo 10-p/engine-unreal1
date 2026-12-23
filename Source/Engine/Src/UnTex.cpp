@@ -723,8 +723,10 @@ void UPalette::Serialize( FArchive& Ar )
 	Super::Serialize( Ar );
 
 	Ar << Colors;
-	if( Ar.IsLoading() && Colors.Num()<NUM_PAL_COLORS )
-		Colors.AddZeroed( NUM_PAL_COLORS-Colors.Num() );	// Any pixel can have any of them.
+	// Any pixel can have any of them. Those that are missing are opaque: the software renderer takes a palette for one of
+	// alpha values if its middle color is not, and black letters are invisible then.
+	while( Ar.IsLoading() && Colors.Num()<NUM_PAL_COLORS )
+		Colors.AddItem( FColor(0,0,0,255) );
 	if( Ar.Ver()<66 )
 		for( INT i=0; i<Colors.Num(); i++ )
 			Colors(i).A = 255;
