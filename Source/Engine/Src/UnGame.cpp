@@ -51,7 +51,7 @@ void UGameEngine::UpdateConnectingMessage()
 		if( GPendingLevel->DemoRecDriver )
 			SetProgress( TEXT(""), *GPendingLevel->URL.Map, 60.0 );
 		else
-			SetProgress( LocalizeProgress("ConnectingText"), *FString::Printf( LocalizeProgress("ConnectingURL"), *GPendingLevel->URL.Host, *GPendingLevel->URL.Map ), 60.0 );
+			SetProgress( LocalizeProgress("ConnectingText"), *FillText( LocalizeProgress("ConnectingURL"), *GPendingLevel->URL.Host, *GPendingLevel->URL.Map ), 60.0 );
 	}
 	unguard;
 }
@@ -155,7 +155,7 @@ void UGameEngine::Init()
 	if( Client )
 	{
 		if( !LoadMap( FURL(TEXT("Entry")), NULL, NULL, Error ) )
-			appErrorf( LocalizeError("FailedBrowse"), TEXT("Entry"), *Error );
+			appErrorf( TEXT("%s"), *FillText( LocalizeError("FailedBrowse"), TEXT("Entry"), *Error ) );
 		Exchange( GLevel, GEntry );
 #ifdef PLATFORM_LOW_MEMORY
 		// Purge unused objects and flush caches.
@@ -183,7 +183,7 @@ void UGameEngine::Init()
 		appStrcpy( Parm, *FURL::DefaultLocalMap );
 	FURL URL( &DefaultURL, Parm, TRAVEL_Partial );
 	if( !URL.Valid )
-		appErrorf( LocalizeError("InvalidUrl"), Parm );
+		appErrorf( TEXT("%s"), *FillText( LocalizeError("InvalidUrl"), Parm ) );
 	UBOOL Success = Browse( URL, NULL, Error );
 
 	// If waiting for a network connection, go into the starting level.
@@ -201,7 +201,7 @@ void UGameEngine::Init()
 			GLevel = GEntry;
 	}
 #else
-		appErrorf( LocalizeError("FailedBrowse"), Parm, *Error );
+		appErrorf( TEXT("%s"), *FillText( LocalizeError("FailedBrowse"), Parm, *Error ) );
 #endif
 
 	// Unreal Gold's two intros take turns, from one start to the next.
@@ -497,7 +497,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 		{
 			// Invalid link.
 			guard(InvalidLink);
-			Error = FString::Printf( LocalizeError("InvalidLink"), *URL.Map );
+			Error = FillText( LocalizeError("InvalidLink"), *URL.Map );
 			unguard;
 			return 0;
 		}
@@ -522,7 +522,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 	{
 		// Unknown URL.
 		guard(UnknownURL);
-		Error = FString::Printf( LocalizeError("InvalidUrl"), *URL.String() );
+		Error = FillText( LocalizeError("InvalidUrl"), *URL.String() );
 		unguard;
 		return 0;
 	}
@@ -530,7 +530,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 	{
 		// Handle failure URL.
 		guard(FailedURL);
-		debugf( NAME_Log, LocalizeError("AbortToEntry") );
+		debugf( NAME_Log, TEXT("%s"), LocalizeError("AbortToEntry") );
 		if( GLevel && GLevel!=GEntry )
 		{
 			if( GLevel->BrushTracker )
@@ -789,7 +789,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 					const TCHAR* Name = PackageMap->List(i).Parent->GetName();
 					TCHAR Found[256];
 					const UBOOL HaveFile = appFindPackageFile( Name, NULL, Found );
-					Error = FString::Printf( HaveFile ? LocalizeError("PackageVersion") : LocalizeError("PackageNotFound"), Name );
+					Error = FillText( HaveFile ? LocalizeError("PackageVersion") : LocalizeError("PackageNotFound"), Name );
 					EndLoad();
 					SetProgress( TEXT("Failed To Load Map"), *Error, 6.0 );
 					return NULL;
@@ -1090,7 +1090,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 		}
 		FString Error;
 		if( !GLevel->Listen( Error ) )
-			appErrorf( LocalizeError("ServerListen"), *Error );
+			appErrorf( TEXT("%s"), *FillText( LocalizeError("ServerListen"), *Error ) );
 	}
 	unguard;
 
@@ -1734,7 +1734,7 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 			// Pending connect failed.
 			guard(PendingFailed);
 			SetProgress( LocalizeError("ConnectionFailed"), *GPendingLevel->Error, 4.0 );
-			debugf( NAME_Log, LocalizeError("Pending"), *GPendingLevel->URL.String(), *GPendingLevel->Error );
+			debugf( NAME_Log, TEXT("%s"), *FillText( LocalizeError("Pending"), *GPendingLevel->URL.String(), *GPendingLevel->Error ) );
 			delete GPendingLevel;
 			GPendingLevel = NULL;
 			unguard;

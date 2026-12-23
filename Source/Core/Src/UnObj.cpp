@@ -660,7 +660,7 @@ UBOOL UObject::ScriptConsoleExec( const TCHAR* Str, FOutputDevice& Ar, UObject* 
 		{
 			if( !(It->PropertyFlags & CPF_OptionalParm) )
 			{
-				Ar.Logf( LocalizeError("BadProperty"), *Message, It->GetName() );
+				Ar.Logf( TEXT("%s"), *FillText( LocalizeError("BadProperty"), *Message, It->GetName() ) );
 				Failed = 1;
 			}
 			break;
@@ -1085,7 +1085,7 @@ UObject* UObject::StaticFindObjectChecked( UClass* ObjectClass, UObject* ObjectP
 	guard(UObject::StaticFindObjectChecked);
 	UObject* Result = StaticFindObject( ObjectClass, ObjectParent, InName, ExactClass );
 	if( !Result )
-		appErrorf( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), ObjectParent==ANY_PACKAGE ? TEXT("Any") : ObjectParent ? ObjectParent->GetName() : TEXT("None"), InName );
+		appErrorf( TEXT("%s"), *FillText( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), ObjectParent==ANY_PACKAGE ? TEXT("Any") : ObjectParent ? ObjectParent->GetName() : TEXT("None"), InName ) );
 	return Result;
 	unguard;
 }
@@ -2041,7 +2041,7 @@ ULinkerLoad* UObject::GetPackageLinker
 #ifdef __EMSCRIPTEN__
 				return NULL; // fail soft: the web build catches no exceptions
 #else
-				appThrowf( LocalizeError("PackageResolveFailed") );
+				appThrowf( TEXT("%s"), LocalizeError("PackageResolveFailed") );
 #endif
 			if( !appFindPackageFile( InOuter->GetName(), CompatibleGuid, NewFilename ) )
 			{
@@ -2051,7 +2051,7 @@ ULinkerLoad* UObject::GetPackageLinker
 #ifdef __EMSCRIPTEN__
 				return NULL; // package not found: NULL, which callers handle
 #else
-				appThrowf( LocalizeError("PackageNotFound"), InOuter->GetName() );
+				appThrowf( TEXT("%s"), *FillText( LocalizeError("PackageNotFound"), InOuter->GetName() ) );
 #endif
 			}
 		}
@@ -2062,7 +2062,7 @@ ULinkerLoad* UObject::GetPackageLinker
 #ifdef __EMSCRIPTEN__
 				return NULL; // missing package or map file: NULL, which callers handle
 #else
-				appThrowf( LocalizeError("FileNotFound"), InFilename );
+				appThrowf( TEXT("%s"), *FillText( LocalizeError("FileNotFound"), InFilename ) );
 #endif
 
 			// Resolve package name from filename.
@@ -2087,7 +2087,7 @@ ULinkerLoad* UObject::GetPackageLinker
 			if( InOuter==NULL )
 			{
 				if( !FilenamePkg )
-					appThrowf( LocalizeError("FilenameToPackage"), InFilename );
+					appThrowf( TEXT("%s"), *FillText( LocalizeError("FilenameToPackage"), InFilename ) );
 				InOuter = FilenamePkg;
 				for( INT i=0; i<GObjLoaders.Num() && !Result; i++ )
 					if( GetLoader(i)->LinkerRoot == InOuter )
@@ -2103,7 +2103,7 @@ ULinkerLoad* UObject::GetPackageLinker
 
 		// Make sure the package is accessible in the sandbox.
 		if( Sandbox && !Sandbox->SupportsPackage(InOuter) )
-			appThrowf( LocalizeError("Sandbox"), InOuter->GetName() );
+			appThrowf( TEXT("%s"), *FillText( LocalizeError("Sandbox"), InOuter->GetName() ) );
 
 		// Create new linker.
 		if( !Result )
@@ -2116,17 +2116,17 @@ ULinkerLoad* UObject::GetPackageLinker
 			// The package exists (or is loaded) in another version than the one asked for, e.g. a server running
 			// another version of a mod: say why and return NULL, which UGameEngine::LoadMap turns into the failed
 			// join the native throw gives. (One Localize call per statement: it answers in a shared static buffer.)
-			FString Why = FString::Printf( LocalizeError("PackageVersion"), InOuter->GetName() );
-			SafeLoadError( LoadFlags, *Why, LocalizeError("FailedLoad"), InOuter->GetName(), *Why );
+			FString Why = FillText( LocalizeError("PackageVersion"), InOuter->GetName() );
+			SafeLoadError( LoadFlags, *Why, TEXT("%s"), *FillText( LocalizeError("FailedLoad"), InOuter->GetName(), *Why ) );
 			return NULL;
 		}
 #else
-			appThrowf( LocalizeError("PackageVersion"), InOuter->GetName() );
+			appThrowf( TEXT("%s"), *FillText( LocalizeError("PackageVersion"), InOuter->GetName() ) );
 #endif
 	}
 	catch( const TCHAR* Error )
 	{
-		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoad"), InFilename ? InFilename : InOuter ? InOuter->GetName() : TEXT("NULL"), Error );
+		SafeLoadError( LoadFlags, Error, TEXT("%s"), *FillText( LocalizeError("FailedLoad"), InFilename ? InFilename : InOuter ? InOuter->GetName() : TEXT("NULL"), Error ) );
 	}
 
 	// Success.
@@ -2181,7 +2181,7 @@ UBOOL UObject::ResolveName( UObject*& InPackage, const TCHAR*& InName, UBOOL Cre
 		if( !GConfig->GetString( Section, Key, Temp, 1024, IniFile ) )
 		{
 			if( Throw )
-				appThrowf( LocalizeError("ConfigNotFound"), InName );
+				appThrowf( TEXT("%s"), *FillText( LocalizeError("ConfigNotFound"), InName ) );
 			return 0;
 		}
 		InName = Temp;
@@ -2252,7 +2252,7 @@ UObject* UObject::StaticLoadObject( UClass* ObjectClass, UObject* InOuter, const
 			return NULL;
 		}
 #else
-			appThrowf( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), InOuter ? InOuter->GetPathName() : TEXT("None"), InName );
+			appThrowf( TEXT("%s"), *FillText( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), InOuter ? InOuter->GetPathName() : TEXT("None"), InName ) );
 #endif
 		EndLoad();
 	}
@@ -2272,7 +2272,7 @@ UObject* UObject::StaticLoadObject( UClass* ObjectClass, UObject* InOuter, const
 					return Result;
 			}
 		}
-		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoadObject"), ObjectClass->GetName(), InOuter ? InOuter->GetName() : TEXT("None"), InName, Error );
+		SafeLoadError( LoadFlags, Error, TEXT("%s"), *FillText( LocalizeError("FailedLoadObject"), ObjectClass->GetName(), InOuter ? InOuter->GetName() : TEXT("None"), InName, Error ) );
 	}
 
 	return Result;
@@ -2290,7 +2290,7 @@ UClass* UObject::StaticLoadClass( UClass* BaseClass, UObject* InOuter, const TCH
 	{
 		UClass* Class = LoadObject<UClass>( InOuter, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
 		if( Class && !Class->IsChildOf(BaseClass) )
-			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetOuter()->GetName(), BaseClass->GetName() );
+			appThrowf( TEXT("%s"), *FillText( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetOuter()->GetName(), BaseClass->GetName() ) );
 		return Class;
 	}
 	catch( const TCHAR* Error )
@@ -2326,7 +2326,7 @@ UObject* UObject::LoadPackage( UObject* InOuter, const TCHAR* Filename, DWORD Lo
 	catch( const TCHAR* Error )
 	{
 		EndLoad();
-		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoadPackage"), Error );
+		SafeLoadError( LoadFlags, Error, TEXT("%s"), *FillText( LocalizeError("FailedLoadPackage"), Error ) );
 		Result = NULL;
 	}
 	return Result;
@@ -2710,7 +2710,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	appStrcat( TempFilename, TEXT("Save.tmp") );
 
 	// Init.
-	GWarn->StatusUpdatef( 0, 0, LocalizeProgress("Saving"), Filename );
+	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), *FillText( LocalizeProgress("Saving"), Filename ) );
 	UBOOL Success = 0;
 
 	// If we have a loader for the package, unload it to prevent conflicts.
@@ -2758,7 +2758,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 				UClass* Class = It->GetClass();
 				Ar << Class;
 				if( It->IsIn(GetTransientPackage()) )
-					appErrorf( LocalizeError("TransientImport"), It->GetFullName() );
+					appErrorf( TEXT("%s"), *FillText( LocalizeError("TransientImport"), It->GetFullName() ) );
 			}
 		}
 		unguard;
@@ -2778,7 +2778,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 					check(It->Class->GetOuter());
 					It->Class->GetOuter()->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
 					if( !(It->GetFlags() & RF_Public) )
-						appThrowf( LocalizeError("FailedSavePrivate"), Filename, It->GetFullName() );
+						appThrowf( TEXT("%s"), *FillText( LocalizeError("FailedSavePrivate"), Filename, It->GetFullName() ) );
 				}
 				else debugfSlow( NAME_DevSave, TEXT("Saving %s"), It->GetFullName() );
 			}
@@ -3025,7 +3025,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 		if( !GFileManager->Move( Filename, TempFilename ) )
 		{
 			GFileManager->Delete( TempFilename );
-			GWarn->Logf( LocalizeError("SaveWarning"), Filename );
+			GWarn->Logf( TEXT("%s"), *FillText( LocalizeError("SaveWarning"), Filename ) );
 			Success = 0;
 		}
 	}
@@ -3225,17 +3225,17 @@ UObject* UObject::StaticAllocateObject
 	}
 	if( InClass->ClassFlags & CLASS_Abstract )
 	{
-		Error->Logf( LocalizeError("Abstract"), *InName, InClass->GetName() );
+		Error->Logf( TEXT("%s"), *FillText( LocalizeError("Abstract"), *InName, InClass->GetName() ) );
 		return NULL;
 	}
 	if( !InOuter && InClass!=UPackage::StaticClass() )
 	{
-		Error->Logf( LocalizeError("NotPackaged"), InClass->GetName(), *InName );
+		Error->Logf( TEXT("%s"), *FillText( LocalizeError("NotPackaged"), InClass->GetName(), *InName ) );
 		return NULL;
 	}
 	if( InOuter && !InOuter->IsA(InClass->ClassWithin) )
 	{
-		Error->Logf( LocalizeError("NotWithin"), InClass->GetName(), *InName, InOuter->GetClass()->GetName(), InClass->ClassWithin->GetName() );
+		Error->Logf( TEXT("%s"), *FillText( LocalizeError("NotWithin"), InClass->GetName(), *InName, InOuter->GetClass()->GetName(), InClass->ClassWithin->GetName() ) );
 		return NULL;
 	}
 
@@ -3273,7 +3273,7 @@ UObject* UObject::StaticAllocateObject
 
 		// Can only replace if class is identical.
 		if( Obj->GetClass() != InClass )
-			appErrorf( LocalizeError("NoReplace"), Obj->GetFullName(), InClass->GetName() );
+			appErrorf( TEXT("%s"), *FillText( LocalizeError("NoReplace"), Obj->GetFullName(), InClass->GetName() ) );
 
 		// Remember flags, index, and native class info.
 		InFlags |= (Obj->GetFlags() & RF_Keep);
@@ -3990,14 +3990,14 @@ void* UPackage::GetDllExport( const TCHAR* ExportName, UBOOL Checked )
 	if( !DllHandle )
 	{
 		if( Checked && !ParseParam(appCmdLine(),TEXT("nobind")) )
-			appErrorf( LocalizeError("NotDll"), GetName(), ExportName );
+			appErrorf( TEXT("%s"), *FillText( LocalizeError("NotDll"), GetName(), ExportName ) );
 		Result = NULL;
 	}
 	else
 	{
 		Result = appGetDllExport( DllHandle, ExportName );
 		if( !Result && Checked && !ParseParam(appCmdLine(),TEXT("nobind")) )
-			appErrorf( LocalizeError("NotInDll"), ExportName, GetName() );
+			appErrorf( TEXT("%s"), *FillText( LocalizeError("NotInDll"), ExportName, GetName() ) );
 		if( Result )
 			debugfSlow( NAME_DevBind, TEXT("Found %s in %s%s"), ExportName, GetName(), DLLEXT );
 	}
