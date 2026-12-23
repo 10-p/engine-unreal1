@@ -18,6 +18,19 @@ FNameEntry*			FName::NameHash[4096];
 TArray<FNameEntry*>	FName::Names;
 TArray<INT>         FName::Available;
 
+//
+// An error ends the program without StaticExit, and exit() then destroys the tables above while the log is still open.
+// This object goes before them, being made after them: from then on nobody looks up a name.
+//
+struct FNameTableGuard
+{
+	~FNameTableGuard()
+	{
+		FName::Initialized = 0;
+	}
+};
+static FNameTableGuard GNameTableGuard;
+
 /*-----------------------------------------------------------------------------
 	FName implementation.
 -----------------------------------------------------------------------------*/

@@ -145,6 +145,8 @@ public:
 	}
 
 private:
+	friend struct FNameTableGuard;
+
 	// Name index.
 	NAME_INDEX Index;
 
