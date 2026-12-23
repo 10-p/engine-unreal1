@@ -29,7 +29,7 @@ CORE_API INT GNativeDuplicate=0;
 #if DO_GUARD
 	static INT Runaway=0;
 	static INT Recurse=0;
-	#define CHECK_RUNAWAY {if( ++Runaway > RUNAWAY_LIMIT ) {if(!ParseParam(appCmdLine(),TEXT("norunaway"))) Stack.Logf( NAME_Critical, TEXT("Runaway loop detected (over %i iterations)"), RUNAWAY_LIMIT ); Runaway=0;}}
+	#define CHECK_RUNAWAY {if( ++Runaway > RUNAWAY_LIMIT ) Stack.Logf( NAME_Critical, TEXT("Runaway loop detected (over %i iterations)"), RUNAWAY_LIMIT );}
 	CORE_API void GInitRunaway() {Recurse=Runaway=0;}
 #else
 	#define CHECK_RUNAWAY
@@ -3446,6 +3446,20 @@ IMPLEMENT_FUNCTION( UObject, 118, execDisable );
 // Property text //
 ///////////////////
 
+//
+// The property text functions see the fields the object's own class declares, not inherited ones.
+//
+static UProperty* FindOwnProperty( UClass* Class, const TCHAR* Name )
+{
+	guardSlow(FindOwnProperty);
+	UField* Field;
+	for( Field=Class->Children; Field; Field=Field->Next )
+		if( appStricmp( Field->GetName(), Name )==0 )
+			break;
+	return Cast<UProperty>( Field );
+	unguardSlow;
+}
+
 void UObject::execGetPropertyText( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGetPropertyText);
@@ -3453,7 +3467,7 @@ void UObject::execGetPropertyText( FFrame& Stack, RESULT_DECL )
 	P_GET_STR(PropName);
 	P_FINISH;
 
-	UProperty* Property=FindField<UProperty>( Class, *PropName );
+	UProperty* Property = FindOwnProperty( Class, *PropName );
 	if( Property && (Property->GetFlags() & RF_Public) )
 	{
 		TCHAR Temp[1024]=TEXT("");//!!
@@ -3474,7 +3488,7 @@ void UObject::execSetPropertyText( FFrame& Stack, RESULT_DECL )
 	P_GET_STR(PropValue);
 	P_FINISH;
 
-	UProperty* Property=FindField<UProperty>( Class, *PropName );
+	UProperty* Property = FindOwnProperty( Class, *PropName );
 	if
 	(	(Property)
 	&&	(Property->GetFlags() & RF_Public)
