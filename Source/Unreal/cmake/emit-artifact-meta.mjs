@@ -55,8 +55,8 @@ const meta = {
     buildConfig: 'wasm-integrated',
     abiVersion: Number(args.abi), // from the vendored frozen ue_abi.h UE_ABI_VERSION
     loaderStyle: 'global-module', // classic <script> + bare globals
-    provenance: { repo: 'engine-ut99', gitSha, builtAt },
-    toolchain: { emscripten: args.emcc || 'unknown', base: 'maximqaxd/ut99dc (UnrealTournament v400)', ...deps },
+    provenance: { repo: 'engine-unreal1', gitSha, builtAt },
+    toolchain: { emscripten: args.emcc || 'unknown', base: 'fgsfdsfgs/UE1, engine from v400 (Unreal v226)', ...deps },
     buildFlags: [
     // Hand-maintained: keep it in step with the launcher's link options. The threading set makes this a
     // threaded-only artifact; the host checks for SharedArrayBuffer and OffscreenCanvas.

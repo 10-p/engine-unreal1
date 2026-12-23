@@ -807,7 +807,7 @@ int main( int argc, char* argv[] )
 	// the game's own.
 	appStrcpy( GModule, "Unreal" );
 #elif !defined(PLATFORM_DREAMCAST)
-	// Set module name: the file name of argv[0] without ".exe", bounded (GModule holds 32 characters), so the log is
+	// Set module name: the file name of argv[0] without ".exe" or ".bin", bounded (GModule holds 32 characters), so the log is
 	// Unreal.log however the game is started, by a relative, an absolute or a Windows path.
 	{
 		const char* Base = argv[0];
@@ -816,7 +816,7 @@ int main( int argc, char* argv[] )
 				Base = P+1;
 		appStrncpy( GModule, Base, ARRAY_COUNT(GModule) );
 		INT Len = appStrlen( GModule );
-		if( Len>4 && appStricmp( GModule+Len-4, TEXT(".exe") )==0 )
+		if( Len>4 && ( appStricmp( GModule+Len-4, TEXT(".exe") )==0 || appStricmp( GModule+Len-4, TEXT(".bin") )==0 ) )
 			GModule[Len-4] = 0;
 	}
 
