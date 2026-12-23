@@ -678,6 +678,30 @@ class ULinkerLoad : public ULinker, public FArchive
 				VerifyImport(ImportMap.Num()-1);
 				goto SharewareHack;
 			}
+			// The same for an object in a group (UnrealI.Skins.JFemale1): the group exists in both packages, so the
+			// lookup above stays in UnrealI. Rebuild the path under UnrealShare when the object is there.
+			if( !Import.XObject && Pkg->GetFName()==NAME_UnrealI && Depth>1 )
+			{
+				ULinkerLoad* Share = GetPackageLinker( CreatePackage( NULL, TEXT("UnrealShare") ), NULL, LOAD_NoWarn | (LoadFlags & LOAD_Propagate), NULL, NULL );
+				if( Share && Share->FindExportIndex( Import.ClassName, Import.ClassPackage, Import.ObjectName, INDEX_NONE )!=INDEX_NONE )
+				{
+					INT Child = i;
+					for( INT Level=Depth; Level>0; Level-- )
+					{
+						FObjectImport New	= ImportMap(-ImportMap(Child).PackageIndex-1);
+						if( Level==1 )
+							New.ObjectName	= NAME_UnrealShare;
+						New.XObject			= NULL;
+						New.SourceLinker	= NULL;
+						New.SourceIndex		= INDEX_NONE;
+						INT iNew = ImportMap.AddItem( New );
+						ImportMap(Child).PackageIndex = -iNew-1;
+						Child = iNew;
+					}
+					VerifyImport( -ImportMap(i).PackageIndex-1 );
+					goto SharewareHack;
+				}
+			}
 			if( !Import.XObject && !SafeReplace )
 			{
 				if( LoadFlags & LOAD_Forgiving )
