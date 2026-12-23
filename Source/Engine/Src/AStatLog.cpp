@@ -1,5 +1,5 @@
 /*=============================================================================
-	AStatLog.cpp: Unreal Tournament stat logging.
+	AStatLog.cpp: Stat logging and timedemo results.
 	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
@@ -12,152 +12,7 @@
 	Stat Log Implementation.
 -----------------------------------------------------------------------------*/
 
-#if ENGINE_VERSION>=230
-IMPLEMENT_CLASS(AMutator);
-#endif
-
-void AStatLog::execExecuteLocalLogBatcher( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execExecuteLocalLogBatcher);
-	P_FINISH;
-
-	appCreateProc( *LocalBatcherURL, *Level->Game->LocalLogFileName );
-
-	unguardexec;
-}
-
-void AStatLog::execExecuteSilentLogBatcher( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execExecuteSilentLogBatcher);
-	P_FINISH;
-
-	FString ProcArgs = FString::Printf( TEXT("-b false %s"), *Level->Game->LocalLogFileName );
-	appCreateProc( *LocalBatcherURL, *ProcArgs );
-
-	unguardexec;
-}
-
-void AStatLog::execBatchLocal( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execBatchLocal);
-	P_FINISH;
-
-	appCreateProc( *(((AStatLog*)GetClass()->GetDefaultObject())->LocalBatcherURL), *(((AStatLog*)GetClass()->GetDefaultObject())->LocalLogDir) );
-	unguardexec;
-}
-
-void AStatLog::execBrowseRelativeLocalURL( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execBrowseRelativeLocalURL);
-	P_GET_STR(URL);
-	P_FINISH;
-
-	appLaunchURL( *(GFileManager->GetDefaultDirectory() * URL) );
-
-	unguardexec;
-}
-
-void AStatLog::execExecuteWorldLogBatcher( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execExecuteWorldLogBatcher);
-	P_FINISH;
-
-	appCreateProc( *WorldBatcherURL, *WorldBatcherParams );
-
-	unguardexec;
-}
-
-
-void AStatLog::execInitialCheck( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execInitialCheck);
-	P_GET_OBJECT(AGameInfo, Game);
-	P_FINISH;
-
-	// Log the class in C++ to avoid trickery.
-	eventLogGameSpecial(TEXT("GameClass"), Game->GetClass()->GetFullName());
-
-	// Log all the loaded code packages and their checksums.
-	TArray<UPackage*> Packages;
-	for( TObjectIterator<UClass> It; It; ++It )
-		Packages.AddUniqueItem(CastChecked<UPackage>((*It)->GetOuter()));
-	for (INT i=0; i<Packages.Num(); i++)
-	{
-		// Get checksum values.
-		FString FileName = FString::Printf( TEXT("%s.u"), Packages(i)->GetFullName() );
-		INT Space = FileName.InStr(TEXT(" "));
-		FileName = FileName.Right( FileName.Len() - (Space+1) );
-		INT FileSize = GFileManager->FileSize( *FileName );
-
-		// Promote lowercase character values (a cool way of saying CAPITALIZE)
-		FString CapsName;
-		for (INT j=0; j<FileName.Len(); j++)
-		{
-			TCHAR c = (*FileName)[j];
-			if ((c >= 'a') && (c <= 'z'))
-				c = c + ('A' - 'a');
-			CapsName += FString::Printf( TEXT("%c"), c );
-		}
-
-		// Checksum the .u files.
-		FString CheckString = CapsName + FString::Printf( TEXT("%i"), FileSize );
-		if (FileSize != -1)
-		{
-			FMD5Context PContext;
-			appMD5Init( &PContext );
-			appMD5Update( &PContext, (BYTE*) *CheckString, CheckString.Len() * sizeof(TCHAR) );
-			BYTE Digest[16];
-			appMD5Final( Digest, &PContext );
-			FString Checksum;
-			for (INT j=0; j<16; j++)
-				Checksum += FString::Printf(TEXT("%02x"), Digest[j]);
-			eventLogGameSpecial2(TEXT("CodePackageChecksum"), *FileName, *Checksum);
-		}
-
-		// Get checksum values.
-		FileName = FString::Printf( TEXT("%s%s"), Packages(i)->GetFullName(), DLLEXT );
-		Space = FileName.InStr(TEXT(" "));
-		FileName = FileName.Right( FileName.Len() - (Space+1) );
-		FileSize = GFileManager->FileSize( *FileName );
-
-		// Capitalize.
-		for (INT j=0; j<FileName.Len(); j++)
-		{
-			TCHAR c = (*FileName)[j];
-			if ((c >= 'a') && (c <= 'z'))
-				c = c + ('A' - 'a');
-			CapsName += FString::Printf( TEXT("%c"), c );
-		}
-
-		// Checksum the .dll files.
-		CheckString = CapsName + FString::Printf( TEXT("%i"), FileSize );
-		if (FileSize != -1)
-		{
-			FMD5Context PContext;
-			appMD5Init( &PContext );
-			appMD5Update( &PContext, (BYTE*) *CheckString, CheckString.Len() * sizeof(TCHAR) );
-			BYTE Digest[16];
-			appMD5Final( Digest, &PContext );
-			FString Checksum;
-			for (INT j=0; j<16; j++)
-				Checksum += FString::Printf(TEXT("%02x"), Digest[j]);
-			eventLogGameSpecial2(TEXT("CodePackageChecksum"), *FileName, *Checksum);
-		}
-	}
-
-	unguardexec;
-}
-
-void AStatLog::execLogMutator( FFrame& Stack, RESULT_DECL )
-{
-	guard(AStatLog::execInitialCheck);
-	P_GET_OBJECT(AMutator, M);
-	P_FINISH;
-
-	eventLogGameSpecial(TEXT("GameMutator"), M->GetClass()->GetFullName());
-
-	unguardexec;
-}
+IMPLEMENT_CLASS(ATimeDemo);
 
 void AStatLog::execGetGMTRef( FFrame& Stack, RESULT_DECL )
 {
@@ -179,24 +34,27 @@ void AStatLog::execGetMapFileName( FFrame& Stack, RESULT_DECL )
 	unguardexec;
 }
 
-void AStatLog::execGetPlayerChecksum( FFrame& Stack, RESULT_DECL )
+// The text as retail hashes and writes it: 16-bit characters.
+static void MD5UpdateUnicode( FMD5Context* Context, const FString& Text )
 {
-	guard(AStatLog::execGetPlayerChecksum);
-	P_GET_OBJECT(APlayerPawn, P);
-	P_GET_STR_REF(Checksum);
-	P_FINISH;
+	for( INT i=0; i<Text.Len(); i++ )
+	{
+		BYTE Char[2] = { (BYTE)(*Text)[i], 0 };
+		appMD5Update( Context, Char, 2 );
+	}
+}
 
-	FMD5Context PContext;
-	appMD5Init( &PContext );
-	appMD5Update( &PContext, (BYTE*)*(P->PlayerReplicationInfo->PlayerName), P->PlayerReplicationInfo->PlayerName.Len()*sizeof(TCHAR) );
-	appMD5Update( &PContext, (BYTE*)*(P->ngWorldSecret), P->ngWorldSecret.Len()*sizeof(TCHAR) );
+// Closes the digest with the shared key; returns it as 32 hex digits.
+static FString FinishChecksum( FMD5Context* Context )
+{
+	BYTE Secret[17] = "M4yfGp69keJdDV1q";
+	appMD5Update( Context, Secret, 16 );
 	BYTE Digest[16];
-	appMD5Final( Digest, &PContext );
-	*Checksum = FString::Printf( TEXT("") );
-	for (INT i=0; i<16; i++)
-		*Checksum += FString::Printf(TEXT("%02x"), Digest[i]);
-
-	unguardexec;
+	appMD5Final( Digest, Context );
+	FString Checksum;
+	for( INT i=0; i<16; i++ )
+		Checksum += FString::Printf( TEXT("%02x"), Digest[i] );
+	return Checksum;
 }
 
 void AStatLogFile::execOpenLog( FFrame& Stack, RESULT_DECL )
@@ -227,7 +85,7 @@ void AStatLogFile::execCloseLog( FFrame& Stack, RESULT_DECL )
 		delete (FArchive*)LogAr;
 	LogAr = 0;
 
-	GFileManager->Move( *StatLogFinal, *StatLogFile, 1, 1, 1 );
+	GFileManager->Move( *StatLogFinal, *StatLogFile, 1, 0, 0 );
 
 	unguardexec;
 }
@@ -240,7 +98,8 @@ void AStatLogFile::execWatermark( FFrame& Stack, RESULT_DECL )
 
 	// Update the context...
 	EventString += TEXT("\r\n");
-	appMD5Update( (FMD5Context*) Context, (BYTE*)*EventString, EventString.Len()*sizeof(TCHAR) );
+	if( Context )
+		MD5UpdateUnicode( (FMD5Context*)Context, EventString );
 
 	unguardexec;
 }
@@ -248,37 +107,25 @@ void AStatLogFile::execWatermark( FFrame& Stack, RESULT_DECL )
 void AStatLogFile::execGetChecksum( FFrame& Stack, RESULT_DECL )
 {
 	guard(AStatLogFile::execGetChecksum);
-	P_GET_STR_REF(Checksum);
 	P_FINISH;
 
-	BYTE Secret[16];	// Must be bytes.  Used by MD5.
-	Secret[0] = 'M';
-	Secret[5] = 'p';
-	Secret[2] = 'y';
-	Secret[3] = 'f';
-	Secret[1] = '4';
-	Secret[11] = 'd';
-	Secret[7] = '9';
-	Secret[4] = 'G';
-	Secret[12] = 'D';
-	Secret[6] = '6';
-	Secret[9] = 'e';
-	Secret[10] = 'J';
-	Secret[14] = '1';
-	Secret[15] = 'q';
-	Secret[8] = 'k';
-	Secret[13] = 'V';
+	*(FString*)Result = Context ? FinishChecksum( (FMD5Context*)Context ) : FString();
 
-	BYTE Digest[16];
+	unguardexec;
+}
 
-	appMD5Update( (FMD5Context*) Context, Secret, 16 );
-	appMD5Final( Digest, (FMD5Context*) Context ); // Outputs a 16 byte digest.
+void AStatLogFile::execGetPlayerChecksum( FFrame& Stack, RESULT_DECL )
+{
+	guard(AStatLogFile::execGetPlayerChecksum);
+	P_GET_STR(PlayerName);
+	P_GET_STR(Secret);
+	P_FINISH;
 
-	// Copy each byte into a string of arbitrary character size. (UNICODE safe.)
-	INT i;
-	for (i=0; i<16; i++) {
-		*Checksum += FString::Printf(TEXT("%02x"), Digest[i]);
-	}
+	FMD5Context PlayerContext;
+	appMD5Init( &PlayerContext );
+	MD5UpdateUnicode( &PlayerContext, PlayerName );
+	MD5UpdateUnicode( &PlayerContext, Secret );
+	*(FString*)Result = FinishChecksum( &PlayerContext );
 
 	unguardexec;
 }
@@ -353,6 +200,47 @@ void AStatLogFile::execFileLog( FFrame& Stack, RESULT_DECL )
 	}
 	appFree( LogString );
 	#endif
+
+	unguardexec;
+}
+
+/*-----------------------------------------------------------------------------
+	Timedemo results file.
+-----------------------------------------------------------------------------*/
+
+void ATimeDemo::execOpenFile( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATimeDemo::execOpenFile);
+	P_FINISH;
+
+	FileAr = (PTRINT)GFileManager->CreateFileWriter( TEXT("fps.txt"), FILEWRITE_EvenIfReadOnly );
+
+	unguardexec;
+}
+
+void ATimeDemo::execWriteToFile( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATimeDemo::execWriteToFile);
+	P_GET_STR(Text);
+	P_FINISH;
+
+	if( FileAr )
+	{
+		((FArchive*)FileAr)->Serialize( const_cast<ANSICHAR*>(appToAnsi(*Text)), Text.Len() );
+		((FArchive*)FileAr)->Serialize( const_cast<char*>("\r\n"), 2 );
+	}
+
+	unguardexec;
+}
+
+void ATimeDemo::execCloseFile( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATimeDemo::execCloseFile);
+	P_FINISH;
+
+	if( FileAr )
+		delete (FArchive*)FileAr;
+	FileAr = 0;
 
 	unguardexec;
 }

@@ -886,8 +886,6 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			// Call the function.
 			if( !Ignore )
 			{
-				// The bClientDemoNetFunc flag gets cleared in ProcessDemoRecFunction
-				Actor->bClientDemoNetFunc = 1;
 				Actor->ProcessEvent( Function, Parms );
 			}
 
@@ -1017,37 +1015,34 @@ void UActorChannel::ReplicateActor()
 	guard(FigureOutWhatNeedsReplicating);
 	BYTE*   CompareBin = Recent.Num() ? &Recent(0) : &ActorClass->Defaults(0);
 	INT     iCount     = ClassCache->RepProperties.Num();
-	LastRep            = Actor->GetOptimizedRepList( CompareBin, &Retirement(0), Reps, Connection->PackageMap );
-	if( Actor->ShouldDoScriptReplication() )
+	LastRep            = Reps;
+	for( INT iField=0; iField<iCount; iField++  )
 	{
-		for( INT iField=0; iField<iCount; iField++  )
+		FFieldNetCache* FieldCache = ClassCache->RepProperties(iField);
+		UProperty* It = CastChecked<UProperty>(FieldCache->Field);
+		BYTE& Eval = RepEval(FieldCache->ConditionIndex);
+		if( Eval!=2 )
 		{
-			FFieldNetCache* FieldCache = ClassCache->RepProperties(iField);
-			UProperty* It = CastChecked<UProperty>(FieldCache->Field);
-			BYTE& Eval = RepEval(FieldCache->ConditionIndex);
-			if( Eval!=2 )
+			UObjectProperty* Op = Cast<UObjectProperty>(It);
+			for( INT Index=0; Index<It->ArrayDim; Index++ )
 			{
-				UObjectProperty* Op = Cast<UObjectProperty>(It);
-				for( INT Index=0; Index<It->ArrayDim; Index++ )
+				// Evaluate need to send the property.
+				INT Offset = It->Offset + Index*It->ElementSize;
+				BYTE* Src = (BYTE*)Actor + Offset;
+				if( Op && !Connection->PackageMap->CanSerializeObject(*(UObject**)Src) )
 				{
-					// Evaluate need to send the property.
-					INT Offset = It->Offset + Index*It->ElementSize;
-					BYTE* Src = (BYTE*)Actor + Offset;
-					if( Op && !Connection->PackageMap->CanSerializeObject(*(UObject**)Src) )
+					Src = NULL;
+				}
+				if( !It->Identical(CompareBin+Offset,Src) )
+				{
+					if( !(Eval & 2) )
 					{
-						Src = NULL;
+						DWORD Val=0;
+						FFrame( Actor, It->RepOwner->GetOwnerClass(), It->RepOwner->RepOffset, NULL ).Step( Actor, &Val );
+						Eval = Val | 2;
 					}
-					if( !It->Identical(CompareBin+Offset,Src) )
-					{
-						if( !(Eval & 2) )
-						{
-							DWORD Val=0;
-							FFrame( Actor, It->RepOwner->GetOwnerClass(), It->RepOwner->RepOffset, NULL ).Step( Actor, &Val );
-							Eval = Val | 2;
-						}
-						if( Eval & 1 )
-							*LastRep++ = It->RepIndex+Index;
-					}
+					if( Eval & 1 )
+						*LastRep++ = It->RepIndex+Index;
 				}
 			}
 		}

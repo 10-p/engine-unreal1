@@ -1438,8 +1438,7 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
 	if( Viewport->RenDev->PrecacheOnFlip && !Viewport->bSuspendPrecaching )
 	{
 		Viewport->RenDev->PrecacheOnFlip = 0;
-		if ( !ViewActor->Level->bNeverPrecache )
-			Render->Precache( Viewport );
+		Render->Precache( Viewport );
 	}
 
 	unguard;
@@ -1598,13 +1597,6 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 	clock(GameCycles);
 	if( GLevel )
 	{
-		// Decide whether to drop high detail because of frame rate
-		if ( Client )
-		{
-			GLevel->GetLevelInfo()->bDropDetail = (DeltaSeconds > 1.f/Clamp(Client->MinDesiredFrameRate,1.f,100.f));
-			GLevel->GetLevelInfo()->bAggressiveLOD = (DeltaSeconds > 1.f/Clamp(Client->MinDesiredFrameRate - 5.f,1.f,100.f));;
-		}
-		// tick the level
 		GLevel->Tick( LEVELTICK_All, DeltaSeconds );
 	}
 	if( GEntry && GEntry!=GLevel )

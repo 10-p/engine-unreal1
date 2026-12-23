@@ -361,6 +361,7 @@ static INT NativePlaceholderSize( UStruct* Owner, UProperty* Property )
 		{ TEXT("Engine"), TEXT("ScriptedTexture"), TEXT("Junk3"),              (INT)sizeof(void*) },	// TMap<...>* PaletteMap
 		{ TEXT("Engine"), TEXT("StatLog"),         TEXT("Context"),            (INT)sizeof(void*) },	// FMD5Context*
 		{ TEXT("Engine"), TEXT("StatLogFile"),     TEXT("LogAr"),              (INT)sizeof(void*) },	// FArchive*
+		{ TEXT("Engine"), TEXT("TimeDemo"),        TEXT("FileAr"),             (INT)sizeof(void*) },	// FArchive*
 		{ TEXT("Editor"), TEXT("EditorEngine"),    TEXT("NotifyVtbl"),         (INT)sizeof(FNotifyHook) },
 		{ TEXT("Editor"), TEXT("EditorEngine"),    TEXT("Pad"),                (INT)(4*sizeof(void*) + 4*sizeof(INT)) },	// 4 W* + AutosaveCounter + Pad[3]
 		{ TEXT("Editor"), TEXT("EditorEngine"),    TEXT("ConstraintsVtbl"),    (INT)sizeof(void*) },	// FEditorConstraints' vtable
@@ -368,8 +369,6 @@ static INT NativePlaceholderSize( UStruct* Owner, UProperty* Property )
 		{ TEXT("Fire"),   TEXT("WetTexture"),      TEXT("LocalSourceBitmap"),  (INT)sizeof(void*) },	// BYTE*
 		{ TEXT("Fire"),   TEXT("IceTexture"),      TEXT("LocalSource"),        (INT)sizeof(void*) },	// BYTE*
 		{ TEXT("IpDrv"),  TEXT("InternetLink"),    TEXT("PrivateResolveInfo"), (INT)sizeof(void*) },	// FResolveInfo*
-		{ TEXT("UWeb"),   TEXT("WebResponse"),     TEXT("ReplacementMap"),     (INT)sizeof(TMap<FString,FString>) },
-		{ TEXT("UWeb"),   TEXT("WebRequest"),      TEXT("VariableMap"),        (INT)sizeof(TMultiMap<FString,FString>) },
 	};
 	const TCHAR* StructName = Owner->GetName();
 	for( INT i=0; i<ARRAY_COUNT(Placeholders); i++ )

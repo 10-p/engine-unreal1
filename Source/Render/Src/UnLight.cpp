@@ -2013,16 +2013,14 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 	}
 	else if( Actor || Light->bDynamicLight || !(Light->bStatic || Light->bNoDelete) )
 	{
-		if( Frame->Viewport->GetOuterUClient()->NoDynamicLights )
-			return 0;
 		LastLight->Opt = ALO_MovingLight;
 		MovingLights++;
 	}
 	else if
-	((	Light->bStatic 
+	(	Light->bStatic 
 	&&	Light->LightType==LT_Steady
 	&&	!Effects[Light->LightEffect].IsSpatialDynamic
-	&&	!Effects[Light->LightEffect].IsMergeDynamic) || Frame->Viewport->GetOuterUClient()->NoDynamicLights)
+	&&	!Effects[Light->LightEffect].IsMergeDynamic )
 	{
 		LastLight->Opt = ALO_StaticLight;
 		StaticLights++;

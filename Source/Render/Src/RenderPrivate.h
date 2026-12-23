@@ -253,9 +253,6 @@ struct FRenderStats
 	// Extra:
 	INT Extra1,Extra2,Extra3,Extra4;
 
-	// Decal stats
-	INT DecalTime, DecalClipTime, DecalCount;
-
 	// Routine timings:
 	INT GetValidRangeCycles;
 	INT BoxIsVisibleCycles;
@@ -467,7 +464,6 @@ class RENDER_API URender : public URenderBase
 	UBOOL					LeakCheck;
 	FLOAT					GlobalMeshLOD;
 	FLOAT					GlobalShapeLOD;
-	FLOAT					GlobalShapeLODAdjust;
 	INT                     ShapeLODMode;
 	FLOAT                   ShapeLODFix;
 
@@ -536,9 +532,6 @@ class RENDER_API URender : public URenderBase
 	void DrawLodMesh( FSceneNode* Frame, AActor* Owner, AActor* LightSink, FSpanBuffer* SpanBuffer, AZoneInfo* Zone, const FCoords& Coords, FVolActorLink* LeafLights, FActorLink* Volumetrics, DWORD PolyFlags );
 	void ShowStat( FSceneNode* Frame, const TCHAR* Fmt, ... );
 	void DrawStats( FSceneNode* Frame );
-#ifndef NODECALS
-	INT ClipDecal( FSceneNode* Frame, FDecal *Decal, UModel* Model, FBspSurf* Surf, FSavedPoly* Poly, FTransTexture**& DecalPoints, INT& NumPts );
-#endif
 };
 extern RENDER_API URender* GRender;
 

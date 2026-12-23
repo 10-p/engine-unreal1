@@ -366,8 +366,6 @@ class ENGINE_API UClient : public UObject
 	BITFIELD	CurvedSurfaces;
 	BITFIELD	ScreenFlashes;
 	BITFIELD	NoLighting;
-	BITFIELD	Decals;
-	BITFIELD	NoDynamicLights;
 	INT			WindowedViewportX;
 	INT			WindowedViewportY;
 	INT			WindowedColorBits;
@@ -377,7 +375,6 @@ class ENGINE_API UClient : public UObject
 	FLOAT		Brightness;
 	FLOAT		MipFactor;
 	INT			TextureLODSet[LODSET_MAX];
-	FLOAT		MinDesiredFrameRate;
 
 	// Constructors.
 	UClient();

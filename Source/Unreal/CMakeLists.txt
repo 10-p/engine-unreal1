@@ -69,11 +69,6 @@ endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE UNREAL_EXPORTS UPACKAGE_NAME=${PROJECT_NAME})
 
-# UE_HAS_GL4ES: gl4es is linked (OpenGLDrv/UTGLR on a GLES context), so the launcher sets its environment from the ini.
-if(TARGET gl4es::GL)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE UE_HAS_GL4ES=1)
-endif()
-
 # Windows: OpenAL32.dll (cmake/OpenALMingw.cmake) goes beside the .exe, so the output directory is the
 # runnable set.
 if(OPENAL_MINGW_RUNTIME_DLL)
@@ -161,7 +156,7 @@ if(EMSCRIPTEN)
     # Emscripten's canvas resize with the viewport read guarded: a lost WebGL context answers it with null.
     "SHELL:--js-library ${CMAKE_SOURCE_DIR}/../vendor/glue/webgl-shim.js"
     # The multisampled emulated back buffer (ufront_backbuffer_samples) for the render devices that draw into
-    # framebuffer 0 (NOpenGLESDrv, OpenGLDrv/UTGLR).
+    # framebuffer 0 (NOpenGLESDrv).
     "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/msaa-backbuffer.js"
   )
   if(UE_WEB_PERF)
@@ -224,13 +219,6 @@ if(EMSCRIPTEN)
   set(META_DEPS)
   ufront_artifact_dep(META_DEPS openal-soft OpenALSoft "${OPENALSOFT_GIT_REPOSITORY}" "${OPENALSOFT_GIT_TAG}")
   ufront_artifact_dep(META_DEPS libxmp libxmp "${LIBXMP_GIT_REPOSITORY}" "${LIBXMP_GIT_TAG}" "${LIBXMP_SOURCE_DIR}")
-  if(BUILD_XOPENGLDRV)
-    ufront_artifact_dep(META_DEPS xopengl XOpenGLDrv "${XOPENGL_GIT_REPOSITORY}" "${XOPENGL_GIT_TAG}")
-  endif()
-  if(BUILD_UTGLR)
-    ufront_artifact_dep(META_DEPS utglr utglr "${UTGLR_GIT_REPOSITORY}" "${UTGLR_GIT_TAG}")
-    ufront_artifact_dep(META_DEPS gl4es GL4ES "${GL4ES_GIT_REPOSITORY}" "${GL4ES_GIT_TAG}" "${GL4ES_SOURCE_DIR}")
-  endif()
   find_program(NODE_EXECUTABLE node REQUIRED)
   # The emitter is an input to the artifact: LINK_DEPENDS forces the relink that re-runs POST_BUILD.
   set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS

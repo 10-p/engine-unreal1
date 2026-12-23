@@ -787,13 +787,6 @@ void UNetConnection::Tick()
 		else
 			HighLossCount=0;
 
-		if( Actor )
-		{
-			FLOAT PktLoss = ::Max(InLoss, OutLoss) * 0.01;
-			FLOAT ModifiedLag = BestLag + 1.2 * PktLoss;
-			Actor->bBadConnectionAlert = !InternalAck && ((ModifiedLag>0.8 || CurrentNetSpeed * (1 - PktLoss)<2000) && ActorChannels.FindRef(Actor)) || InPackets < 2;
-		}
-
 		// Init counters.
 		LagAcc			= 0;
 		BestLagAcc		= 9999;

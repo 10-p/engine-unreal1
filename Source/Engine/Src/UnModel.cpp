@@ -49,10 +49,6 @@ ENGINE_API FArchive& operator<<( FArchive& Ar, FBspSurf& Surf )
 	Ar << Surf.Actor;
 	if( Ar.IsLoading() )
 		Surf.PolyFlags &= ~PF_Transient;
-#ifndef NODECALS
-	if( !Ar.IsLoading() && !Ar.IsSaving() )
-		Ar << Surf.Decals;
-#endif
 	return Ar;
 	unguard;
 }
@@ -316,14 +312,6 @@ void UModel::Serialize( FArchive& Ar )
 
 	unguard;
 }
-void UModel::PostLoad()
-{
-	guard(UModel::PostLoad);
-	for( INT i=0; i<Nodes.Num(); i++ )
-		Surfs(Nodes(i).iSurf).Nodes.AddItem(i);
-	Super::PostLoad();
-	unguard;
-}
 void UModel::ModifySurf( INT Index, INT UpdateMaster )
 {
 	guard(UModel::ModifySurf);
@@ -394,8 +382,6 @@ void UModel::EmptyModel( INT EmptySurfInfo, INT EmptyPolys )
 	{
 		Vectors.Empty();
 		Points.Empty();
-		for( INT i=0; i<Surfs.Num(); i++ )
-			Surfs(i).Decals.Empty();
 		Surfs.Empty();
 	}
 	if( EmptyPolys )

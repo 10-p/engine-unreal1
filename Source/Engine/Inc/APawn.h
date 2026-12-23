@@ -20,7 +20,6 @@
 
 	// AActor interface.
 	FLOAT GetNetPriority( AActor* Sent, FLOAT Time, FLOAT Lag );
-	INT* GetOptimizedRepList( BYTE* InDefault, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map );
 
 	// Latent movement
 	void setMoveTimer(FLOAT MoveSize);

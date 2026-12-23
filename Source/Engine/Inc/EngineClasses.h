@@ -1985,9 +1985,6 @@ public:
     FStringNoInit WorldBatcherParams;
     FStringNoInit WorldStatsURL;
     DECLARE_FUNCTION(execParseKillMessage);
-    DECLARE_FUNCTION(execBrowseRelativeLocalURL);
-    DECLARE_FUNCTION(execExecuteWorldLogBatcher);
-    DECLARE_FUNCTION(execExecuteLocalLogBatcher);
     DECLARE_FUNCTION(execGetNetworkNumber);
     void eventAcceptInventory(class APawn* PlayerPawn)
     {
@@ -2609,9 +2606,6 @@ AUTOGENERATE_FUNCTION(AWarpZoneInfo,315,execUnWarp);
 AUTOGENERATE_FUNCTION(AWarpZoneInfo,314,execWarp);
 AUTOGENERATE_FUNCTION(AZoneInfo,308,execZoneActors);
 AUTOGENERATE_FUNCTION(AGameInfo,-1,execParseKillMessage);
-AUTOGENERATE_FUNCTION(AGameInfo,-1,execBrowseRelativeLocalURL);
-AUTOGENERATE_FUNCTION(AGameInfo,-1,execExecuteWorldLogBatcher);
-AUTOGENERATE_FUNCTION(AGameInfo,-1,execExecuteLocalLogBatcher);
 AUTOGENERATE_FUNCTION(AGameInfo,-1,execGetNetworkNumber);
 AUTOGENERATE_FUNCTION(ALevelInfo,-1,execGetAddressURL);
 AUTOGENERATE_FUNCTION(ALevelInfo,-1,execGetLocalURL);

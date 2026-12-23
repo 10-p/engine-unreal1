@@ -1,6 +1,10 @@
 {
   "version": 3,
-  "cmakeMinimumRequired": { "major": 3, "minor": 15, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 15,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "native",
@@ -14,10 +18,9 @@
         "CMAKE_CXX_FLAGS": "-m32",
         "BUILD_EDITOR": "ON",
         "BUILD_DCUTIL": "OFF",
-        "BUILD_XOPENGLDRV": "ON",
-        "BUILD_UTGLR": "ON",
         "BUILD_NOPENALDRV": "ON",
-        "BUILD_STATIC": "ON"
+        "BUILD_STATIC": "ON",
+        "BUILD_NOPENGLDRV": "OFF"
       }
     },
     {
@@ -31,10 +34,9 @@
         "UE_ALLOW_64BIT": "ON",
         "BUILD_EDITOR": "ON",
         "BUILD_DCUTIL": "OFF",
-        "BUILD_XOPENGLDRV": "ON",
-        "BUILD_UTGLR": "ON",
         "BUILD_NOPENALDRV": "ON",
-        "BUILD_STATIC": "ON"
+        "BUILD_STATIC": "ON",
+        "BUILD_NOPENGLDRV": "OFF"
       }
     },
     {
@@ -72,8 +74,6 @@
         "BUILD_EDITOR": "ON",
         "BUILD_DCUTIL": "OFF",
         "BUILD_NOPENGLESDRV": "OFF",
-        "BUILD_XOPENGLDRV": "OFF",
-        "BUILD_UTGLR": "OFF",
         "BUILD_SOFTDRV": "OFF",
         "BUILD_NULLDRV": "OFF",
         "BUILD_NULLSOUNDDRV": "OFF",
@@ -86,7 +86,9 @@
       "displayName": "Android armv7 -- headless ucc-bin only, the 32-bit control",
       "description": "The same headless ucc-bin for armeabi-v7a: the 32-bit width control on the same ARM device. Builds in build-android-armv7/.",
       "binaryDir": "${sourceDir}/../build-android-armv7",
-      "cacheVariables": { "ANDROID_ABI": "armeabi-v7a" }
+      "cacheVariables": {
+        "ANDROID_ABI": "armeabi-v7a"
+      }
     },
     {
       "name": "wasm",
@@ -95,7 +97,12 @@
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-wasm",
       "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "UE_WEB_PERF": "OFF", "UE_WEB_DEBUG": "OFF", "SOFTDRV_MAX_SCREEN": "8192" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "UE_WEB_PERF": "OFF",
+        "UE_WEB_DEBUG": "OFF",
+        "SOFTDRV_MAX_SCREEN": "8192"
+      }
     },
     {
       "name": "wasm-debug",
@@ -103,7 +110,9 @@
       "description": "Emscripten web build: -O0, nothing inlined, every local live. For when the optimiser is the suspect: a bug that shows at one -O level and not another is almost always undefined behaviour. Builds in build-wasm-debug/.",
       "inherits": "wasm",
       "binaryDir": "${sourceDir}/../build-wasm-debug",
-      "cacheVariables": { "UE_WEB_DEBUG": "ON" }
+      "cacheVariables": {
+        "UE_WEB_DEBUG": "ON"
+      }
     },
     {
       "name": "wasm-perf",
@@ -111,7 +120,10 @@
       "displayName": "Web (Emscripten/WASM) -- shipping build",
       "description": "Emscripten shipping build: compiled at -O2, linked at -O3 -g0 without assertions, a symbol map beside the loader. Builds in build-wasm-perf/.",
       "binaryDir": "${sourceDir}/../build-wasm-perf",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "UE_WEB_PERF": "ON" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "UE_WEB_PERF": "ON"
+      }
     },
     {
       "name": "windows",
@@ -128,11 +140,9 @@
         "BUILD_SOFTDRV": "ON",
         "BUILD_NULLDRV": "ON",
         "BUILD_NOPENGLESDRV": "OFF",
-        "BUILD_XOPENGLDRV": "ON",
-        "BUILD_UTGLR": "ON",
-        "USE_GL4ES": "OFF",
         "BUILD_NULLSOUNDDRV": "ON",
-        "BUILD_NOPENALDRV": "ON"
+        "BUILD_NOPENALDRV": "ON",
+        "BUILD_NOPENGLDRV": "ON"
       }
     },
     {
@@ -148,15 +158,45 @@
     }
   ],
   "buildPresets": [
-    { "name": "native", "configurePreset": "native" },
-    { "name": "native64", "configurePreset": "native64" },
-    { "name": "android-arm64", "configurePreset": "android-arm64" },
-    { "name": "android-arm64-ucc", "configurePreset": "android-arm64-ucc" },
-    { "name": "android-armv7-ucc", "configurePreset": "android-armv7-ucc" },
-    { "name": "wasm", "configurePreset": "wasm" },
-    { "name": "wasm-debug", "configurePreset": "wasm-debug" },
-    { "name": "wasm-perf", "configurePreset": "wasm-perf" },
-    { "name": "windows", "configurePreset": "windows" },
-    { "name": "windows64", "configurePreset": "windows64" }
+    {
+      "name": "native",
+      "configurePreset": "native"
+    },
+    {
+      "name": "native64",
+      "configurePreset": "native64"
+    },
+    {
+      "name": "android-arm64",
+      "configurePreset": "android-arm64"
+    },
+    {
+      "name": "android-arm64-ucc",
+      "configurePreset": "android-arm64-ucc"
+    },
+    {
+      "name": "android-armv7-ucc",
+      "configurePreset": "android-armv7-ucc"
+    },
+    {
+      "name": "wasm",
+      "configurePreset": "wasm"
+    },
+    {
+      "name": "wasm-debug",
+      "configurePreset": "wasm-debug"
+    },
+    {
+      "name": "wasm-perf",
+      "configurePreset": "wasm-perf"
+    },
+    {
+      "name": "windows",
+      "configurePreset": "windows"
+    },
+    {
+      "name": "windows64",
+      "configurePreset": "windows64"
+    }
   ]
 }

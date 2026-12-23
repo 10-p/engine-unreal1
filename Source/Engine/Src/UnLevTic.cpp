@@ -287,11 +287,6 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 			PlayerPawn->eventPlayerTick( DeltaSeconds );
 			PlayerPawn->Player->ReadInput( -1.0 );
 
-			if( GetLevel()->DemoRecDriver && !GetLevel()->DemoRecDriver->ServerConnection )
-			{
-				PlayerPawn->DemoViewPitch = PlayerPawn->ViewRotation.Pitch;
-				PlayerPawn->DemoViewYaw = PlayerPawn->ViewRotation.Yaw;
-			}
 		}
 
 		// Update the actor's script state code.
@@ -370,10 +365,7 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 	{
 		if( Pawn->bIsPlayer && Role>=ROLE_AutonomousProxy )
 		{
-			if ( Pawn->bViewTarget )
-				Pawn->eventUpdateEyeHeight( DeltaSeconds );
-			else
-				Pawn->ViewRotation = Rotation;
+			Pawn->eventUpdateEyeHeight( DeltaSeconds );
 		}
 
 		// update weapon location (in case its playing sounds, etc.)
@@ -415,8 +407,6 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 					Pawn->eventSpeechTimer();
 				}
 			}
-			if ( Pawn->bAdvancedTactics )
-				Pawn->eventUpdateTactics(DeltaSeconds);
 		}
 	}
 
@@ -683,13 +673,11 @@ INT ULevel::TickDemoRecord( FLOAT DeltaSeconds )
 	for( INT i=0; i<Actors.Num(); i++ )
 	{
 		AActor* Actor = Actors(i);
-		UBOOL IsNetClient = (GetLevelInfo()->NetMode == NM_Client);
 		if
 		(	Actor
-		&&	(Actor->RemoteRole!=ROLE_None || (IsNetClient && Actor->Role!=ROLE_None && Actor->Role != ROLE_Authority))
+		&&	Actor->RemoteRole!=ROLE_None
 		&&  (i>=iFirstDynamicActor || Actor->IsA(AZoneInfo::StaticClass()))
-		&&  (!Actor->bNetTemporary || Connection->SentTemporaries.FindItemIndex(Actor)==INDEX_NONE)
-		&&  (Actor->bStatic || !Actor->GetClass()->GetDefaultActor()->bStatic))
+		&&  (!Actor->bNetTemporary || Connection->SentTemporaries.FindItemIndex(Actor)==INDEX_NONE) )
 		{
 			// Create a new channel for this actor.
 			UActorChannel* Channel = Connection->ActorChannels.FindRef( Actor );
@@ -707,14 +695,8 @@ INT ULevel::TickDemoRecord( FLOAT DeltaSeconds )
 				if( Channel->IsNetReady(0) )
 				{
 					Actor->bDemoRecording = 1;
-					Actor->bClientDemoRecording = IsNetClient;
-					if(IsNetClient)
-						Exchange(Actor->RemoteRole, Actor->Role);
 					Channel->ReplicateActor();
-					if(IsNetClient)
-						Exchange(Actor->RemoteRole, Actor->Role);
 					Actor->bDemoRecording = 0;
-					Actor->bClientDemoRecording = 0;
 				}
 			}
 		}

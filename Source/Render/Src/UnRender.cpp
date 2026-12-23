@@ -111,7 +111,6 @@ void URender::Init( UEngine* InEngine )
 	NumDynLightLeaves = 0;
 	GlobalMeshLOD     = 1.f;
 	GlobalShapeLOD    = 1.f;
-	GlobalShapeLODAdjust    = 1.f;
 	ShapeLODMode      = 1;
 	ShapeLODFix       = 1.f;
 
@@ -260,17 +259,14 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			TEXT("  RENDER=%04.1f MESH=%04.1f POLYV=%04.1f ILLUM=%04.1f OCC=%04.1f FILT=%04.1f EX=%04.1f DECAL=%04.1f DECALCLIP=%04.1f DECAL#=%d"),
+			TEXT("  RENDER=%04.1f MESH=%04.1f POLYV=%04.1f ILLUM=%04.1f OCC=%04.1f FILT=%04.1f EX=%04.1f"),
 			1000 * RenderTime,
 			GSecondsPerCycle*1000 * GStat.MeshTime,
 			GSecondsPerCycle*1000 * GStat.PolyVTime,
 			GSecondsPerCycle*1000 * GStat.IllumTime,
 			GSecondsPerCycle*1000 * GStat.OcclusionTime,
 			GSecondsPerCycle*1000 * GStat.FilterTime,
-			GSecondsPerCycle*1000 * GStat.ExtraTime,
-			GSecondsPerCycle*1000 * GStat.DecalTime,
-			GSecondsPerCycle*1000 * GStat.DecalClipTime,
-			GStat.DecalCount
+			GSecondsPerCycle*1000 * GStat.ExtraTime
 		);
 		ShowStat( Frame, TEXT(" ") );
 	}
@@ -2870,58 +2866,6 @@ void URender::DrawFrame( FSceneNode* Frame )
 			STAT(unclock(GStat.PolyVTime));
 			POP_HIT(Frame);
 
-#ifndef NODECALS
-			guard(DrawDecals);
-			STAT(clock(GStat.DecalTime));
-			if( !Viewport->RenDev->SpanBased && Viewport->GetOuterUClient()->Decals )	//!! FIXME - add support for software
-			{
-				UBOOL LockedTexture=0;
-				// Draw any decals
-				for( INT i=0; i < Surf->Decals.Num(); i++ )
-				{
-					FDecal* DecalIt = &Surf->Decals(i);
-					checkSlow(DecalIt->Actor);
-					UTexture* DecalTexture;
-					FTextureInfo DecalTextureInfo;
-					if( !LockedTexture )
-					{
-						guardSlow(LockDecalTexture);
-						DecalTexture = DecalIt->Actor->Texture ? DecalIt->Actor->Texture->Get(Viewport->CurrentTime) : Viewport->Actor->Level->DefaultTexture;
-						DecalTexture->Lock( DecalTextureInfo, Viewport->CurrentTime, -1, Viewport->RenDev );
-						unguardSlow;
-					}
-					guardSlow(ActuallyDrawDecals);
-					for( FSavedPoly* PolyIt=Facet.Polys; PolyIt; PolyIt = PolyIt->Next )
-					{
-						INT Found;
-						if(DecalIt->Nodes.Num() > 0 && !DecalIt->Nodes.FindItem(PolyIt->iNode, Found))
-							continue;
-						INT	DecalNumPoints = 0;
-						FTransTexture**	DecalPoints = NULL;
-						STAT(clock(GStat.DecalClipTime));
-						ClipDecal( Frame, DecalIt, Model, Surf, PolyIt, DecalPoints, DecalNumPoints );
-						STAT(unclock(GStat.DecalClipTime));
-						if(DecalNumPoints != 0)
-						{
-							DecalIt->Actor->LastRenderedTime = DecalIt->Actor->Level->TimeSeconds;
-							Viewport->RenDev->DrawGouraudPolygon( Frame, DecalTextureInfo, DecalPoints, DecalNumPoints, PF_Modulated, &Draw->Span );
-							STAT(GStat.DecalCount++);
-						}
-					}
-					unguardSlow;
-					if( i<Surf->Decals.Num()-1 && (DecalIt->Actor->Texture==Surf->Decals(i+1).Actor->Texture) )
-						LockedTexture = 1;	
-					else
-					{
-						DecalTexture->Unlock( DecalTextureInfo );
-						LockedTexture = 0;
-					}
-				}
-			}
-			STAT(unclock(GStat.DecalTime));
-			unguard;
-#endif /*NODECALS*/
-
 			// Finish up.
 			Texture->Unlock( TextureMap );
 			if( Surface.DetailTexture )
@@ -3056,103 +3000,6 @@ void URender::DrawFrame( FSceneNode* Frame )
 	unguard;
 }
 
-#ifndef NODECALS
-//
-// Clip decals
-//
-INT URender::ClipDecal( FSceneNode* Frame, FDecal *Decal, UModel* Model, FBspSurf* Surf, FSavedPoly* Poly, FTransTexture**& DecalPoints, INT& NumPts )
-{
-	guard(URender::ClipDecal);
-	static FVector			Pts[FBspNode::MAX_FINAL_VERTICES];
-	static FVector			PolyPts[FBspNode::MAX_FINAL_VERTICES];
-	static FTransTexture*	LocalDecalPointsArr[FBspNode::MAX_FINAL_VERTICES];
-	static FTransTexture	LocalDecalPoints[FBspNode::MAX_FINAL_VERTICES];
-	static FLOAT			Dots[FBspNode::MAX_FINAL_VERTICES];
-	FVector &SurfNormal = Model->Vectors(Surf->vNormal);
-	FVector &SurfBase = Model->Points(Surf->pBase);
-	NumPts = 4;
-	FVector Adj = SurfNormal;
-	Adj.Normalize();
-	INT i,j;
-	for( i=0;i<NumPts;i++ )
-		Pts[i] = Decal->Vertices[i] + SurfBase + Adj;
-	for( i=0;i<Poly->NumPts;i++)
-		PolyPts[i] = Poly->Pts[i]->Point.TransformPointBy( Frame->Uncoords );
-	guardSlow(ClipToPolyEdges);
-	INT Prev = Poly->NumPts - 1;
-	for( i=0;i<Poly->NumPts;i++)
-	{
-		// setup clipping plane for this polygon edge
-		FPlane ClipPlane = FPlane( PolyPts[i], (PolyPts[Prev] - PolyPts[i]) ^ (Frame->Coords.Origin - PolyPts[i]) ); 
-	
-		for( j=0;j<NumPts;j++)
-			Dots[j] = ClipPlane.PlaneDot( Pts[j] );
-		for( j=0;j<NumPts;j++)
-		{
-			// changed from (j+1)%NumPts
-			INT n = j+1;
-			if( n == NumPts )
-				n=0;
-			if(		(Dots[j] > 0 && Dots[n] < 0) 
-				||	(Dots[j] < 0 && Dots[n] > 0))
-			{
-				guardSlow(InsertClippingPoint);
-				FVector NewPoint = FLinePlaneIntersection( Pts[j], Pts[n], ClipPlane );
-				if(j < NumPts-1)
-				{	
-					// move Dots[] and Pts[] arrays along
-					appMemmove( &Dots[j+2], &Dots[j+1], sizeof(FLOAT) * (NumPts - j - 1));
-					appMemmove( &Pts[j+2], &Pts[j+1], sizeof(FVector) * (NumPts - j - 1));
-				}
-				Pts[j+1] = NewPoint;
-				Dots[j+1] = 0; 
-				NumPts++;
-				j++;
-				checkSlow(NumPts < FBspNode::MAX_FINAL_VERTICES);
-				unguardSlow;
-			}
-		}
-		guardSlow(DeleteClippedPoints);
-		for(j=0;j<NumPts;j++)
-		{
-			if( Dots[j] < 0 )
-			{
-				appMemmove( &Dots[j], &Dots[j+1], sizeof(FLOAT) * (NumPts - j - 1));
-				appMemmove( &Pts[j], &Pts[j+1], sizeof(FVector) * (NumPts - j - 1) );
-				j--;
-				NumPts--;
-			}
-		}
-		unguardSlow;
-		if( NumPts == 0 )
-			return 0;
-		Prev = i;
-	}
-	unguardSlow;
-	guardSlow(PipeAndTexturePts);
-	FLOAT Unlit  = Clamp( Decal->Actor->ScaleGlow*0.5f + Decal->Actor->AmbientGlow/256.f, 0.f, 1.f );
-	DecalPoints = LocalDecalPointsArr;
-	for(INT i=0;i<NumPts;i++)
-	{
-		DecalPoints[i] = &LocalDecalPoints[i];
-		Pipe( *DecalPoints[i], Frame, Pts[i] );
-		if(DecalPoints[i]->Flags)
-		{
-			DecalPoints[i]->Project( Frame );//!!
-			DecalPoints[i]->ScreenX = Clamp<FLOAT>(DecalPoints[i]->ScreenX, 0, Frame->X - 1);
-			DecalPoints[i]->ScreenY = Clamp<FLOAT>(DecalPoints[i]->ScreenY, 0, Frame->Y - 1);
-		}
-		DecalPoints[i]->U = ((Pts[i] - SurfBase - Decal->Vertices[0]) | (Decal->Vertices[1] - Decal->Vertices[0]) / (Decal->Vertices[1] - Decal->Vertices[0]).Size()) / Decal->Actor->DrawScale;
-		DecalPoints[i]->V = ((Pts[i] - SurfBase - Decal->Vertices[0]) | (Decal->Vertices[3] - Decal->Vertices[0]) / (Decal->Vertices[3] - Decal->Vertices[0]).Size()) / Decal->Actor->DrawScale;
-		DecalPoints[i]->Light = FVector( Unlit, Unlit, Unlit );
-		DecalPoints[i]->Fog   = FPlane(0,0,0,0);
-	}
-	unguardSlow;
-	return NumPts;
-	unguard;
-}
-#endif /*NODECALS*/
-
 //
 // Draw the entire world.
 //
@@ -3178,19 +3025,6 @@ void URender::DrawWorld( FSceneNode* Frame )
 		// Give the audio subsystem a chance to process the listener's surrounding geometry.
 		if( Engine->Audio && !GIsEditor )
 			Engine->Audio->RenderAudioGeometry( Frame );
-
-		// adjust LOD if rendering too slowly
-		if ( Frame->Viewport->Actor->GetLevel()->GetLevelInfo()->bDropDetail )
-		{
-			if ( Frame->Viewport->Actor->GetLevel()->GetLevelInfo()->bAggressiveLOD )
-				GlobalShapeLODAdjust = Clamp(GlobalShapeLODAdjust+0.1f,1.f,1.6f);
-			else if ( GlobalShapeLODAdjust > 1.3f )
-				GlobalShapeLODAdjust -= 0.1f;
-			else
-				GlobalShapeLODAdjust = Clamp(GlobalShapeLODAdjust+0.1f,1.f,1.6f);
-		}
-		else if ( GlobalShapeLODAdjust > 1.0 )
-			GlobalShapeLODAdjust = Clamp(GlobalShapeLODAdjust-0.1f,1.f,1.6f);
 
 		// Occlude and render all scene frames.
 		OccludeFrame( Frame );

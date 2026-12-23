@@ -649,9 +649,8 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 			Connection->NegotiatedVer = Min<INT>( RemoteVer, ENGINE_VERSION );
 
 			// Get byte limit.
-			INT Stats = GetLevelInfo()->Game->bWorldLog;
 			Connection->Challenge = appCycles();
-			Connection->Logf( TEXT("CHALLENGE VER=%i CHALLENGE=%i STATS=%i"), Connection->NegotiatedVer, Connection->Challenge, Stats );
+			Connection->Logf( TEXT("CHALLENGE VER=%i CHALLENGE=%i"), Connection->NegotiatedVer, Connection->Challenge );
 			Connection->FlushNet();
 		}
 		else if( ParseCommand(&Text,TEXT("NETSPEED")) )
@@ -686,19 +685,17 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 				return;
 			}
 			TCHAR Str[1024]=TEXT("");
-			FString Error, FailCode;
+			FString Error;
 			Parse( Text, TEXT("URL="), Str, ARRAY_COUNT(Str) );
 			Connection->RequestURL = Str;
 			debugf( NAME_DevNet, TEXT("Login request: %s"), *Connection->RequestURL );
 			const TCHAR* Tmp;
 			for( Tmp=Str; *Tmp && *Tmp!='?'; Tmp++ );
-			GetLevelInfo()->Game->eventPreLogin( Tmp, Connection->LowLevelGetRemoteAddress(), Error, FailCode );
+			GetLevelInfo()->Game->eventPreLogin( Tmp, Error );
 			if( Error!=TEXT("") )
 			{
-				debugf( NAME_DevNet, TEXT("PreLogin failure: %s (%s)"), *Error, *FailCode );
+				debugf( NAME_DevNet, TEXT("PreLogin failure: %s"), *Error );
 				Connection->Logf( TEXT("FAILURE %s"), *Error );
-				if( (*FailCode)[0] )
-					Connection->Logf( TEXT("FAILCODE %s"), *FailCode );
 				Connection->FlushNet();
 				Connection->State = USOCK_Closed;
 				return;

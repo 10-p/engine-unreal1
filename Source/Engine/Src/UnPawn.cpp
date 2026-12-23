@@ -90,20 +90,6 @@ void APlayerPawn::execUpdateURL( FFrame& Stack, RESULT_DECL )
 	unguard;
 }
 
-void APlayerPawn::execGetDefaultURL( FFrame& Stack, RESULT_DECL )
-{
-	guard(APlayerPawn::execGetDefaultURL);
-
-	P_GET_STR(Option);
-	P_FINISH;
-
-	FURL URL;
-	URL.LoadURLConfig( TEXT("DefaultPlayer"), TEXT("User") );
-
-	*(FString*)Result = FString( URL.GetOption(*(Option + FString(TEXT("="))), TEXT("")) );
-	unguard;
-}
-
 void AActor::execGetURLMap( FFrame& Stack, RESULT_DECL )
 {
 	guard(AActor::execGetURLMap);
@@ -1021,12 +1007,8 @@ void APawn::execPollMoveToward( FFrame& Stack, RESULT_DECL )
 	Focus = Destination;
 	rotateToward(Focus);
 	FLOAT oldDesiredSpeed = DesiredSpeed;
-	if ( bAdvancedTactics && (Physics == PHYS_Walking) )
-		eventAlterDestination();
 	if( moveToward(Destination) )
 		GetStateFrame()->LatentAction = 0;
-	if ( bAdvancedTactics && (Physics == PHYS_Walking) )
-		Destination = MoveTarget->Location;
 	if( MoveTarget->IsA(APawn::StaticClass()) )
 	{
 		DesiredSpeed = oldDesiredSpeed; //don't slow down when moving toward a pawn
@@ -1123,13 +1105,9 @@ void APawn::execPollStrafeFacing( FFrame& Stack, RESULT_DECL )
 	}
 
 	Focus = FaceTarget->Location;
-	FVector RealDest = Destination;
 	rotateToward( Focus );
-	if ( bAdvancedTactics && (Physics == PHYS_Walking) )
-		eventAlterDestination();
 	if( moveToward(Destination) )
 		GetStateFrame()->LatentAction = 0;
-	Destination = RealDest;
 
 	unguardSlow;
 }

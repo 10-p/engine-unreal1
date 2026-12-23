@@ -35,15 +35,13 @@ void UNSDLClient::StaticConstructor()
 	new(GetClass(), "PadWalkTilt",       RF_Public)UFloatProperty(CPP_PROPERTY(PadWalkTilt),      "Joystick", CPF_Config );
 
 	// Compiled defaults, for these options and the ones UClient registers without a value (UnCamMgr.cpp): with no
-	// [NSDLDrv.NSDLClient] section a zero would mean no decals, a black picture and a 0x0 window. They match the
+	// [NSDLDrv.NSDLClient] section a zero would mean a black picture and a 0x0 window. They match the
 	// section in Config/System/web/Default.ini but for the stick scales and BorderlessFullscreen (native desktop
 	// only); the ini overrides any of them.
 	CaptureMouse        = 1;
 	CurvedSurfaces      = 1;
 	ScreenFlashes       = 1;
 	NoLighting          = 0;
-	Decals              = 1;
-	NoDynamicLights     = 0;
 
 	WindowedViewportX   = 1280;
 	WindowedViewportY   = 720;
@@ -54,7 +52,6 @@ void UNSDLClient::StaticConstructor()
 
 	Brightness          = 0.5f;
 	MipFactor           = 1.0f;
-	MinDesiredFrameRate = 20.0f;
 
 	// TextureDetail / SkinDetail index the `Details` enum (High, Medium, Low, Ultra Low).
 	TextureLODSet[1]    = 0;   // TextureDetail = High
@@ -103,10 +100,9 @@ void UNSDLClient::Init( UEngine* InEngine )
 	// Init base.
 	UClient::Init( InEngine );
 
-	// Log the resolved display options (read off this object by the renderer and by ADecal::execAttachDecal).
-	debugf( NAME_Init, TEXT("NSDLClient: %ix%i, Brightness=%.2f, Decals=%i, CurvedSurfaces=%i, ScreenFlashes=%i, NoDynamicLights=%i, MinDesiredFrameRate=%.0f"),
-		WindowedViewportX, WindowedViewportY, Brightness, (INT)Decals, (INT)CurvedSurfaces,
-		(INT)ScreenFlashes, (INT)NoDynamicLights, MinDesiredFrameRate );
+	// Log the resolved display options (read off this object by the renderer).
+	debugf( NAME_Init, TEXT("NSDLClient: %ix%i, Brightness=%.2f, CurvedSurfaces=%i, ScreenFlashes=%i"),
+		WindowedViewportX, WindowedViewportY, Brightness, (INT)CurvedSurfaces, (INT)ScreenFlashes );
 
 	Controller = NULL;
 
