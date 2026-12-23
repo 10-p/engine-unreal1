@@ -404,6 +404,7 @@ CORE_API INT appGetVarArgs( TCHAR* Dest, INT Count, const TCHAR*& Fmt )
 	INT Result = _vsnprintf( Dest, Count, Fmt, ArgPtr );
 #endif
 	va_end( ArgPtr );
+	Dest[Count-1] = 0;	// A text that is cut has no end of its own.
 	return Result;
 }
 #endif
