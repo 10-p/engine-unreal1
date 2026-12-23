@@ -2266,6 +2266,20 @@ UBOOL UNSDLViewport::TickInput()
 -----------------------------------------------------------------------------*/
 
 //
+// The two numbers of a size such as 1024x768. The old ones stay if one is missing.
+//
+static void ParseResolution( const TCHAR* Text, INT& X, INT& Y )
+{
+	const TCHAR* By = appStrchr(Text,TEXT('x')) ? appStrchr(Text,TEXT('x')) : appStrchr(Text,TEXT('X'));
+	const INT NewX = appAtoi( Text ), NewY = By ? appAtoi( By+1 ) : 0;
+	if( NewX && NewY )
+	{
+		X = NewX;
+		Y = NewY;
+	}
+}
+
+//
 // Whether a command is put off to the next tick: a script can give one that changes the window or its render device
 // from inside of a frame, whose picture would lose its memory.
 //
@@ -2321,12 +2335,23 @@ UBOOL UNSDLViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand(&Cmd, TEXT("GetCurrentRes")) )
 	{
-		Ar.Logf( TEXT("%ix%i"), SizeX, SizeY );
+		// A size that waits for the end of the frame counts: who has just set one asks for it.
+		INT X=SizeX, Y=SizeY;
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+		for( INT i=0; i<LateCommands.Num(); i++ )
+		{
+			const TCHAR* Late = *LateCommands(i);
+			if( ParseCommand( &Late, TEXT("SetRes") ) )
+				ParseResolution( Late, X, Y );
+		}
+#endif
+		Ar.Logf( TEXT("%ix%i"), X, Y );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd, TEXT("SetRes")) )
 	{
-		INT X=appAtoi(Cmd), Y=appAtoi(appStrchr(Cmd,TEXT('x')) ? appStrchr(Cmd,TEXT('x'))+1 : appStrchr(Cmd,TEXT('X')) ? appStrchr(Cmd,TEXT('X'))+1 : TEXT(""));
+		INT X=0, Y=0;
+		ParseResolution( Cmd, X, Y );
 		if( X && Y )
 		{
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
