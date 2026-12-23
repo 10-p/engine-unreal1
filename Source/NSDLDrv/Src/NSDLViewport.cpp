@@ -1384,6 +1384,8 @@ UBOOL UNSDLViewport::TickInput()
 				break;
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
+				if( Ev.button.button >= ARRAY_COUNT(MouseButtonMap) )
+					break;
 				if( !Client->UseMouse )
 					break;
 				CauseInputEvent( MouseButtonMap[Ev.button.button], ( Ev.type == SDL_MOUSEBUTTONDOWN ) ? IST_Press : IST_Release );
