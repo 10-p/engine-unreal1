@@ -107,6 +107,32 @@ void UTexture::LockForDraw( FTextureInfo& TextureInfo, DOUBLE CurrentTime, INT L
 }
 
 //
+// How many bytes a picture of a format has at least.
+//
+static INT MipBytes( BYTE Format, INT USize, INT VSize )
+{
+	switch( Format )
+	{
+		case TEXF_DXT1:		return ((USize+3)/4)*((VSize+3)/4)*8;
+		case TEXF_RGBA7:
+		case TEXF_RGBA8:	return USize*VSize*4;
+		case TEXF_RGB16:	return USize*VSize*2;
+		default:			return USize*VSize;
+	}
+}
+
+//
+// Load a picture, and give it the size that it says it has: what draws it reads that much.
+//
+static void LoadMip( FMipmap& Mip, BYTE Format )
+{
+	Mip.DataArray.Load();
+	const INT Missing = MipBytes( Format, Mip.USize, Mip.VSize ) - Mip.DataArray.Num();
+	if( Missing>0 )
+		Mip.DataArray.AddZeroed( Missing );
+}
+
+//
 // Lock the S3TC copy (UseComp) or the stored mips. Stored S3TC mips are given to a renderer that cannot use them
 // in its DecompFormat.
 //
@@ -119,6 +145,10 @@ void UTexture::LockMips( FTextureInfo& TextureInfo, DOUBLE CurrentTime, INT LOD,
 	if( Decomp )
 		Decompress( (ETextureFormat)(RenDev ? RenDev->DecompFormat : TEXF_P8) );
 	TArray<FMipmap>& WhichMips = (UseComp || Decomp) ? CompMips : Mips;
+	if( !Mips.Num() )
+		new(Mips)FMipmap( 0, 0 );	// A package for a server can come without pictures.
+	if( !WhichMips.Num() )
+		new(WhichMips)FMipmap( 0, 0 );
 
 	// Adjust LOD.
 	if( LOD==-1 )
@@ -147,7 +177,7 @@ void UTexture::LockMips( FTextureInfo& TextureInfo, DOUBLE CurrentTime, INT LOD,
 	TextureInfo.Format          = (ETextureFormat)((UseComp || Decomp) ? CompFormat : Format);
 	if( !bParametric && (!RenDev || !RenDev->PrefersDeferredLoad) )
 		for( INT i=LOD; i<WhichMips.Num(); i++ )
-			WhichMips(i).DataArray.Load();
+			LoadMip( WhichMips(i), (UseComp || Decomp) ? CompFormat : Format );
 	for( INT i=LOD; i<WhichMips.Num(); i++ )
 	{
 		WhichMips(i).DataPtr    = &WhichMips(i).DataArray(0);
@@ -349,8 +379,16 @@ static void SerializeMips( UTexture* Texture, FArchive& Ar, TArray<FMipmap>& Mip
 			if( i<LOD )
 				GLazyLoad = 1;
 #endif
-			FMipmap* NewMip = new(Mips)FMipmap;
+			// The number comes from the file: more than a texture can have are read and left out.
+			FMipmap  Extra;
+			FMipmap* NewMip = i<MAX_MIPS ? new(Mips)FMipmap : &Extra;
 			Ar << *NewMip;
+			if( NewMip->USize<1 || NewMip->USize>MAX_TEXTURE_SIZE || NewMip->VSize<1 || NewMip->VSize>MAX_TEXTURE_SIZE || NewMip->UBits>MAX_TEXTURE_BITS || NewMip->VBits>MAX_TEXTURE_BITS )
+			{
+				debugf( NAME_Warning, TEXT("%s has a picture of %i x %i, which is not possible"), Texture ? Texture->GetFullName() : TEXT("A texture"), NewMip->USize, NewMip->VSize );
+				NewMip->USize = NewMip->VSize = 1;
+				NewMip->UBits = NewMip->VBits = 0;
+			}
 
 			// On Dreamcast, empty mip data after loading to save RAM
 			// Skip scripted textures which need their data for dynamic updates
@@ -415,6 +453,15 @@ void UTexture::PostLoad()
 		Palette = new(GetOuter())UPalette;
 		for( INT i=0; i<256; i++ )
 			new(Palette->Colors)FColor(i,i,i,0);
+	}
+	if( Mips.Num() && (USize!=Mips(0).USize || VSize!=Mips(0).VSize) )
+	{
+		// The size that is drawn and the one of the picture have to be the same.
+		debugf( NAME_Warning, TEXT("%s says that it has %i x %i pixels, but it has %i x %i"), GetFullName(), USize, VSize, Mips(0).USize, Mips(0).VSize );
+		USize = Mips(0).USize;
+		VSize = Mips(0).VSize;
+		UBits = Mips(0).UBits;
+		VBits = Mips(0).VBits;
 	}
 	UClamp = Clamp<INT>( UClamp, 0, USize );
 	VClamp = Clamp<INT>( VClamp, 0, VSize );
@@ -668,6 +715,8 @@ void UPalette::Serialize( FArchive& Ar )
 	Super::Serialize( Ar );
 
 	Ar << Colors;
+	if( Ar.IsLoading() && Colors.Num()<NUM_PAL_COLORS )
+		Colors.AddZeroed( NUM_PAL_COLORS-Colors.Num() );	// Any pixel can have any of them.
 	if( Ar.Ver()<66 )
 		for( INT i=0; i<Colors.Num(); i++ )
 			Colors(i).A = 255;
@@ -1104,7 +1153,7 @@ void FTextureInfo::Load()
 		{
 			FMipmap* Mip = (FMipmap*)Mips[i];
 			check(Mip);
-			Mip->DataArray.Load();
+			LoadMip( *Mip, Format );
 			Mip->DataPtr = &Mip->DataArray(0);
 		}
 		unguard;
