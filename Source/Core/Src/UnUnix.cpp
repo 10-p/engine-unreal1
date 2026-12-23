@@ -231,7 +231,7 @@ UBOOL USystem::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		Ar.Logf( TEXT("MEMSTAT command not available.") );
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,TEXT("EXIT")) )
+	else if( ParseCommand(&Cmd,TEXT("EXIT")) || ParseCommand(&Cmd,TEXT("QUIT")) )
 	{
 		Ar.Log( TEXT("Closing by request") );
 		appRequestExit( 0 );
