@@ -313,8 +313,8 @@ lands, the triggers, A B X Y, the shoulders, the stick clicks, a small D-pad, St
 The move stick moves in the drag's direction and tilts fully as the launcher's "On-screen pad: move stick" settings
 say: full speed at a drag of 12 dp from its base (4 to 60) and a dead zone of 3 dp for a resting finger (0 to 10,
 always below full speed), saved with the launcher's other settings and handed to the game when it starts
-(`GameActivity.EXTRA_MOVE_FULL_TILT_DP`, `EXTRA_MOVE_DEAD_ZONE_DP`); past full tilt its base follows the finger. It
-never walks.
+(`GameActivity.EXTRA_MOVE_FULL_TILT_DP`, `EXTRA_MOVE_DEAD_ZONE_DP`); past full tilt its base follows the finger. The
+game reads it as any pad's left stick (`PadTiltSpeed`, below).
 It is the pad the game reads unless a real pad was connected first (it then stays off and its overlay hides; a real
 pad connected later takes over, and the on-screen pad takes the place back when it goes); the "pad" key at the
 bottom hides it. The pad last used is player one's: a real pad's button, or a stick, trigger or hat pushed half way
