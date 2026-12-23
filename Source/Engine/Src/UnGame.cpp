@@ -480,7 +480,10 @@ UBOOL UGameEngine::Browse( FURL URL, char* Error256 )
 	{
 		// External URL.
 		guard(ExternalURL);
-		appLaunchURL( StringURL, "", Error256 );
+		if( appIsBrowserURL( StringURL ) )
+			appLaunchURL( StringURL, "", Error256 );
+		else
+			appSprintf( Error256, "%s", "This is not an address for a web browser" );
 		unguard;
 		return 0;
 	}

@@ -1197,6 +1197,21 @@ CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 	unguard;
 }
 
+//
+// Whether an address is one for a web browser: http or https.
+//
+CORE_API UBOOL appIsBrowserURL( const char* URL )
+{
+	guard(appIsBrowserURL);
+	for( const char* c=URL; *c; c++ )
+		if( (BYTE)*c<=' ' || *c=='"' || *c=='<' || *c=='>' || *c=='|' || *c=='`' )
+			return 0;
+	return
+		appStrnicmp( URL, "http://",  7 )==0
+	||	appStrnicmp( URL, "https://", 8 )==0;
+	unguard;
+}
+
 /*-----------------------------------------------------------------------------
 	FGlobalPlatform file finding.
 -----------------------------------------------------------------------------*/
