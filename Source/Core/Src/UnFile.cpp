@@ -1612,7 +1612,10 @@ TryAgain:
 			goto TryAgain;
 		}
 		debugf( NAME_Localization, "No localization: %s.%s.%s (%s)", Package, Section, Key, LangExt );
-		appSprintf( Results[iResult], "<?%s?%s.%s.%s?>", LangExt, Package, Section, Key );
+		// Names from scripts can be longer than the result.
+		FString Missing;
+		Missing.Appendf( "<?%s?%s.%s.%s?>", LangExt, Package, Section, Key );
+		appStrncpy( Results[iResult], *Missing, ARRAY_COUNT(Results[0]) );
 	}
 	return Results[iResult];
 	unguard;
