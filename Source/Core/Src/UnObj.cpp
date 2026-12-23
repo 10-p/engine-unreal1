@@ -380,8 +380,8 @@ UObject::~UObject()
 		GObjAvailable.AddItem( Index );
 	}
 
-	// Free execution stack.
-	if( StateFrame )
+	// Free execution stack. A class that never was registered has its name there.
+	if( StateFrame && Index!=INDEX_NONE )
 		delete StateFrame;
 
 	unguard;
