@@ -1,6 +1,10 @@
 #include <stdlib.h>
 #include <ctype.h>
 
+#if !defined(PLATFORM_WIN32) && !defined(__EMSCRIPTEN__)
+#include <signal.h>
+#include <unistd.h>
+#endif
 #include "NSDLDrv.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten/em_asm.h>
@@ -82,6 +86,22 @@ UNSDLClient::UNSDLClient()
 }
 
 //
+// Leave SDL when the program ends. Without its X server, SDL would wait for an answer without end: Xlib ends the program
+// from inside of a call when it is gone.
+//
+static void QuitSDL()
+{
+#if !defined(PLATFORM_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+	signal( SIGALRM, SIG_DFL );
+	alarm( 5 );
+	SDL_Quit();
+	alarm( 0 );
+#else
+	SDL_Quit();
+#endif
+}
+
+//
 // Initialize the platform-specific viewport manager subsystem.
 // Must be called after the Unreal object manager has been initialized.
 // Must be called before any viewports are created.
@@ -121,7 +141,7 @@ void UNSDLClient::Init( UEngine* InEngine )
 		appExit();
 	}
 
-	atexit( SDL_Quit );
+	atexit( QuitSDL );
 
 	// Open a pad already connected. Later ones arrive through SDL_CONTROLLERDEVICEADDED
 	// (UNSDLViewport::TickInput).
