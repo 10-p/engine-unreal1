@@ -8,6 +8,9 @@
 
 // Core includes.
 #include "CorePrivate.h"
+#ifdef __EMSCRIPTEN__
+#include "ue_pkgguid_abi.h"
+#endif
 
 /*-----------------------------------------------------------------------------
 	FOutputDevice implementation.
@@ -1668,9 +1671,60 @@ static UBOOL appFindFileNoCase( const TCHAR* Dir, const TCHAR* In, const TCHAR* 
 }
 
 //
-// Find a file.
+// The GUID that the package file carries; 0 = unknown.
 //
-UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
+static UBOOL appPackageFileGuid( const TCHAR* Filename, FGuid& OutGuid )
+{
+	guard(appPackageFileGuid);
+#ifdef __EMSCRIPTEN__
+	// Opening a file here would fetch all of it in the middle of a join, which never returns. The page's manifest has
+	// the GUID of every package.
+	ANSICHAR Hex[33];
+	if( !ue_package_guid( appToAnsi(Filename), Hex ) )
+		return 0;
+	DWORD* Parts[4] = { &OutGuid.A, &OutGuid.B, &OutGuid.C, &OutGuid.D };
+	for( INT i=0; i<32; i++ )
+	{
+		DWORD Digit = Hex[i]>='A' ? Hex[i]-'A'+10 : Hex[i]-'0';
+		*Parts[i/8] = (i%8 ? *Parts[i/8]<<4 : 0) | (Digit & 15);
+	}
+	return 1;
+#else
+	FArchive* Ar = GFileManager->CreateFileReader( Filename, 0, GNull );
+	if( !Ar )
+		return 0;
+	FPackageFileSummary Summary;
+	*Ar << Summary;
+	UBOOL IsPackage = !Ar->IsError() && Summary.Tag==PACKAGE_FILE_TAG;
+	delete Ar;
+	if( IsPackage )
+		OutGuid = Summary.Guid;
+	return IsPackage;
+#endif
+	unguard;
+}
+
+//
+// Whether a package file found by its name is the version asked for. If its GUID is unknown, the size that a server
+// announced decides.
+//
+static UBOOL appIsPackageAsked( const TCHAR* Filename, const FGuid* Guid, INT ExpectedSize )
+{
+	guard(appIsPackageAsked);
+	FGuid FileGuid;
+	if( !Guid )
+		return 1;
+	if( appPackageFileGuid( Filename, FileGuid ) )
+		return FileGuid==*Guid;
+	return ExpectedSize<=0 || GFileManager->FileSize( Filename )==ExpectedSize;
+	unguard;
+}
+
+//
+// Find a file. With a GUID, files of the name in another version are passed over, and the download cache is searched
+// as well; its files are named after their GUID.
+//
+UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out, INT ExpectedSize )
 {
 	guard(appFindPackageFile);
 	TCHAR Temp[256];
@@ -1693,13 +1747,13 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 		appStrcpy( Temp, In );
 		appStrcat( Temp, TEXT("_") );
 		appStrcat( Temp, UObject::GetLanguage() );
-		if( appFindPackageFile( Temp, Guid, Out ) )
+		if( appFindPackageFile( Temp, Guid, Out, ExpectedSize ) )
 			return 1;
 	}
 
 	// Try file as specified.
 	appStrcpy( Out, In );
-	if( GFileManager->FileSize( Out ) >= 0 )
+	if( GFileManager->FileSize( Out )>=0 && appIsPackageAsked( Out, Guid, ExpectedSize ) )
 		return 1;
 
 	// A name with its directory (the new game menu's "..\maps\Vortex2.unr") names one of the predefined paths, whose
@@ -1720,7 +1774,7 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 			INT Num = 0;
 			while( Num<File-In && Temp[Num] && (appToUpper(Temp[Num])==appToUpper(In[Num]) || ((Temp[Num]=='\\' || Temp[Num]=='/') && (In[Num]=='\\' || In[Num]=='/'))) )
 				Num++;
-			if( Num==File-In && !Temp[Num] && appFindFileNoCase( Temp, File, NULL, Out ) )
+			if( Num==File-In && !Temp[Num] && appFindFileNoCase( Temp, File, NULL, Out ) && appIsPackageAsked( Out, Guid, ExpectedSize ) )
 				return 1;
 		}
 	}
@@ -1771,16 +1825,17 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 				appStrcat( Out, Ext );
 				Found = (GFileManager->FileSize( Out )>=0);
 			}
-			if( Found )
+			if( Found && i==GSys->Paths.Num() )
 			{
-				if( i==GSys->Paths.Num() )
-					appUpdateFileModTime( Out );
+				appUpdateFileModTime( Out );
 				return 1;
 			}
+			if( Found && appIsPackageAsked( Out, Guid, ExpectedSize ) )
+				return 1;
 
 			// Nothing matched exactly in this directory: try it ignoring case before moving on. Not for
 			// the cache directory (i == Paths.Num()), whose files are named after a GUID.
-			if( i<GSys->Paths.Num() && appFindFileNoCase( Temp, In, Ext, Out ) )
+			if( i<GSys->Paths.Num() && appFindFileNoCase( Temp, In, Ext, Out ) && appIsPackageAsked( Out, Guid, ExpectedSize ) )
 				return 1;
 		}
 	}

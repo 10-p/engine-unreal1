@@ -156,7 +156,10 @@ void UNetPendingLevel::NotifyReceivedText( UNetConnection* Connection, const TCH
 		{
 			TCHAR Filename[256];
 			FPackageInfo& Info = Connection->PackageMap->List(i);
-			if( !appFindPackageFile( Info.Parent->GetName(), &Info.Guid, Filename ) )
+			FGuid LoadedGuid;
+			if( UObject::GetLoadedPackageGuid( Info.Parent, LoadedGuid ) && LoadedGuid==Info.Guid )
+				continue;
+			if( !appFindPackageFile( Info.Parent->GetName(), &Info.Guid, Filename, Info.FileSize ) )
 			{
 				appSprintf( Filename, TEXT("%s%s"), Info.Parent->GetName(), DLLEXT );
 				if( GFileManager->FileSize(Filename) <= 0 )
