@@ -1100,6 +1100,46 @@ CORE_API UBOOL appIsProtectedSetting( const char* Section, const char* Key )
 		||	appStrnicmp( Key, "Paths",     5 )==0 );
 }
 
+//
+// The last part of a path: the name of the file alone.
+//
+CORE_API const char* appFileNameOnly( const char* Path )
+{
+	for( const char* c=Path; *c; c++ )
+		if( *c=='/' || *c=='\\' || *c==':' )
+			Path = c+1;
+	return Path;
+}
+
+//
+// Whether a path stays in the folder of the game: it is relative to System and goes up only once, at its start.
+//
+CORE_API UBOOL appIsGamePath( const char* Path )
+{
+	guard(appIsGamePath);
+	if( *Path=='/' || *Path=='\\' || appStrchr(Path,':') )
+		return 0;
+	for( INT Part=0; ; Part++ )
+	{
+		// Windows ignores spaces and dots at the end of a name.
+		INT   Len=0, Dots=0;
+		UBOOL Others=0;
+		for( ; Path[Len] && Path[Len]!='/' && Path[Len]!='\\'; Len++ )
+		{
+			if( Path[Len]=='.' )
+				Dots++;
+			else if( Path[Len]!=' ' )
+				Others = 1;
+		}
+		if( Dots>1 && !Others && (Part || Len!=2) )
+			return 0;
+		if( !Path[Len] )
+			return 1;
+		Path += Len+1;
+	}
+	unguard;
+}
+
 /*-----------------------------------------------------------------------------
 	FGlobalPlatform file finding.
 -----------------------------------------------------------------------------*/
@@ -1111,6 +1151,14 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 {
 	guard(appFindPackageFile);
 
+	// Callers' results hold 256 characters.
+	if( strlen(In)>=256 )
+		return 0;
+
+	// Only from this computer while the game runs.
+	if( GIsRunning && !GIsEditor && (In[0]=='/' || In[0]=='\\') && (In[1]=='/' || In[1]=='\\') )
+		return 0;
+
 	// Don't return it if it's a library.
 	if( strlen(In)>4 && stricmp( In + strlen(In) - (sizeof(DLLEXT)-1), DLLEXT )==0 )
 		return 0;
@@ -1119,6 +1167,10 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 	strcpy( Out, In );
 	if( appFSize( Out ) >= 0 )
 		return 1;
+
+	// A folder and an extension come around the name.
+	if( strlen(In)>=128 )
+		return 0;
 
 	// Try all of the predefined paths.
 	for( DWORD i=0; i<ARRAY_COUNT(GSys->Paths)+(Guid!=NULL); i++ )

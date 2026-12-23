@@ -1594,6 +1594,9 @@ static char GLanguage[32]="int";
 CORE_API const char* Localize( const char* Section, const char* Key, const char* Package, const char* LangExt )
 {
 	guard(Localize);
+
+	// The package is a name, not a path.
+	Package = appFileNameOnly( Package );
 	FString Filename;	// a path of any length
 	LangExt = LangExt ? LangExt : GLanguage;
 TryAgain:
