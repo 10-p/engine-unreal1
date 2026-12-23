@@ -3,8 +3,7 @@
 ------------------------------------------------------------------------------------*/
 
 #ifdef __EMSCRIPTEN__
-// On the web Emscripten provides the GLES2 API as link-time symbols (-sFULL_ES2), so no loader is compiled;
-// that also keeps this driver from clashing with XOpenGLDrv's glad in the static binary.
+// On the web Emscripten provides the GLES2 API as link-time symbols (-sFULL_ES2), so no loader is compiled.
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>   // GL_BGRA_EXT and the other extension tokens
 #else
@@ -70,7 +69,7 @@ class DLL_EXPORT UNOpenGLESRenderDevice : public URenderDevice
 	// Image quality.
 	//   MaxAnisotropy: EXT_texture_filter_anisotropic level, clamped at Init to the driver's maximum.
 	//   NumAASamples: antialiasing samples (0 = off). On the web Init asks ufront_backbuffer_samples for a
-	//     multisampled back buffer; natively the viewport made the context first, so it is only logged.
+	//     multisampled back buffer; natively NSDLViewport asks for them with the window's GL surface.
 	FLOAT MaxAnisotropy;
 	INT NumAASamples;
 	INT SwapInterval;

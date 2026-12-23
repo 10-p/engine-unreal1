@@ -235,9 +235,18 @@ UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, I
 			debugf( NAME_Log, "GLES2: antialiasing off" );
 	}
 #else
-	// Natively the context is made before this driver runs, so NumAASamples is only reported.
-	if( NumAASamples > 0 )
-		debugf( NAME_Log, "GLES2: AA requested (%d samples nominal)", NumAASamples );
+	// The samples belong to the window's surface, which NSDLViewport requested from NumAASamples before this
+	// driver ran: report what the surface has.
+	{
+		GLint Samples = 0;
+		glGetIntegerv( GL_SAMPLES, &Samples );
+		if( Samples > 1 )
+			debugf( NAME_Log, "GLES2: antialiasing %dx (multisampled window)", (INT)Samples );
+		else if( NumAASamples > 1 )
+			debugf( NAME_Log, "GLES2: antialiasing (%d samples) unavailable on this window", NumAASamples );
+		else
+			debugf( NAME_Log, "GLES2: antialiasing off" );
+	}
 #endif
 
 	if( UseBGRA )
