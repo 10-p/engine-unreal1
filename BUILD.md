@@ -1,7 +1,8 @@
 # Building engine-unreal1
 
 The engine of Unreal (1998) at version 226, for the browser, for native Linux and Windows, and for Android. Its
-source is Unreal Engine 1's v400 source, with v226's classes, network version and behaviour. The web build produces a WebAssembly artifact that the frontend repository
+source is Unreal Engine 1's v400 source, with v226's classes, network version and behaviour. The web build produces a
+WebAssembly artifact that the frontend repository
 ([10-p/unreal-frontend-arch-private](https://github.com/10-p/unreal-frontend-arch-private)) serves; the Android
 build is a Gradle project (`Android/`, below); game assets (an Unreal v226 install) live outside this repository
 and no build reads them.
