@@ -2,10 +2,6 @@ project(Unreal CXX)
 
 set(SRC_FILES "Src/Launch.cpp")
 
-if(TARGET_IS_DREAMCAST AND DREAMCAST_NO_WHOLE_ARCHIVE)
-  list(APPEND SRC_FILES "Src/ForceLink.cpp")
-endif()
-
 # Android: the game is a shared library, libUnreal.so, that SDLActivity loads (GameActivity.getLibraries names
 # it) and whose SDL_main it calls; everywhere else an executable.
 if(UE_ANDROID_CLIENT)
@@ -36,38 +32,19 @@ target_include_directories(${PROJECT_NAME}
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE UNREAL_EXPORTS UPACKAGE_NAME=${PROJECT_NAME})
 
-# Select the appropriate viewport / window driver
-if(USE_SDL)
-  # SDL / NSDLDrv path (POSIX/Windows with SDL2).
-  # Under Emscripten SDL2 is the -sUSE_SDL=2 port and NSDLDrv comes in with the --whole-archive static set;
-  # linking it again would define every NSDLDrv symbol twice, which wasm-ld rejects.
-  # On Android NSDLDrv comes in with the --whole-archive set too, and lld rejects the second copy.
-  if(UE_ANDROID_CLIENT)
-    target_link_libraries(${PROJECT_NAME} ${SDL2_LIBRARY})
-  elseif(NOT EMSCRIPTEN)
-    target_link_libraries(${PROJECT_NAME} ${SDL2_LIBRARY} NSDLDrv)
-  endif()
-  target_include_directories(${PROJECT_NAME} PRIVATE ${SDL2_INCLUDE_DIR})
-elseif(TARGET_IS_DREAMCAST)
-  # Native Dreamcast driver (KOSDrv) – added from the top‑level CMakeLists
-  target_link_libraries(${PROJECT_NAME} KOSDrv)
-else()
-  # Non‑Windows, non‑Dreamcast platforms currently only support the SDL path
-  message(FATAL_ERROR "Platforms other than Windows and Dreamcast can only use NSDLDrv.")
+# SDL2 and the client. NSDLDrv comes in with the static package set below, and wasm-ld and lld reject a second
+# copy, so the web (whose SDL2 is the -sUSE_SDL=2 port) and Android do not name it here.
+if(UE_ANDROID_CLIENT)
+  target_link_libraries(${PROJECT_NAME} ${SDL2_LIBRARY})
+elseif(NOT EMSCRIPTEN)
+  target_link_libraries(${PROJECT_NAME} ${SDL2_LIBRARY} NSDLDrv)
 endif()
-
+target_include_directories(${PROJECT_NAME} PRIVATE ${SDL2_INCLUDE_DIR})
 
 if(BUILD_STATIC)
   set(LINK_PACKAGES ${INSTALL_TARGETS})
   list(REMOVE_ITEM LINK_PACKAGES ${PROJECT_NAME})
-  if(BUILD_DCUTIL)
-    list(REMOVE_ITEM LINK_PACKAGES DCUtil)
-  endif()
-  if(TARGET_IS_DREAMCAST AND DREAMCAST_NO_WHOLE_ARCHIVE)
-    target_link_libraries(${PROJECT_NAME} ${LINK_PACKAGES})
-  else()
-    target_link_libraries(${PROJECT_NAME} -Wl,--whole-archive ${LINK_PACKAGES} -Wl,--no-whole-archive)
-  endif()
+  target_link_libraries(${PROJECT_NAME} -Wl,--whole-archive ${LINK_PACKAGES} -Wl,--no-whole-archive)
 else()
   target_link_libraries(${PROJECT_NAME} Engine Core)
 endif()
@@ -95,10 +72,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT EMSCRIPTEN AND NOT ANDROID AND TAR
     COMMENT "Copying $<TARGET_SONAME_FILE_NAME:OpenAL> (openal-soft, the ufront fork) next to the executable")
 endif()
 
-if(TARGET_IS_DREAMCAST AND DREAMCAST_USE_FATFS)
-  target_link_libraries(${PROJECT_NAME} fatfs)
-endif()
-
 # The web build emits a bare loader (SDLLaunch.{js,wasm,data}, no --shell-file). The frontend owns the host
 # page and injects the heavy glue at runtime; only the thin shims in vendor/glue are linked. Every render
 # device is in the --whole-archive static set; SDL2 is the Emscripten port.
@@ -110,11 +83,11 @@ if(EMSCRIPTEN)
     # default import list.
     "-sASYNCIFY_IMPORTS=['__syscall_openat']"
     # WebGL 2 only (NSDLViewport).
-    # GL_ENABLE_GET_PROC_ADDRESS lets glad (XOpenGL) and gl4es (UTGLR) resolve entry points. FULL_ES2 is required
-    # by UTGLR: gl4es emits client-side vertex arrays, which WebGL rejects, and FULL_ES2 emulates them.
+    # GL_ENABLE_GET_PROC_ADDRESS keeps the entry points resolvable by name; FULL_ES2 gives NOpenGLESDrv the whole
+    # GLES2 API, client-side vertex arrays emulated.
+    -sGL_ENABLE_GET_PROC_ADDRESS=1
     -sMAX_WEBGL_VERSION=2
     -sMIN_WEBGL_VERSION=2
-    -sGL_ENABLE_GET_PROC_ADDRESS=1
     -sFULL_ES2=1
     -sUSE_SDL=2
     -sALLOW_MEMORY_GROWTH=1

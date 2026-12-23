@@ -8,8 +8,8 @@
   "configurePresets": [
     {
       "name": "native",
-      "displayName": "Native x86 (SDL2, all five renderers, one binary)",
-      "description": "32-bit native build (needs a 32-bit SDL2). The full renderer set: NOpenGLESDrv, XOpenGLDrv, OpenGLDrv/UTGLR (system GL), SoftDrv and NullDrv. BUILD_STATIC links every package into one UnrealTournament binary: appGetDllHandle resolves through the internal UNREAL_STATIC registry instead of dlopen, and only system libraries (SDL2, libGL) and the bundled libopenal.so.1 stay dynamic. NOpenGLESDrv and XOpenGLDrv co-link because Thirdparty/glad_es carries a private symbol prefix. Builds in build-native/.",
+      "displayName": "Native x86 (SDL2, one binary)",
+      "description": "32-bit native build (needs a 32-bit SDL2). Renderers: NOpenGLESDrv, SoftDrv and NullDrv (-DBUILD_NOPENGLDRV=ON adds the desktop GL NOpenGLDrv). BUILD_STATIC links every package into one Unreal.bin: appGetDllHandle resolves through the internal UNREAL_STATIC registry instead of dlopen, and only system libraries (SDL2, libGL) and the bundled libopenal.so.1 stay dynamic. Builds in build-native/.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-native",
       "cacheVariables": {
@@ -17,7 +17,6 @@
         "CMAKE_C_FLAGS": "-m32",
         "CMAKE_CXX_FLAGS": "-m32",
         "BUILD_EDITOR": "ON",
-        "BUILD_DCUTIL": "OFF",
         "BUILD_NOPENALDRV": "ON",
         "BUILD_STATIC": "ON",
         "BUILD_NOPENGLDRV": "OFF"
@@ -33,7 +32,6 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "UE_ALLOW_64BIT": "ON",
         "BUILD_EDITOR": "ON",
-        "BUILD_DCUTIL": "OFF",
         "BUILD_NOPENALDRV": "ON",
         "BUILD_STATIC": "ON",
         "BUILD_NOPENGLDRV": "OFF"
@@ -41,8 +39,8 @@
     },
     {
       "name": "android-arm64",
-      "displayName": "Android arm64 -- the game as libUT99.so",
-      "description": "The playable client as one shared library for arm64-v8a (SDL2 fetched and built shared beside it, openal-soft and libxmp static, XOpenGLDrv on GLES 3, OpenGLDrv/UTGLR through gl4es and NOpenGLESDrv on GLES 2, SoftDrv, NullDrv): the same configure the Gradle project in Android/ runs, for a build without the APK. Needs ANDROID_NDK_HOME. Builds in build-android-arm64-client/.",
+      "displayName": "Android arm64 -- the game as libUnreal.so",
+      "description": "The playable client as one shared library for arm64-v8a (SDL2 fetched and built shared beside it, openal-soft and libxmp static, NOpenGLESDrv on GLES 2, SoftDrv, NullDrv): the same configure the Gradle project in Android/ runs, for a build without the APK. Needs ANDROID_NDK_HOME. Builds in build-android-arm64-client/.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-android-arm64-client",
       "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
@@ -52,8 +50,7 @@
         "ANDROID_PLATFORM": "android-30",
         "ANDROID_STL": "c++_shared",
         "BUILD_STATIC": "ON",
-        "USE_SDL": "ON",
-        "BUILD_DCUTIL": "OFF"
+        "USE_SDL": "ON"
       }
     },
     {
@@ -70,9 +67,7 @@
         "ANDROID_STL": "c++_static",
         "BUILD_STATIC": "ON",
         "USE_SDL": "OFF",
-        "BUILD_UNREALTOURNAMENT": "OFF",
         "BUILD_EDITOR": "ON",
-        "BUILD_DCUTIL": "OFF",
         "BUILD_NOPENGLESDRV": "OFF",
         "BUILD_SOFTDRV": "OFF",
         "BUILD_NULLDRV": "OFF",
@@ -128,7 +123,7 @@
     {
       "name": "windows",
       "displayName": "Windows x86 (MinGW-w64) -- one .exe + OpenAL32.dll",
-      "description": "32-bit Windows build. Cross-compiles from Linux via the toolchain file (i686-w64-mingw32 + a fetched SDL2); the same preset works from an MSYS2 MINGW32 prompt, where pacman's SDL2 answers instead. BUILD_STATIC links every package into the exe: appGetDllHandle resolves through the internal registry, not LoadLibrary. Renderers: UTGLR (OpenGLDrv) and XOpenGLDrv, hardware GL through the system opengl32 (every entry point via SDL_GL_GetProcAddress, so nothing GL ships beside the exe), plus SoftDrv and NullDrv (CPU-only, so the build also runs headless under wine+Xvfb). Audio is NOpenALDrv (OpenAL Soft + libxmp); the build copies OpenAL32.dll next to the exe. BUILD_EDITOR is on: game content references Editor classes (bot meshes and skins). Builds in build-windows/.",
+      "description": "32-bit Windows build. Cross-compiles from Linux via the toolchain file (i686-w64-mingw32 + a fetched SDL2); the same preset works from an MSYS2 MINGW32 prompt, where pacman's SDL2 answers instead. BUILD_STATIC links every package into the exe: appGetDllHandle resolves through the internal registry, not LoadLibrary. Renderers: NOpenGLDrv, hardware GL through the system opengl32 (every entry point via SDL_GL_GetProcAddress, so nothing GL ships beside the exe), plus SoftDrv and NullDrv (CPU-only, so the build also runs headless under wine+Xvfb). Audio is NOpenALDrv (OpenAL Soft + libxmp); the build copies OpenAL32.dll next to the exe. BUILD_EDITOR is on: game content references Editor classes. Builds in build-windows/.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-windows",
       "toolchainFile": "${sourceDir}/cmake/toolchain-mingw-w64.cmake",
@@ -136,7 +131,6 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "BUILD_STATIC": "ON",
         "BUILD_EDITOR": "ON",
-        "BUILD_DCUTIL": "OFF",
         "BUILD_SOFTDRV": "ON",
         "BUILD_NULLDRV": "ON",
         "BUILD_NOPENGLESDRV": "OFF",

@@ -147,7 +147,7 @@ static void WatchAppBackground( ALCdevice* InDevice, UBOOL On ) {}
 void UNOpenALAudioSubsystem::StaticConstructor()
 {
 	guardSlow(UNOpenALAudioSubsystem::StaticConstructor);
-	// The config properties (v400 calls StaticConstructor at class registration); the UWindow audio menu reads
+	// The config properties (StaticConstructor runs at class registration); the UWindow audio menu reads
 	// and writes them with `get/set ini:Engine.Engine.AudioDevice`. DeviceName is not registered (a fixed char[]):
 	// it stays "", the default AL device.
 	new(GetClass(), TEXT("OutputRate"),         RF_Public)UIntProperty   ( CPP_PROPERTY( OutputRate         ), TEXT("Audio"), CPF_Config );

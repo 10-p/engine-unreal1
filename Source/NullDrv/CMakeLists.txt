@@ -16,7 +16,7 @@ target_include_directories(${PROJECT_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/Src
   PRIVATE
   # RenderPrivate.h / UnRender.h (FSceneNode / FSurfaceInfo / FSpanBuffer decls) come from ../Render/Src,
-  # exactly as SoftDrv / NOpenGLESDrv / XOpenGLDrv do.
+  # exactly as SoftDrv / NOpenGLESDrv do.
   ${CMAKE_CURRENT_SOURCE_DIR}/../Render/Src
 )
 

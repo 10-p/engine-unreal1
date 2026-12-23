@@ -5,7 +5,7 @@
 # out of the engine's static link.
 #
 # Sets OPENAL_INCLUDE_DIR + OPENAL_LIBRARY, and defines OPENAL_MINGW_RUNTIME_DLL — the implementation DLL
-# that has to sit next to the .exe. UnrealTournament/CMakeLists.txt copies it there.
+# that has to sit next to the .exe. Unreal/CMakeLists.txt copies it there.
 
 set(OPENAL_MINGW_VERSION "1.25.2" CACHE STRING "OpenAL Soft release to fetch for the MinGW build")
 set(OPENAL_MINGW_SHA256  "67a0c4b800bd860c93c04f38caf8cbe4875f9c84700ac430efc451f70e265434"

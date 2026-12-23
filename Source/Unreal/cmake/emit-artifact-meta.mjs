@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // emit-artifact-meta.mjs — write <out>/meta.json for the just-linked WASM artifact.
 // Run by the launcher's POST_BUILD after SDLLaunch.js is final, so the checksums are of the served files:
-//   node emit-artifact-meta.mjs --out=<dir> --target=ut99 --abi=<n> [--gitSha=…] [--builtAt=…] [--emcc=…] [--dep-<label>=…]
+//   node emit-artifact-meta.mjs --out=<dir> --target=unreal1-226 --abi=<n> [--gitSha=…] [--builtAt=…] [--emcc=…] [--dep-<label>=…]
 // Node stdlib only. The frontend's build validates the descriptor before assembling the served tree.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -50,7 +50,7 @@ const deps = Object.fromEntries(
 );
 
 const meta = {
-    targetId: args.target || 'ut99',
+    targetId: args.target || 'unreal1-226',
     engineFamily: 'UE1',
     buildConfig: 'wasm-integrated',
     abiVersion: Number(args.abi), // from the vendored frozen ue_abi.h UE_ABI_VERSION

@@ -18,19 +18,15 @@ endif()
 # Unreal/CMakeLists.txt for the link flags; UE_WEB_DEBUG selects -O0 over the -O2 dev default.
 option(UE_WEB_PERF "Emscripten: shipping build — link at -O3 -g0, assertions off" OFF)
 option(UE_WEB_DEBUG "Emscripten: -O0 instead of the -O2 dev default (nothing inlined, every local live)" OFF)
-option(USE_SDL "Use the SDL2 client (NSDLDrv); off only for the Dreamcast client (KOSDrv)" ON)
+option(USE_SDL "Build the SDL2 client (NSDLDrv) and the game; off builds the headless ucc alone" ON)
 option(LOW_MEMORY "Conserve memory as much as possible" OFF)
-option(BUILD_LAUNCHER "Build the launcher" ON)
 # BUILD_EDITOR is a runtime dependency of a playable game: maps and meshes reference classes of the Editor
 # package (without its natives a map fails with "Can't find Class Editor.TransBuffer" and falls back to the
 # default map). This is the stripped, no-GUI Editor (NullEdHook) that links only Engine and Core.
 option(BUILD_EDITOR "Build the Editor package (a RUNTIME dependency — see above)" ON)
-option(BUILD_PVRDRV "Build PVRDrv (Dreamcast only)" OFF)
 option(BUILD_NULLSOUNDDRV "Build SoundDrv (Null driver)" ON)
-option(BUILD_NOPENALDRV "Build NOpenALDrv (OpenAL Soft sound + libxmp .umx music)" OFF)
+option(BUILD_NOPENALDRV "Build NOpenALDrv (OpenAL Soft sound + libxmp .umx music)" ON)
 option(UE_BUNDLED_OPENAL "Native Linux: build the openal-soft fork and ship libopenal.so.1 beside the binary instead of linking the system libopenal" ON)
-option(BUILD_AICADRV "Build AICADrv (Dreamcast AICA sound driver)" OFF)
-option(BUILD_DCUTIL "Build DCUtil" OFF)
 option(BUILD_STATIC "Link everything into a single binary" OFF)
 # A 64-bit (LP64) build. OFF demotes an x86_64 compiler to -m32; ON builds x86_64 as x86_64. An arm64 compiler
 # always builds 64-bit. The C++ side does not read this option: PLATFORM_64BITS comes from the compiler (Core.h).
@@ -41,41 +37,13 @@ option(BUILD_NOPENGLESDRV "Build NOpenGLESDrv (GLES2; WebGL 2 on the web)" ON)
 option(BUILD_SOFTDRV "Build SoftDrv (CPU software renderer; -SOFTWARERENDERER)" ON)
 option(BUILD_NULLDRV "Build NullDrv (a render device that draws nothing; -NULLRENDERER)" ON)
 
-option(DREAMCAST_USE_FATFS "Try to load data from SD or IDE" OFF)
-option(DREAMCAST_USE_FILE_POOL "Use file handle pool (wrap stdio)" ON)
-option(DREAMCAST_NO_WHOLE_ARCHIVE "Use a hack to link only actually used code instead of using -whole-archive." OFF)
-option(DREAMCAST_BUILD_CDI "Create CDI image after building (uses mkdcdisc)" OFF)
-
-set(DREAMCAST_GAME_DATA "${CMAKE_SOURCE_DIR}/../UT99" CACHE PATH "Path to Unreal game data root (contains System, Maps, etc)")
-set(DREAMCAST_IP_BIN "${CMAKE_SOURCE_DIR}/../UT99/IP.BIN" CACHE FILEPATH "Path to IP.BIN for Dreamcast disc")
-set(DREAMCAST_CDI_OUTPUT "${CMAKE_SOURCE_DIR}/../UnrealTournament.cdi" CACHE FILEPATH "Output CDI image path")
-set(DREAMCAST_IP_TXT "${CMAKE_SOURCE_DIR}/ip.txt" CACHE FILEPATH "Path to ip.txt template for makeip")
-set(DREAMCAST_ELF_FILE "${CMAKE_BINARY_DIR}/${CMAKE_BUILD_TYPE}/UnrealTournament.elf" CACHE FILEPATH "Path to Unreal ELF used for mkdcdisc")
-
-if(PLATFORM_DREAMCAST)
-  set(BUILD_STATIC ON)
-  set(USE_SDL OFF)
-  set(LOW_MEMORY ON)
-  set(BUILD_EDITOR OFF)
-  set(BUILD_NOPENALDRV OFF)
-  set(BUILD_NULLSOUNDDRV OFF)
-  set(BUILD_AICADRV ON)
-  set(BUILD_NOPENGLESDRV OFF)
-  set(BUILD_GLDCDRV OFF)
-  set(BUILD_PVRDRV ON)
-  set(BUILD_DCUTIL OFF)
-endif()
-
 # Emscripten / WebAssembly: one static binary, no x86 asm, SDL2 and GLES2 from Emscripten's ports. The web
 # configuration is forced here, so the wasm presets need no -D flags.
 if(EMSCRIPTEN)
-  set(BUILD_STATIC ON)            # single binary via UNREAL_STATIC + --whole-archive (like Dreamcast)
+  set(BUILD_STATIC ON)            # single binary via UNREAL_STATIC + --whole-archive
   set(USE_SDL ON)                 # NSDLDrv (SDL2 window/GL context -> WebGL); provided by -sUSE_SDL=2
   set(LOW_MEMORY OFF)
   set(BUILD_EDITOR ON)            # a runtime dependency (see the option)
-  set(BUILD_DCUTIL OFF)
-  set(BUILD_PVRDRV OFF)           # Dreamcast render
-  set(BUILD_AICADRV OFF)          # Dreamcast audio
   set(BUILD_NOPENGLDRV OFF)       # no desktop GL on the web
   set(BUILD_NOPENGLESDRV ON)
   set(BUILD_NULLSOUNDDRV ON)      # SoundDrv's silent audio subsystem
@@ -99,17 +67,13 @@ if(EMSCRIPTEN)
   # by throwing, so its objects alone are -fexceptions (cmake/OpenALSoft.cmake) and the link enables catching.
 endif()
 
-
-# Android: the playable client as one shared library, libUT99.so, loaded by the Gradle project's SDLActivity
+# Android: the playable client as one shared library, libUnreal.so, loaded by the Gradle project's SDLActivity
 # (Android/). USE_SDL OFF is the headless ucc-bin of the android-*-ucc presets, which this block leaves alone.
 # SDL2 is fetched and built shared beside it (the Dependencies section), openal-soft and libxmp link in
 # statically, and the render devices are NOpenGLESDrv (GLES 2), SoftDrv and NullDrv.
 if(ANDROID AND USE_SDL)
   set(BUILD_STATIC ON)
   set(BUILD_EDITOR ON)            # a runtime dependency (see the option)
-  set(BUILD_DCUTIL OFF)
-  set(BUILD_PVRDRV OFF)
-  set(BUILD_AICADRV OFF)
   set(BUILD_NOPENGLDRV OFF)       # no desktop GL on Android
   set(BUILD_NOPENGLESDRV ON)
   set(BUILD_SOFTDRV ON)
@@ -173,10 +137,6 @@ elseif((TARGET_ARCH MATCHES "86") OR (TARGET_ARCH STREQUAL "ia64"))
   endif()
 endif()
 
-if(PLATFORM_DREAMCAST)
-  set(TARGET_ARCH "sh4")
-endif()
-
 # UE1 needs a signed char (UnGnuG.h static_asserts it), and ARM's default is unsigned.
 if(TARGET_IS_ARM)
   add_compile_options(-fsigned-char)
@@ -187,7 +147,6 @@ message(STATUS "64-bit: ${TARGET_IS_64BIT}")
 
 if(TARGET_IS_64BIT)
   if(MSVC)
-    # LLP64 (Windows x64) has never been built or run; refuse it.
     message(FATAL_ERROR "64-bit MSVC builds are not supported. Use -A Win32.")
   elseif(TARGET_IS_X86 AND NOT UE_ALLOW_64BIT AND NOT ANDROID)
     # (Android takes the width of its ABI: its x86_64 is a 64-bit engine like arm64.)
@@ -204,57 +163,18 @@ endif()
 
 set(TARGET_IS_WINDOWS FALSE)
 set(TARGET_IS_UNIX FALSE)
-set(TARGET_IS_DREAMCAST FALSE)
 if(WIN32)
   set(TARGET_IS_WINDOWS TRUE)
 else()
   set(TARGET_IS_UNIX TRUE)
 endif()
 
-if(PLATFORM_DREAMCAST)
-  set(TARGET_IS_DREAMCAST TRUE)
-endif()
-
 message(STATUS "Windows target: ${TARGET_IS_WINDOWS}")
 
 # Common compiler options
 
-if(BUILD_FOR_PSVITA AND NOT TARGET_IS_ARM)
-  message(FATAL_ERROR "PSVita is ARM.")
-endif()
-
 if(TARGET_IS_X86)
   add_definitions(-DPLATFORM_X86)
-elseif(TARGET_IS_DREAMCAST)
-  set(DREAMCAST_CFLAGS
-    -m4-single -fsigned-char -fno-short-enums -fexceptions -fno-rtti -fsingle-precision-constant -flto=8
-    -fomit-frame-pointer -fstack-usage
-  )
-  set(DREAMCAST_WFLAGS
-    -Wno-misleading-indentation -Wno-reorder -Wno-unused-variable -Wno-unused-value -Wno-overloaded-virtual -Wno-sign-compare
-    -Wno-address -Wno-nonnull-compare -Wno-unused-but-set-variable -Wno-mismatched-new-delete -Wno-int-in-bool-context -Wno-comment
-  )
-  add_compile_options(${DREAMCAST_CFLAGS} ${DREAMCAST_WFLAGS})
-  add_link_options(${DREAMCAST_CFLAGS} ${DREAMCAST_WFLAGS})
-  add_definitions(-DPLATFORM_DREAMCAST)
-  if(DREAMCAST_USE_FATFS)
-    add_definitions(-DDREAMCAST_USE_FATFS)
-  endif()
-  if(DREAMCAST_USE_FILE_POOL)
-    add_definitions(-DDREAMCAST_USE_FILE_POOL)
-    add_link_options(-Wl,--wrap=fopen -Wl,--wrap=fclose -Wl,--wrap=fread -Wl,--wrap=fwrite -Wl,--wrap=fseek -Wl,--wrap=ftell -Wl,--wrap=setvbuf)
-  endif()
-  include_directories(
-    ${KOS_BASE}/include
-    ${KOS_BASE}/kernel/arch/dreamcast/include
-    ${KOS_BASE}/addons/include
-    ${KOS_BASE}/../kos-ports/include
-  )
-  link_directories(
-    ${KOS_BASE}/lib/dreamcast
-    ${KOS_BASE}/addons/lib/dreamcast
-    ${KOS_BASE}/../kos-ports/lib
-  )
 endif()
 
 if(TARGET_IS_BIG_ENDIAN)
@@ -288,12 +208,7 @@ if(TARGET_IS_WINDOWS)
   endif()
 else()
   add_definitions(-DPLATFORM_POSIX)
-  if(NOT TARGET_IS_DREAMCAST)
-    add_definitions(-DPLATFORM_CASE_SENSITIVE_FS)
-  endif()
-  if(TARGET_IS_DREAMCAST)
-    set(CMAKE_EXECUTABLE_SUFFIX ".elf")
-  endif()
+  add_definitions(-DPLATFORM_CASE_SENSITIVE_FS)
 endif()
 
 if(USE_SDL)
@@ -382,20 +297,9 @@ if(USE_SDL)
         # would resolve to the non-threaded archive.
         set(SDL2_LIBRARY )
       elseif(ANDROID)
-        # SDL2 from its source, built shared (libSDL2.so: SDLActivity loads it before the game library and its
-        # JNI lives in it). The Gradle project passes FETCHCONTENT_SOURCE_DIR_SDL2, the checkout whose Java it
-        # compiles, so the C and Java sides are one version. The target carries its include directories.
-        include(FetchContent)
-        set(SDL2_GIT_REPOSITORY "https://github.com/libsdl-org/SDL.git" CACHE STRING "SDL2 git repo")
-        set(SDL2_GIT_TAG "release-2.32.x" CACHE STRING "SDL2 git tag/branch/commit")
-        message(STATUS "SDL2: fetching ${SDL2_GIT_REPOSITORY}@${SDL2_GIT_TAG}")
-        FetchContent_Declare(SDL2 GIT_REPOSITORY "${SDL2_GIT_REPOSITORY}" GIT_TAG "${SDL2_GIT_TAG}" GIT_SHALLOW TRUE)
-        set(SDL_SHARED ON CACHE BOOL "" FORCE)
-        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-        set(SDL_TEST OFF CACHE BOOL "" FORCE)
-        set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
-        FetchContent_MakeAvailable(SDL2)
-        set(SDL2_LIBRARY SDL2)
+        # SDL2 from its source, built shared (cmake/SDL2Android.cmake). The Gradle project passes
+        # FETCHCONTENT_SOURCE_DIR_SDL2, the checkout whose Java it compiles, so the C and Java sides are one version.
+        include(SDL2Android)
       elseif(MINGW AND CMAKE_CROSSCOMPILING)
         # Cross-building for Windows: fetch SDL2's official prebuilt MinGW binaries. Under MSYS2 (not
         # cross-compiling) pacman's mingw-w64-i686-SDL2 answers -lSDL2.
@@ -415,7 +319,6 @@ set(INSTALL_TARGETS Core Engine Render IpDrv Fire)
 set(CMAKE_SHARED_LIBRARY_PREFIX "")
 
 add_subdirectory(Core)
-#add_subdirectory(Audio)
 add_subdirectory(Engine)
 add_subdirectory(Render)
 add_subdirectory(IpDrv)
@@ -435,10 +338,6 @@ if(USE_SDL)
   # SDL2
   add_subdirectory(NSDLDrv)
   list(APPEND INSTALL_TARGETS NSDLDrv)
-elseif(TARGET_IS_DREAMCAST)
-  # native Dreamcast driver
-  add_subdirectory(KOSDrv)
-  list(APPEND INSTALL_TARGETS KOSDrv)
 endif()
 
 if(BUILD_NOPENGLDRV)
@@ -446,26 +345,21 @@ if(BUILD_NOPENGLDRV)
   list(APPEND INSTALL_TARGETS NOpenGLDrv)
 endif()
 
-if(NOT PLATFORM_DREAMCAST AND BUILD_NOPENGLESDRV)
+if(BUILD_NOPENGLESDRV)
   add_subdirectory(NOpenGLESDrv)
   list(APPEND INSTALL_TARGETS NOpenGLESDrv)
 endif()
 
 # SoftDrv: Epic's v400 CPU rasterizer, selected with -SOFTWARERENDERER.
-if(NOT PLATFORM_DREAMCAST AND BUILD_SOFTDRV)
+if(BUILD_SOFTDRV)
   add_subdirectory(SoftDrv)
   list(APPEND INSTALL_TARGETS SoftDrv)
 endif()
 
 # NullDrv: a render device that draws nothing and needs no GL context, selected with -NULLRENDERER.
-if(NOT PLATFORM_DREAMCAST AND BUILD_NULLDRV)
+if(BUILD_NULLDRV)
   add_subdirectory(NullDrv)
   list(APPEND INSTALL_TARGETS NullDrv)
-endif()
-
-if(BUILD_PVRDRV)
-  add_subdirectory(PVRDrv)
-  list(APPEND INSTALL_TARGETS PVRDrv)
 endif()
 
 if(BUILD_NULLSOUNDDRV)
@@ -493,38 +387,35 @@ if(BUILD_NOPENALDRV)
   list(APPEND INSTALL_TARGETS NOpenALDrv)
 endif()
 
-if(BUILD_AICADRV)
-  add_subdirectory(AICADrv)
-  list(APPEND INSTALL_TARGETS AICADrv)
-endif()
-
 if(BUILD_EDITOR)
-  # GUI requires WinDrv
   add_subdirectory(Editor)
   list(APPEND INSTALL_TARGETS Editor)
 endif()
 
-
-if(BUILD_LAUNCHER)
+# The game: it needs the SDL2 client, so a headless build (USE_SDL OFF) is ucc alone.
+if(USE_SDL)
   add_subdirectory(Unreal)
   list(APPEND INSTALL_TARGETS Unreal)
+endif()
+
+# Checks that need only Core (tools/test/MemCacheTest): a native binary, build-<preset>/MemCacheTest.bin, that exits 1
+# when a check fails.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BUILD_STATIC)
+  add_executable(MemCacheTest ${CMAKE_SOURCE_DIR}/../tools/test/MemCacheTest/MemCacheTest.cpp)
+  target_link_libraries(MemCacheTest Core)
+  target_compile_definitions(MemCacheTest PRIVATE UPACKAGE_NAME=MemCacheTest)
+  set_target_properties(MemCacheTest PROPERTIES SUFFIX ".bin" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endif()
 
 # The Android bridge: a library of its own that GameActivity loads first to set the game folder, HOME and the
 # working directory before SDLActivity starts SDL_main (Android/app/src/main/cpp/android_bridge.cpp).
 if(UE_ANDROID_CLIENT)
-  add_library(ut99_android_bridge SHARED "${CMAKE_SOURCE_DIR}/../Android/app/src/main/cpp/android_bridge.cpp")
-  set_target_properties(ut99_android_bridge PROPERTIES PREFIX "lib")
-  target_link_libraries(ut99_android_bridge log)
+  add_library(unreal1_android_bridge SHARED "${CMAKE_SOURCE_DIR}/../Android/app/src/main/cpp/android_bridge.cpp")
+  set_target_properties(unreal1_android_bridge PROPERTIES PREFIX "lib")
+  target_link_libraries(unreal1_android_bridge log)
 endif()
 
 # assemble all modules and pdbs in one dir
-
-if(BUILD_DCUTIL)
-  set(BUILD_EDITOR ON)
-  list(APPEND INSTALL_TARGETS DCUtil)
-  add_subdirectory(DCUtil)
-endif()
 
 set(INSTALL_FILES )
 set(INSTALL_PROGRAMS )
