@@ -58,6 +58,9 @@ CORE_API void appCleanFileCache();
 CORE_API UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out );
 CORE_API void appHandleSuspendResume( UBOOL bIsSuspending );
 
+// Names and addresses that come from scripts and packages.
+CORE_API UBOOL appIsProtectedSetting( const char* Section, const char* Key );
+
 /*-----------------------------------------------------------------------------
 	Config.
 -----------------------------------------------------------------------------*/

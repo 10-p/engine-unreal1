@@ -1082,6 +1082,25 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 }
 
 /*-----------------------------------------------------------------------------
+	Names from scripts and packages.
+-----------------------------------------------------------------------------*/
+
+//
+// The folders of the game come from the ini file alone: these settings stay as they are while the game runs.
+//
+CORE_API UBOOL appIsProtectedSetting( const char* Section, const char* Key )
+{
+	return
+		GIsRunning
+	&&	!GIsEditor
+	&&	appStricmp( Section, "Core.System" )==0
+	&&	(	appStrnicmp( Key, "SavePath",  8 )==0
+		||	appStrnicmp( Key, "CachePath", 9 )==0
+		||	appStrnicmp( Key, "CacheExt",  8 )==0
+		||	appStrnicmp( Key, "Paths",     5 )==0 );
+}
+
+/*-----------------------------------------------------------------------------
 	FGlobalPlatform file finding.
 -----------------------------------------------------------------------------*/
 
@@ -1677,7 +1696,8 @@ void SetConfigString
 )
 {
 	guard(SetConfigString);
-	GConfigCache.SetString( Section, Key, Value, Filename );
+	if( !appIsProtectedSetting( Section, Key ) )
+		GConfigCache.SetString( Section, Key, Value, Filename );
 	unguard;
 }	
 

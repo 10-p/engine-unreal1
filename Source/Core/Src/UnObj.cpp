@@ -1456,7 +1456,10 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 			{
 				while( *Str==' ' )
 					Str++;
-				GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
+				if( appIsProtectedSetting( Property->GetOwnerClass()->GetPathName(), PropertyName ) )
+					Out->Logf( NAME_ExecWarning, "%s can only be changed in the ini file", PropertyName );
+				else
+					GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
 			}
 			else Out->Logf( NAME_ExecWarning, "Unrecognized property %s", PropertyName );
 		}
