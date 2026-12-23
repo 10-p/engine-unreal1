@@ -51,6 +51,10 @@ class UBatchExportCommandlet : public UCommandlet
 		{
 			if( It->IsA(Class) && It->IsIn(Package) )
 			{
+				// A class C++ alone declares has no script to export.
+				UClass* ItClass = Cast<UClass>( *It );
+				if( ItClass && !ItClass->ScriptText )
+					continue;
 				FString Filename = Path * It->GetName() + TEXT(".") + Ext;
 				if( UExporter::ExportToFile(*It, NULL, *Filename, 1, 0) )
 					GWarn->Logf( TEXT("Exported %s to %s"), It->GetFullName(), *Filename );

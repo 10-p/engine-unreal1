@@ -20,7 +20,7 @@ struct DeclEntry
 {
 	var EDeclKind Kind;
 	var Actor Target;
-	var string[16] Label;
+	var string Label;
 	var int Values[3];
 	var class<Actor> TargetClass;
 	var vector Where;

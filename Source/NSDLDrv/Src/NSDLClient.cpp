@@ -19,7 +19,7 @@ IMPLEMENT_CLASS( UNSDLClient );
 void UNSDLClient::StaticConstructor()
 {
 	guard(UNSDLClient::StaticConstructor);
-	// The driver's twelve config options (v400's IMPLEMENT_CLASS calls StaticConstructor once per class).
+	// The driver's config options.
 	new(GetClass(), "DefaultDisplay",    RF_Public)UIntProperty(CPP_PROPERTY(DefaultDisplay),     "Display",  CPF_Config );
 	new(GetClass(), "StartupFullscreen", RF_Public)UBoolProperty(CPP_PROPERTY(StartupFullscreen), "Display",  CPF_Config );
 	new(GetClass(), "BorderlessFullscreen", RF_Public)UBoolProperty(CPP_PROPERTY(BorderlessFullscreen), "Display", CPF_Config );
@@ -36,7 +36,7 @@ void UNSDLClient::StaticConstructor()
 
 	// Compiled defaults, for these options and the ones UClient registers without a value (UnCamMgr.cpp): with no
 	// [NSDLDrv.NSDLClient] section a zero would mean a black picture and a 0x0 window. They match the
-	// section in Config/System/web/Default.ini but for the stick scales and BorderlessFullscreen (native desktop
+	// section in Engine/Config/web/Default.ini but for the stick scales and BorderlessFullscreen (native desktop
 	// only); the ini overrides any of them.
 	CaptureMouse        = 1;
 	CurvedSurfaces      = 1;
@@ -57,7 +57,7 @@ void UNSDLClient::StaticConstructor()
 	TextureLODSet[1]    = 0;   // TextureDetail = High
 	TextureLODSet[2]    = 0;   // SkinDetail    = High
 
-	// This driver's own twelve. The stick scales are Unreal 1's: an ini without this section is a retail one, and
+	// This driver's own. The stick scales are Unreal 1's: an ini without this section is a retail one, and
 	// its User.ini's pad bindings (speed 2 and 5.9) turn at Unreal 1's rate with them (web: 200/500 with speed 1).
 	DefaultDisplay      = 0;
 	StartupFullscreen   = 0;
@@ -85,6 +85,9 @@ UNSDLClient::UNSDLClient()
 	// Nothing configurable is assigned here: the constructor runs on an object whose config the ini has already
 	// filled (StaticAllocateObject copies the class defaults), so an assignment would override the ini.
 	Controller = NULL;
+#if defined(__ANDROID__)
+	TouchPadJoystick = NULL;
+#endif
 	unguard;
 }
 
@@ -108,8 +111,8 @@ void UNSDLClient::Init( UEngine* InEngine )
 
 #if defined(__ANDROID__)
 	// The system's Back is a key (SDL_SCANCODE_AC_BACK, the game's Escape) instead of closing the activity.
-	// Touches stay mouse events (SDL's default): the menus are driven by tapping, and in play the on-screen
-	// overlay takes the touches before SDL sees them.
+	// Touches stay mouse events (SDL's default) for UWindow's menus; everywhere else the on-screen pad takes them
+	// before SDL sees them.
 	SDL_SetHint( SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1" );
 #endif
 
@@ -132,6 +135,11 @@ void UNSDLClient::Init( UEngine* InEngine )
 			OpenPad( i, NULL );
 	}
 	else debugf( NAME_Init, TEXT("NSDLClient: UseJoystick=False: no game pads") );
+#if defined(__ANDROID__)
+	// After the pads present, so a real pad is the one opened.
+	if( UseJoystick )
+		InitTouchPad();
+#endif
 
 	// Not calling SDL_StartTextInput because that pops up on-screen keyboards sometimes.
 	SDL_EventState( SDL_TEXTINPUT, SDL_ENABLE );
@@ -149,6 +157,9 @@ void UNSDLClient::Destroy()
 	guard(UNSDLClient::Destroy);
 
 	Controller = NULL;
+#if defined(__ANDROID__)
+	ExitTouchPad();
+#endif
 
 	SDL_QuitSubSystem( SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER );
 

@@ -127,16 +127,19 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }} -j$(nproc)
         working-directory: Source
 
-      - name: Check it really is one binary
+      - name: Check it really is one binary, and the checks that need only Core
         run: |
           test -x build-${{ matrix.preset }}/Unreal/Unreal.bin
+          test -x build-${{ matrix.preset }}/UCC/ucc-bin
+          build-${{ matrix.preset }}/MemCacheTest.bin
           # BUILD_STATIC: no engine package .so beside the executable. System libraries (SDL2, libGL, libc)
           # and the bundled libopenal.so.1 stay dynamic.
           if ls build-${{ matrix.preset }}/*/*.so >/dev/null 2>&1; then
             echo "::error::engine .so modules were produced — BUILD_STATIC is not in effect"; exit 1
           fi
 
-      # The release archive: System/ (the binary, the libopenal.so.1 it loads from its own directory, Default.ini)
+      # The release archive: System/ (the binary, the libopenal.so.1 it loads from its own directory, ucc-bin, the
+      # default inis)
       # and README.txt.
       - name: Pack the release archive
         run: python3 vendor/release/package.py archive ${{ matrix.platform }} --version "${{ needs.version.outputs.version }}" --out out
@@ -188,10 +191,10 @@ jobs:
 
       # Without -static-libgcc/-static-libstdc++ the exe would import libgcc_s_dw2-1.dll and libstdc++-6.dll
       # and run only where the toolchain is installed; nothing else in the build would fail.
-      - name: Assert the exe imports nothing but system DLLs
+      - name: Assert the exes import nothing but system DLLs
         run: |
           set -euo pipefail
-          imports=$(${{ matrix.objdump }} -p build-${{ matrix.preset }}/Unreal/Unreal.exe \
+          imports=$(${{ matrix.objdump }} -p build-${{ matrix.preset }}/Unreal/Unreal.exe build-${{ matrix.preset }}/UCC/ucc.exe \
                     | sed -n 's/^\tDLL Name: //p' | sort -u)
           echo "$imports"
           # OpenAL32.dll is expected: OpenAL Soft is the one library the Windows build ships as a DLL
@@ -200,7 +203,7 @@ jobs:
           if [ -n "$bad" ]; then echo "::error::non-system DLL imports: $bad"; exit 1; fi
           test -f build-${{ matrix.preset }}/Unreal/OpenAL32.dll
 
-      # The release archive: System/ (the exe, OpenAL32.dll, Default.ini) and README.txt.
+      # The release archive: System/ (the exe, OpenAL32.dll, ucc.exe, the default inis) and README.txt.
       - name: Pack the release archive
         run: python3 vendor/release/package.py archive ${{ matrix.platform }} --version "${{ needs.version.outputs.version }}" --out out
 
@@ -236,7 +239,7 @@ jobs:
           path: build-wasm/_deps
           key: deps-wasm-${{ hashFiles('Source/CMakeLists.txt', 'Source/*/CMakeLists.txt', 'Source/cmake/*.cmake') }}
 
-      # No game assets are needed: the web link preloads only Engine/Config/web/Default.ini, and the host
+      # No game assets are needed: the web link preloads only the inis of Engine/Config/web, and the host
       # serves the game files at run time.
       - name: Configure
         run: cmake --preset wasm

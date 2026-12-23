@@ -309,7 +309,8 @@ UBOOL UObject::ConditionalDestroy()
 		// A Destroy may delete its own object: a net channel purged before its unreachable
 		// connection routes the Destroy to the connection (UChannel::RouteDestroy), which deletes every
 		// channel it owns, this one included. ~UObject empties the slot, so don't read `this` any more.
-		if( GObjObjects(SavedIndex)!=this )
+		// StaticExit empties the whole table: an object destroyed after it has no slot to compare.
+		if( GObjObjects.IsValidIndex(SavedIndex) && GObjObjects(SavedIndex)!=this )
 			return 1;
 		if( !(GetFlags()&RF_DebugDestroy) )
 			appErrorf( TEXT("%s failed to route Destroy"), GetFullName() );
@@ -2069,8 +2070,8 @@ ULinkerLoad* UObject::GetPackageLinker
 			appStrcpy( Tmp, InFilename );
 			while( 1 )
 			{
-				if( appStrchr(T,PATH_SEPARATOR[0]) )
-					T = appStrchr(T,PATH_SEPARATOR[0])+1;
+				if( appStrchr(T,'\\') )
+					T = appStrchr(T,'\\')+1;
 				else if( appStrchr(T,'/') )
 					T = appStrchr(T,'/')+1;
 				else if( appStrchr(T,':') )

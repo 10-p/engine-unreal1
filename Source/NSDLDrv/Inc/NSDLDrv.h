@@ -55,6 +55,8 @@ class NSDLDRV_API UNSDLViewport : public UViewport
 	void SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile );
 	void EndFullscreen();
 	UBOOL TickInput(); // returns true if the viewport has requested death
+	UBOOL InMenu();	// the game's own menus (not UWindow's) have the keys
+	inline UBOOL PointerMenu() { return bShowWindowsMouse; }	// UWindow shows its cursor
 
 private:
 	// Static variables.
@@ -71,7 +73,7 @@ private:
 	SDL_Renderer* SDLRen; // for accelerated SoftDrv
 	SDL_Texture* SDLTex; // for use with the above renderer
 	DWORD SDLTexFormat;
-	SDL_GLContext GLCtx; // for OpenGLDrv
+	SDL_GLContext GLCtx; // for NOpenGLDrv and NOpenGLESDrv; on the web, an Emscripten WebGL handle
 	// The configured render device could not start (no GL window or context, or its Init failed): SoftDrv renders
 	// for the rest of the run, in a window without GL. The ini keeps the configured device.
 	UBOOL SoftwareFallback;
@@ -116,10 +118,6 @@ private:
 	// UNSDLViewport private methods.
 	static void InitKeyMap();
 	UBOOL CauseInputEvent( INT iKey, EInputAction Action, FLOAT Delta=0.0 );
-#if defined(__ANDROID__)
-	// The touch overlay's input, folded into the engine's once per tick (NSDLAndroid.cpp).
-	void TickAndroidTouch();
-#endif
 };
 
 /*-----------------------------------------------------------------------------
@@ -180,10 +178,25 @@ class NSDLDRV_API UNSDLClient : public UClient, public FNotifyHook
 	UBOOL OpenPad( INT DeviceIndex, DWORD* Held );
 	UBOOL ClosePad( INT InstanceId );
 	inline const SDL_DisplayMode& GetDefaultDisplayMode() const { return DefaultDisplayMode; }
+#if defined(__ANDROID__)
+	// The app's on-screen pad (a virtual SDL controller), gyro aiming and the exit question (NSDLAndroid.cpp).
+	void InitTouchPad();
+	void ExitTouchPad();
+	void FeedTouchPad();
+	UBOOL IsTouchPad( INT InstanceId );
+	void PublishTouchPadState();
+	UBOOL SwitchTouchPad();
+	void ApplyGyro( UViewport* Viewport );
+	UBOOL BackLeavesGame();
+	void AskToExit();
+#endif
 
 private:
 	// Variables.
 	SDL_GameController* Controller;
+#if defined(__ANDROID__)
+	SDL_Joystick* TouchPadJoystick;	// the on-screen pad
+#endif
 	SDL_DisplayMode DefaultDisplayMode;
 	TArray<SDL_Rect> DisplayResolutions;
 };

@@ -283,6 +283,22 @@ void UNSDLViewport::UpdateWindowFrame()
 	unguard;
 }
 
+#ifndef __EMSCRIPTEN__
+//
+// The sample count a render device asks for: its NumAASamples as the ini sets it (read from the class's default
+// object); 0 for a device without the option.
+//
+static INT RenderDeviceAASamples( const TCHAR* Device )
+{
+	UClass* Class = Device[0] ? UObject::StaticLoadClass( URenderDevice::StaticClass(), NULL, Device, NULL, LOAD_NoWarn, NULL ) : NULL;
+	if( Class )
+		for( TFieldIterator<UIntProperty> It( Class ); It; ++It )
+			if( appStricmp( It->GetName(), TEXT("NumAASamples") )==0 )
+				return *(INT*)( (BYTE*)Class->GetDefaultObject() + It->Offset );
+	return 0;
+}
+#endif
+
 //
 // Open a viewport window.
 //
@@ -295,9 +311,9 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 	UBOOL DoOpenGL=0;
 	UBOOL NoHard=ParseParam( appCmdLine(), "nohard" );
 	SDL_GLprofile GLProfile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-	// The web and Android context's GLES major (3 = WebGL 2 / GLES 3, 2 = GLES 2): on the web every GL device gets
-	// WebGL 2; on Android XOpenGLDrv gets GLES 3 and the others GLES 2. Set from the device name below.
+	// The web and Android context's GLES major: 3 (WebGL 2) on the web, 2 on Android.
 	INT WebGLESMajor = 2;
+	INT AASamples = 0;	// the multisampling asked of the window's GL surface
 
 	// Clamp invalid sizes – SDL textures can't be 0x0
 	// If no size specified, try to read from config
@@ -329,7 +345,7 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 
 	if( !Temporary && !GIsEditor && !NoHard && !SoftwareFallback )
 	{
-		// HACK: Just check if we're about to load OpenGLDrv. Not sure how else you would know to add the GL flag.
+		// HACK: Just check if we're about to load an OpenGL driver. Not sure how else you would know to add the GL flag.
 		FString Temp;
 		Parse( appCmdLine(), TEXT("GAMERENDERDEVICE="), Temp );
 		if( Temp.Len() == 0 )
@@ -350,14 +366,13 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 		}
 		if( DoOpenGL && Temp.InStr(TEXT("GLES")) != INDEX_NONE )
 			GLProfile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-		// XOpenGLDrv needs a GLES3 / WebGL 2 context.
-		if( DoOpenGL && Temp.InStr(TEXT("XOPENGL")) != INDEX_NONE )
-			WebGLESMajor = 3;
 #ifdef __EMSCRIPTEN__
-		// WebGL 2 for every GL device: NOpenGLESDrv's and gl4es's (OpenGLDrv/UTGLR) GLES2 calls run on it unchanged,
-		// and their antialiasing needs it (msaa-backbuffer.js).
+		// WebGL 2: NOpenGLESDrv's GLES2 calls run on it unchanged, and its antialiasing needs it (msaa-backbuffer.js).
 		if( DoOpenGL )
 			WebGLESMajor = 3;
+#else
+		if( DoOpenGL )
+			AASamples = RenderDeviceAASamples( *Temp );
 #endif
 	}
 
@@ -418,8 +433,7 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES );
 #elif defined(__ANDROID__)
-			// Android has GLES only: GLES 3.0 for XOpenGLDrv, GLES 2.0 for NOpenGLESDrv and OpenGLDrv/UTGLR's gl4es
-			// (WebGLESMajor, from the device name above), with a 24-bit depth buffer (SDL's default asks for 16).
+			// Android has GLES only: GLES 2.0 for NOpenGLESDrv, with a 24-bit depth buffer (SDL's default asks for 16).
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, WebGLESMajor );
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES );
@@ -433,6 +447,13 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 				SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
 			}
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, GLProfile );
+			SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 24 );
+#endif
+#ifndef __EMSCRIPTEN__
+			// Multisampling belongs to the window's surface, so it is asked for before the window exists and holds for
+			// the window's life.
+			SDL_GL_SetAttribute( SDL_GL_MULTISAMPLEBUFFERS, AASamples > 1 ? 1 : 0 );
+			SDL_GL_SetAttribute( SDL_GL_MULTISAMPLESAMPLES, AASamples > 1 ? AASamples : 0 );
 #endif
 		}
 
@@ -453,6 +474,14 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 		{
 			// Creating new viewport.
 			hWnd = SDL_CreateWindow( "", OpenX, OpenY, NewX, NewY, Flags );
+			if( !hWnd && DoOpenGL && AASamples > 1 )
+			{
+				// Try without multisampling.
+				debugf( NAME_Warning, "Could not create a %ix multisampled OpenGL window: %s. Trying without multisampling.", AASamples, SDL_GetError() );
+				SDL_GL_SetAttribute( SDL_GL_MULTISAMPLEBUFFERS, 0 );
+				SDL_GL_SetAttribute( SDL_GL_MULTISAMPLESAMPLES, 0 );
+				hWnd = SDL_CreateWindow( "", OpenX, OpenY, NewX, NewY, Flags );
+			}
 			if( !hWnd && DoOpenGL )
 			{
 				// Try without GL.
@@ -519,8 +548,7 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 				{
 					appErrorf( "Could not make the worker WebGL context current" );
 				}
-				// Kept in GLCtx, which the rest of the viewport tests for GL. XOpenGL adopts it through
-				// emscripten_webgl_get_current_context(), as it adopts the SDL context on other builds.
+				// Kept in GLCtx, which the rest of the viewport tests for GL.
 				GLCtx = (SDL_GLContext)(intptr_t)WebGLCtx;
 				debugf( NAME_Init, "Created WebGL 2.0 context on the worker (handle %i)", (INT)WebGLCtx );
 #else
@@ -1231,7 +1259,40 @@ void UNSDLViewport::ReleasePad()
 }
 
 //
-// A pad key's press or release. While UWindow shows its cursor a press takes the cursor for the pad and raises the
+// Whether the console is in its Menuing state: the game's own menus take the keys. Not while they wait for a key to
+// bind (KeyMenuing), where a pad key is itself.
+//
+UBOOL UNSDLViewport::InMenu()
+{
+	FStateFrame* Frame = Console ? ((UObject*)Console)->GetStateFrame() : NULL;
+	return !bShowWindowsMouse && Frame && Frame->StateNode && appStricmp( Frame->StateNode->GetName(), TEXT("Menuing") )==0;
+}
+
+//
+// The key a pad key raises in the game's own menus: A confirms, B, Back and Start go back, Y and X answer yes and no,
+// the D-pad is the arrow keys.
+//
+static INT GameMenuKey( INT Key )
+{
+	switch( Key )
+	{
+		case IK_Joy1:			return IK_Enter;
+		case IK_Joy2:			return IK_Escape;
+		case IK_Joy3:			return IK_N;
+		case IK_Joy4:			return IK_Y;
+		case IK_Joy5:			return IK_Escape;
+		case IK_Joy6:			return IK_Escape;
+		case IK_Joy7:			return IK_Escape;
+		case IK_JoyPovUp:		return IK_Up;
+		case IK_JoyPovDown:		return IK_Down;
+		case IK_JoyPovLeft:		return IK_Left;
+		case IK_JoyPovRight:	return IK_Right;
+		default:				return Key;
+	}
+}
+
+//
+// A pad key's press or release. In the game's own menus it raises GameMenuKey's key. While UWindow shows its cursor a press takes the cursor for the pad and raises the
 // menus' key the pad key stands for there; anywhere else, and while the mouse has the cursor, the pad key is
 // itself. A press already held is ignored, and a release sends the engine key the press sent.
 //
@@ -1248,7 +1309,7 @@ void UNSDLViewport::PadKey( INT Key, EInputAction Action )
 		const UBOOL HadCursor = PadCursor;
 		if( bShowWindowsMouse )
 			SetPadCursor( 1 );
-		Sent = PadCursor ? PadMenuKey( Key, HadCursor ) : Key;
+		Sent = PadCursor ? PadMenuKey( Key, HadCursor ) : InMenu() ? GameMenuKey( Key ) : Key;
 		PadKeySent[Key] = Sent;
 		if( !Sent )
 			return;
@@ -1854,6 +1915,13 @@ UBOOL UNSDLViewport::TickInput()
 		GPadsOn = On;
 	}
 
+#if defined(__ANDROID__)
+	// The overlay's state into the virtual controller, which SDL reads when it updates its joysticks in the poll below.
+	if( Client->SwitchTouchPad() )
+		ReleasePad();
+	Client->FeedTouchPad();
+#endif
+
 	while( SDL_PollEvent( &Ev ) )
 	{
 		switch( Ev.type )
@@ -1880,6 +1948,24 @@ UBOOL UNSDLViewport::TickInput()
 					if( !Ev.key.repeat )
 						Exec( TEXT("ToggleFullscreen"), *GLog );
 					break;
+				}
+#endif
+#if defined(__ANDROID__)
+				// Back with nothing left to go back to asks whether to exit the game; its release goes nowhere either.
+				if( Ev.key.keysym.scancode == SDL_SCANCODE_AC_BACK )
+				{
+					static UBOOL AskedExit = 0;
+					if( Ev.type == SDL_KEYDOWN && !Ev.key.repeat && Client->BackLeavesGame() )
+					{
+						AskedExit = 1;
+						Client->AskToExit();
+						break;
+					}
+					if( Ev.type == SDL_KEYUP && AskedExit )
+					{
+						AskedExit = 0;
+						break;
+					}
 				}
 #endif
 				CauseInputEvent( KeyMap[Ev.key.keysym.scancode], ( Ev.type == SDL_KEYDOWN ) ? IST_Press : IST_Release );
@@ -1923,6 +2009,14 @@ UBOOL UNSDLViewport::TickInput()
 			// and the one in use closes when it goes.
 			case SDL_CONTROLLERDEVICEADDED:
 				{
+#if defined(__ANDROID__)
+					// A real pad takes over from the on-screen pad, which stays attached and takes the place back when the
+					// real one goes.
+					if( SDL_GameController* GC = Client->GetController() )
+						if( Client->IsTouchPad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) ) && !SDL_JoystickIsVirtual( Ev.cdevice.which ) )
+							if( Client->ClosePad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) ) )
+								ReleasePad();
+#endif
 					DWORD Held = 0;
 					if( Client->OpenPad( Ev.cdevice.which, &Held ) && Held )
 					{
@@ -2094,7 +2188,8 @@ UBOOL UNSDLViewport::TickInput()
 	}
 
 #if defined(__ANDROID__)
-	TickAndroidTouch();
+	Client->ApplyGyro( this );
+	Client->PublishTouchPadState();
 #endif
 
 	InputUpdateTime = CurTime;

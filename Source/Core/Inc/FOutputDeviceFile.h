@@ -91,7 +91,7 @@ public:
 				if( Event != NAME_Title )
 				{
 #if defined(UE_ANDROID_APP)
-					// The app has no terminal: the line goes to logcat (tag UT99) instead of stdout.
+					// The app has no terminal: the line goes to logcat (tag Unreal) instead of stdout.
 					WriteLogcat( FName::SafeString(Event), Data );
 #else
 					fputs( FName::SafeString(Event), stdout );
@@ -140,14 +140,14 @@ private:
 				if( Len == ARRAY_COUNT(Entry)-1 )
 				{
 					Entry[Len] = 0;
-					__android_log_write( ANDROID_LOG_INFO, "UT99", Entry );
+					__android_log_write( ANDROID_LOG_INFO, "Unreal", Entry );
 					Len = 0;
 				}
 				Entry[Len++] = *C;
 			}
 		}
 		Entry[Len] = 0;
-		__android_log_write( ANDROID_LOG_INFO, "UT99", Entry );
+		__android_log_write( ANDROID_LOG_INFO, "Unreal", Entry );
 	}
 #endif
 };

@@ -318,7 +318,7 @@ CORE_API void appRequestExit( UBOOL Force )
 		// without exit()'s handlers: SDL_Quit from atexit would tear the display down under Android's own
 		// render thread, which aborts. The pause lets the stdio reader thread hand its last lines to logcat.
 		if( GIsCriticalError && GErrorHist[0] )
-			SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Unreal Tournament", GErrorHist, NULL );
+			SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Unreal", GErrorHist, NULL );
 		fflush( NULL );
 		usleep( 200000 );
 		_exit( 1 );
@@ -797,9 +797,9 @@ CORE_API const char* appBaseDir()
 	{
 		// Get directory this executable was launched from.
 #if defined(UE_ANDROID_APP)
-		// The game folder's System directory, set by the app's bridge (UT99_ANDROID_BASEDIR) before SDL_main;
+		// The game folder's System directory, set by the app's bridge (UNREAL_ANDROID_BASEDIR) before SDL_main;
 		// SDL_GetBasePath() is NULL on Android. The bridge has also made it the working directory.
-		if( const char* Dir = getenv( "UT99_ANDROID_BASEDIR" ) )
+		if( const char* Dir = getenv( "UNREAL_ANDROID_BASEDIR" ) )
 		{
 			appStrncpy( BaseDir, Dir, sizeof(BaseDir)-1 );
 			if( BaseDir[0] && BaseDir[strlen(BaseDir)-1] != '/' )
@@ -922,11 +922,13 @@ CORE_API const TCHAR* appPackage()
 #if !defined(PLATFORM_WIN32) && !defined(PLATFORM_DREAMCAST)
 //
 // SIGTERM, SIGHUP and SIGINT request a clean exit: the main loop leaves at its next check of
-// GIsRequestingExit and the engine shuts down normally. A further exit signal is reported and ignored
-// (SIGKILL still ends the process at once). Only async-signal-safe calls: the signal may interrupt any
-// thread, inside malloc or the log.
+// GIsRequestingExit and the engine shuts down normally. A further one within two seconds is ignored (a terminal and
+// a wrapper such as timeout both deliver one Ctrl-C); a later one ends the process at once, and so does the first one
+// in an editor commandlet that runs with GIsRequestingExit set (ucc make). Only async-signal-safe calls: the signal
+// may interrupt any thread, inside malloc or the log.
 //
 static volatile sig_atomic_t GExitSignals = 0;
+static volatile sig_atomic_t GFirstExitSignalTime = 0;	// seconds on the monotonic clock
 
 static void WriteSignalText( const char* Text, size_t Len )
 {
@@ -940,16 +942,28 @@ static void HandleExitSignal( int Signal )
 	static const char Hup[]        = "Signal: SIGHUP [hangup]";
 	static const char Int[]        = "Signal: SIGINT [interrupt]";
 	static const char Requesting[] = ": requesting exit.\n";
-	static const char Ignored[]    = ": exit already requested; this one is ignored (SIGKILL ends the process now).\n";
+	static const char Ignored[]    = ": exit already requested; this one is ignored.\n";
+	static const char Ending[]     = ": ending the process now.\n";
+	struct timespec Now;
+	clock_gettime( CLOCK_MONOTONIC, &Now );
 	if( Signal == SIGTERM )
 		WriteSignalText( Term, sizeof(Term)-1 );
 	else if( Signal == SIGHUP )
 		WriteSignalText( Hup, sizeof(Hup)-1 );
 	else
 		WriteSignalText( Int, sizeof(Int)-1 );
-	if( GExitSignals++ == 0 )
+	const UBOOL First = GExitSignals++ == 0;
+	if( First ? (GIsRequestingExit && GIsEditor) : (Now.tv_sec - GFirstExitSignalTime >= 2) )
+	{
+		// The signal's own action, taken as this handler returns.
+		WriteSignalText( Ending, sizeof(Ending)-1 );
+		signal( Signal, SIG_DFL );
+		raise( Signal );
+	}
+	else if( First )
 	{
 		WriteSignalText( Requesting, sizeof(Requesting)-1 );
+		GFirstExitSignalTime = (sig_atomic_t)Now.tv_sec;
 		GIsRequestingExit = 1;
 	}
 	else WriteSignalText( Ignored, sizeof(Ignored)-1 );
@@ -968,9 +982,10 @@ static void InstallExitSignalHandlers()
 #elif defined(PLATFORM_WIN32)
 //
 // The console's Ctrl-C, Ctrl-Break and close request a clean exit, as the exit signals do elsewhere. The handler
-// runs on a thread of its own; a further event is reported and ignored.
+// runs on a thread of its own; a further event within two seconds is ignored, a later one ends the process at once.
 //
 static volatile LONG GExitSignals = 0;
+static volatile DWORD GFirstExitSignalTime = 0;	// milliseconds
 
 static BOOL WINAPI HandleConsoleCtrl( DWORD CtrlType )
 {
@@ -983,9 +998,18 @@ static BOOL WINAPI HandleConsoleCtrl( DWORD CtrlType )
 		Name = "Signal: console closed";
 	else
 		return FALSE;
-	if( InterlockedIncrement( &GExitSignals ) == 1 )
+	const UBOOL First = InterlockedIncrement( &GExitSignals ) == 1;
+	if( First ? (GIsRequestingExit && GIsEditor) : (GetTickCount() - GFirstExitSignalTime >= 2000) )
+	{
+		// The console's default handler ends the process.
+		printf( "%s: ending the process now.\n", Name );
+		fflush( stdout );
+		return FALSE;
+	}
+	else if( First )
 	{
 		printf( "%s: requesting exit.\n", Name );
+		GFirstExitSignalTime = GetTickCount();
 		GIsRequestingExit = 1;
 	}
 	else printf( "%s: exit already requested; this one is ignored.\n", Name );

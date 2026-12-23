@@ -33,33 +33,36 @@ IMPLEMENT_CLASS(UNOpenGLRenderDevice);
 #define GL_CHECK_EXT(ext) GLAD_GL_ ## ext
 #define GL_CHECK_VER(maj, min) (((maj) * 10 + (min)) <= (GLVersion.major * 10 + GLVersion.minor))
 
-void UNOpenGLRenderDevice::InternalClassInitializer( UClass* Class )
+void UNOpenGLRenderDevice::StaticConstructor()
 {
-	guardSlow(UNOpenGLRenderDevice::InternalClassInitializer);
-	new(Class, "NoFiltering",         RF_Public)UBoolProperty( CPP_PROPERTY(NoFiltering),         "Options", CPF_Config );
-	new(Class, "UseHwPalette",        RF_Public)UBoolProperty( CPP_PROPERTY(UseHwPalette),        "Options", CPF_Config );
-	new(Class, "UseBGRA",             RF_Public)UBoolProperty( CPP_PROPERTY(UseBGRA),             "Options", CPF_Config );
-	new(Class, "DetailTextures",      RF_Public)UBoolProperty( CPP_PROPERTY(DetailTextures),      "Options", CPF_Config );
-	new(Class, "UseMultiTexture",     RF_Public)UBoolProperty( CPP_PROPERTY(UseMultiTexture),     "Options", CPF_Config );
-	new(Class, "UseWindowBrightness", RF_Public)UBoolProperty( CPP_PROPERTY(UseWindowBrightness), "Options", CPF_Config );
-	new(Class, "SwapInterval",        RF_Public)UIntProperty ( CPP_PROPERTY(SwapInterval),        "Options", CPF_Config );
-	new(Class, "MaxAnisotropy",       RF_Public)UFloatProperty( CPP_PROPERTY(MaxAnisotropy),      "Options", CPF_Config );
-	new(Class, "NumAASamples",        RF_Public)UIntProperty ( CPP_PROPERTY(NumAASamples),        "Options", CPF_Config );
-	unguardSlow;
-}
-
-UNOpenGLRenderDevice::UNOpenGLRenderDevice()
-{
+	guard(UNOpenGLRenderDevice::StaticConstructor);
+	new(GetClass(), TEXT("NoFiltering"),   RF_Public)UBoolProperty( CPP_PROPERTY(NoFiltering), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("UseHwPalette"),  RF_Public)UBoolProperty( CPP_PROPERTY(UseHwPalette), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("UseBGRA"),       RF_Public)UBoolProperty( CPP_PROPERTY(UseBGRA), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("DetailTextures"), RF_Public)UBoolProperty( CPP_PROPERTY(DetailTextures), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("UseMultiTexture"), RF_Public)UBoolProperty( CPP_PROPERTY(UseMultiTexture), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("UseWindowBrightness"), RF_Public)UBoolProperty( CPP_PROPERTY(UseWindowBrightness), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("SwapInterval"),  RF_Public)UIntProperty( CPP_PROPERTY(SwapInterval), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("MaxAnisotropy"), RF_Public)UFloatProperty( CPP_PROPERTY(MaxAnisotropy), TEXT("Options"), CPF_Config );
+	new(GetClass(), TEXT("NumAASamples"),  RF_Public)UIntProperty( CPP_PROPERTY(NumAASamples), TEXT("Options"), CPF_Config );
+	// Compiled defaults, on the class default object, where the ini overrides them (the constructor runs on an
+	// object the ini has already filled).
 	NoFiltering = false;
 	UseHwPalette = true;
 	UseBGRA = true;
 	DetailTextures = true;
 	UseMultiTexture = true;
 	UseWindowBrightness = true;
-	CurrentBrightness = -1.f;
-	SwapInterval = 1;
-	MaxAnisotropy = 16.f;   // clamped at Init to what the driver reports
+	SwapInterval = 1;	// 0 off, 1 vsync, -1 adaptive
+	MaxAnisotropy = 16.f;	// clamped at Init to what the driver reports
 	NumAASamples = 4;
+	unguard;
+}
+
+UNOpenGLRenderDevice::UNOpenGLRenderDevice()
+{
+	// Nothing configurable here (see StaticConstructor).
+	CurrentBrightness = -1.f;
 }
 
 // Whether the context's extension string lists Name (glad's table for this driver has no anisotropic entry).
@@ -87,9 +90,16 @@ static UBOOL NOpenGLHasExtension( const char* Name )
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
 #endif
 
-UBOOL UNOpenGLRenderDevice::Init( UViewport* InViewport )
+UBOOL UNOpenGLRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
 {
 	guard(UNOpenGLRenderDevice::Init)
+
+	// The viewport takes the mode: its window size and, through the blit flags, the menus' mouse path.
+	if( !InViewport->ResizeViewport( Fullscreen ? (BLIT_Fullscreen | BLIT_OpenGL) : (BLIT_HardwarePaint | BLIT_OpenGL), NewX, NewY, NewColorBytes ) )
+	{
+		debugf( NAME_Warning, TEXT("NOpenGLDrv: could not resize the viewport to %ix%i"), NewX, NewY );
+		return false;
+	}
 
 	if( !gladLoadGLLoader( &SDL_GL_GetProcAddress ) )
 	{
@@ -131,7 +141,7 @@ UBOOL UNOpenGLRenderDevice::Init( UViewport* InViewport )
 		}
 	}
 
-	debugf( NAME_Log, "Got OpenGL %d.%d", GLVersion.major, GLVersion.minor );
+	debugf( NAME_Log, "Got OpenGL %d.%d (%s)", GLVersion.major, GLVersion.minor, glGetString( GL_RENDERER ) );
 
 	// Anisotropic filtering: clamp to what the driver advertises instead of trusting the ini; 1.0 is isotropic
 	// (the GL default), so "off" needs no special case.
@@ -205,6 +215,24 @@ UBOOL UNOpenGLRenderDevice::Init( UViewport* InViewport )
 
 	CurrentPolyFlags = PF_Occlude;
 	Viewport = InViewport;
+	SetSceneNode( NULL );
+	glViewport( 0, 0, Viewport->SizeX, Viewport->SizeY );
+
+	return true;
+	unguard;
+}
+
+UBOOL UNOpenGLRenderDevice::SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
+{
+	guard(UNOpenGLRenderDevice::SetRes);
+
+	if( !Viewport->ResizeViewport( Fullscreen ? (BLIT_Fullscreen | BLIT_OpenGL) : (BLIT_HardwarePaint | BLIT_OpenGL), NewX, NewY, NewColorBytes ) )
+	{
+		debugf( NAME_Warning, TEXT("NOpenGLDrv: could not resize the viewport to %ix%i"), NewX, NewY );
+		return false;
+	}
+	SetSceneNode( NULL );
+	glViewport( 0, 0, Viewport->SizeX, Viewport->SizeY );
 
 	return true;
 	unguard;
@@ -216,7 +244,7 @@ void UNOpenGLRenderDevice::Exit()
 
 	debugf( NAME_Log, "Shutting down OpenGL renderer" );
 
-	Flush();
+	Flush( 0 );
 
 	if( Compose )
 	{
@@ -239,13 +267,13 @@ void UNOpenGLRenderDevice::PostEditChange()
 	unguard;
 }
 
-void UNOpenGLRenderDevice::Flush()
+void UNOpenGLRenderDevice::Flush( UBOOL AllowPrecache )
 {
 	guard(UNOpenGLRenderDevice::Flush);
 
 	if( TexAlloc.Num() )
 	{
-		debugf( NAME_Log, "Flushing %d/%d textures", TexAlloc.Num(), BindMap.Size() );
+		debugf( NAME_Log, "Flushing %d textures", TexAlloc.Num() );
 		for ( INT i = 0; i < MaxTexUnits; ++i )
 		{
 			ResetTexture( i );
@@ -259,7 +287,7 @@ void UNOpenGLRenderDevice::Flush()
 	unguard;
 }
 
-UBOOL UNOpenGLRenderDevice::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UNOpenGLRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	return false;
 }
@@ -277,8 +305,8 @@ void UNOpenGLRenderDevice::Lock( FPlane FlashScale, FPlane FlashFog, FPlane Scre
 	if( UseWindowBrightness )
 	{
 		FLOAT TargetBrightness = CurrentBrightness;
-		if ( Viewport && Viewport->Client )
-			TargetBrightness = Viewport->Client->Brightness;
+		if ( Viewport && Viewport->GetOuterUClient() )
+			TargetBrightness = Viewport->GetOuterUClient()->Brightness;
 		else if ( CurrentBrightness < 0.f )
 			TargetBrightness = 0.5f;
 		if ( CurrentBrightness != TargetBrightness )
@@ -323,7 +351,7 @@ void UNOpenGLRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo& 
 
 	SetSceneNode( Frame );
 
-	uclock(ComplexCycles);
+	clock(ComplexCycles);
 
 	if( UseMultiTexture )
 	{
@@ -336,7 +364,7 @@ void UNOpenGLRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo& 
 		DrawComplexSurfaceSingleTex(Frame, Surface, Facet);
 	}
 
-	uunclock(ComplexCycles);
+	unclock(ComplexCycles);
 
 	unguard;
 }
@@ -506,7 +534,7 @@ void UNOpenGLRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo& 
 		guard(UNOpenGLRenderDevice::DrawGouraudPolygon);
 
 		SetSceneNode( Frame );
-		uclock(GouraudCycles);
+		clock(GouraudCycles);
 		SetBlend( PolyFlags );
 		SetTexture( 0, Texture, ( PolyFlags & PF_Masked ), 0 );
 		ResetTexture( 1 );
@@ -543,7 +571,7 @@ void UNOpenGLRenderDevice::DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo& 
 			glEnd();
 		}
 
-		uunclock(GouraudCycles);
+		unclock(GouraudCycles);
 		unguard;
 }
 
@@ -552,7 +580,7 @@ void UNOpenGLRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, F
 	guard(UNOpenGLRenderDevice::DrawTile);
 
 	SetSceneNode( Frame );
-	uclock(TileCycles);
+	clock(TileCycles);
 	SetBlend( PolyFlags );
 	SetTexture( 0, Texture, ( PolyFlags & PF_Masked ), 0.f );
 	ResetTexture( 1 );
@@ -575,7 +603,7 @@ void UNOpenGLRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, F
 		glVertex3f( RFX2*Z*(X   -Frame->FX2), RFY2*Z*(Y+YL-Frame->FY2), Z );
 	glEnd();
 
-	uunclock(TileCycles);
+	unclock(TileCycles);
 	unguard;
 }
 
@@ -584,7 +612,7 @@ void UNOpenGLRenderDevice::Draw2DLine( FSceneNode* Frame, FPlane Color, DWORD Li
 
 }
 
-void UNOpenGLRenderDevice::Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2 )
+void UNOpenGLRenderDevice::Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z )
 {
 
 }
@@ -608,7 +636,7 @@ void UNOpenGLRenderDevice::EndFlash( )
 
 	glDisable( GL_DEPTH_TEST );
 
-	glColor4fv( &ColorMod.R );
+	glColor4fv( &ColorMod.X );
 	glBegin( GL_TRIANGLE_FAN );
 		glVertex3f( RFX2 * -Z, RFY2 * -Z, Z );
 		glVertex3f( RFX2 * +Z, RFY2 * -Z, Z );
@@ -631,7 +659,7 @@ void UNOpenGLRenderDevice::PopHit( INT Count, UBOOL bForce )
 
 }
 
-void UNOpenGLRenderDevice::GetStats( char* Result )
+void UNOpenGLRenderDevice::GetStats( TCHAR* Result )
 {
 	guard(UNOpenGLRenderDevice::GetStats)
 
@@ -639,7 +667,7 @@ void UNOpenGLRenderDevice::GetStats( char* Result )
 	appSprintf
 	(
 		Result,
-		"OpenGL stats: Bind=%04.1f Image=%04.1f Complex=%04.1f Gouraud=%04.1f Tile=%04.1f",
+		TEXT("OpenGL stats: Bind=%04.1f Image=%04.1f Complex=%04.1f Gouraud=%04.1f Tile=%04.1f"),
 		GSecondsPerCycle*1000 * BindCycles,
 		GSecondsPerCycle*1000 * ImageCycles,
 		GSecondsPerCycle*1000 * ComplexCycles,
@@ -654,7 +682,8 @@ void UNOpenGLRenderDevice::ReadPixels( FColor* Pixels )
 {
 	guard(UNOpenGLRenderDevice::ReadPixels);
 
-	glPixelStorei( GL_UNPACK_ALIGNMENT, 0 );
+	// The rows are packed (RGBA rows are 4-byte aligned anyway).
+	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
 	glReadPixels( 0, 0, Viewport->SizeX, Viewport->SizeY, GL_RGBA, GL_UNSIGNED_BYTE, (void*)Pixels );
 
 	// Swap RGBA -> BGRA and flip vertically.
@@ -667,6 +696,10 @@ void UNOpenGLRenderDevice::ReadPixels( FColor* Pixels )
 			Exchange( Pixels[j+i*Viewport->SizeX].B, Pixels[j+(Viewport->SizeY-1-i)*Viewport->SizeX].R );
 		}
 	}
+	// An odd height's middle row stays where it is: only its R and B swap.
+	if( Viewport->SizeY & 1 )
+		for( INT j=0; j<Viewport->SizeX; j++ )
+			Exchange( Pixels[j+(Viewport->SizeY/2)*Viewport->SizeX].R, Pixels[j+(Viewport->SizeY/2)*Viewport->SizeX].B );
 
 	unguard;
 }
@@ -791,12 +824,12 @@ void UNOpenGLRenderDevice::ResetTexture( INT TMU )
 
 	if( TexInfo[TMU].CurrentCacheID != 0 )
 	{
-		uclock(BindCycles);
+		clock(BindCycles);
 		glActiveTexture( GL_TEXTURE0 + TMU );
 		glBindTexture( GL_TEXTURE_2D, 0 );
 		glDisable( GL_TEXTURE_2D );
 		TexInfo[TMU].CurrentCacheID = 0;
-		uunclock(BindCycles);
+		unclock(BindCycles);
 	}
 
 	unguard;
@@ -819,19 +852,19 @@ void UNOpenGLRenderDevice::SetTexture( INT TMU, FTextureInfo& Info, DWORD PolyFl
 	QWORD NewCacheID = Info.CacheID;
 	if( ( PolyFlags & PF_Masked ) && Info.Palette )
 		NewCacheID |= MASKED_TEXTURE_TAG;
-	UBOOL RealtimeChanged = ( Info.TextureFlags & TF_RealtimeChanged );
+	UBOOL RealtimeChanged = Info.bRealtimeChanged;
 	if( NewCacheID == Tex.CurrentCacheID && !RealtimeChanged )
 		return;
 
 	// Make current.
-	uclock(BindCycles);
+	clock(BindCycles);
 	Tex.CurrentCacheID = NewCacheID;
 	FCachedTexture* Bind = BindMap.Find( NewCacheID );
 	FCachedTexture* OldBind = Bind;
 	if( !Bind )
 	{
 		// New texture.
-		Bind = BindMap.Add( NewCacheID, FCachedTexture() );
+		Bind = &BindMap.Set( NewCacheID, FCachedTexture() );
 		glGenTextures( 1, &Bind->Id );
 		TexAlloc.AddItem( Bind->Id );
 	}
@@ -839,12 +872,12 @@ void UNOpenGLRenderDevice::SetTexture( INT TMU, FTextureInfo& Info, DWORD PolyFl
 	glActiveTexture( GL_TEXTURE0 + TMU );
 	glEnable( GL_TEXTURE_2D );
 	glBindTexture( GL_TEXTURE_2D, Bind->Id );
-	uunclock(BindCycles);
+	unclock(BindCycles);
 
 	if( !OldBind || RealtimeChanged )
 	{
 		// New texture or it has changed, upload it.
-		Info.TextureFlags &= ~TF_RealtimeChanged;
+		Info.bRealtimeChanged = 0;
 		UploadTexture( Info, ( PolyFlags & PF_Masked ), !OldBind );
 		// Set mip filtering if there are mips.
 		if( ( PolyFlags & PF_NoSmooth ) || ( NoFiltering && Info.Palette ) ) // TODO: This is set per poly, not per texture.
@@ -870,11 +903,12 @@ void UNOpenGLRenderDevice::EnsureComposeSize( const DWORD NewSize )
 	if( NewSize > ComposeSize )
 	{
 		Compose = (BYTE*)appRealloc( Compose, NewSize, "GLComposeBuf" );
+		ComposeSize = NewSize;
 	}
 	verify( Compose );
 }
 
-void UNOpenGLRenderDevice::ConvertTextureMipI8( const FMipmap* Mip, const FColor* Palette, const UBOOL Masked, BYTE*& UploadBuf, GLenum& UploadFormat, GLenum& InternalFormat )
+void UNOpenGLRenderDevice::ConvertTextureMipI8( FMipmapBase* Mip, const FColor* Palette, const UBOOL Masked, BYTE*& UploadBuf, GLenum& UploadFormat, GLenum& InternalFormat )
 {
 	// 8-bit indexed. We have to fix the alpha component since it's mostly garbage.
 	DWORD i;
@@ -892,6 +926,7 @@ void UNOpenGLRenderDevice::ConvertTextureMipI8( const FMipmap* Mip, const FColor
 		if( Masked )
 		{
 			*DstPal++ = 0;
+			++SrcPal;
 			++i;
 		}
 		// 255 alpha on the rest of the palette
@@ -944,7 +979,7 @@ void UNOpenGLRenderDevice::ConvertTextureMipI8( const FMipmap* Mip, const FColor
 	}
 }
 
-void UNOpenGLRenderDevice::ConvertTextureMipBGRA7777( const FMipmap* Mip, BYTE*& UploadBuf, GLenum& UploadFormat, GLenum& InternalFormat )
+void UNOpenGLRenderDevice::ConvertTextureMipBGRA7777( FMipmapBase* Mip, BYTE*& UploadBuf, GLenum& UploadFormat, GLenum& InternalFormat )
 {
 	// BGRA8888. This is actually a BGRA7777 lightmap, so we need to scale it.
 	const BYTE* Src = (const BYTE*)Mip->DataPtr;
@@ -989,10 +1024,10 @@ void UNOpenGLRenderDevice::UploadTexture( FTextureInfo& Info, UBOOL Masked, UBOO
 	}
 
 	// Upload all mips.
-	uclock(ImageCycles);
+	clock(ImageCycles);
 	for( INT MipIndex = 0; MipIndex < Info.NumMips; ++MipIndex )
 	{
-		const FMipmap* Mip = Info.Mips[MipIndex];
+		FMipmapBase* Mip = Info.Mips[MipIndex];
 		BYTE* UploadBuf;
 		GLenum UploadFormat;
 		GLenum InternalFormat;
@@ -1009,7 +1044,7 @@ void UNOpenGLRenderDevice::UploadTexture( FTextureInfo& Info, UBOOL Masked, UBOO
 		else
 			glTexSubImage2D( GL_TEXTURE_2D, MipIndex, 0, 0, Mip->USize, Mip->VSize, UploadFormat, GL_UNSIGNED_BYTE, (void*)UploadBuf );
 	}
-	uunclock(ImageCycles);
+	unclock(ImageCycles);
 
 	unguard;
 }

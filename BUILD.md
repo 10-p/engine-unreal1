@@ -1,9 +1,10 @@
 # Building engine-unreal1
 
-The engine source of Unreal (1998), Unreal Engine 1 v200, for the browser, for native Linux and Windows, and for
-Android. The web build produces a WebAssembly artifact that the frontend repository
+The engine of Unreal (1998) at version 226, for the browser, for native Linux and Windows, and for Android. Its
+source is Unreal Engine 1's v400 source, with v226's classes, network version and behaviour. The web build produces a
+WebAssembly artifact that the frontend repository
 ([10-p/unreal-frontend-arch-private](https://github.com/10-p/unreal-frontend-arch-private)) serves; the Android
-build is a Gradle project (`Android/`, below); game assets (an Unreal v200 install) live outside this repository
+build is a Gradle project (`Android/`, below); game assets (an Unreal v226 install) live outside this repository
 and no build reads them.
 
 ## Presets
@@ -13,10 +14,12 @@ root (`build-<preset>/`, gitignored).
 
 | Preset | Output | What it is |
 |---|---|---|
-| `native` | `build-native/Unreal/Unreal.bin` + `libopenal.so.1` | 32-bit Linux, one static binary (needs a 32-bit SDL2) |
-| `native64` | `build-native64/Unreal/…` | the same at x86_64 (LP64) |
-| `windows` | `build-windows/Unreal/Unreal.exe` + `OpenAL32.dll` | 32-bit Windows, MinGW-w64 (cross or MSYS2) |
-| `windows64` | `build-windows64/Unreal/Unreal.exe` + `OpenAL32.dll` | 64-bit Windows, MinGW-w64 (x86_64), the shipped 32-bit `.u` unchanged |
+| `native` | `build-native/Unreal/Unreal.bin` + `libopenal.so.1`, `build-native/UCC/ucc-bin` | 32-bit Linux, one static binary (needs a 32-bit SDL2) |
+| `native64` | `build-native64/Unreal/…`, `build-native64/UCC/ucc-bin` | the same at x86_64 (LP64) |
+| `windows` | `build-windows/Unreal/Unreal.exe` + `OpenAL32.dll`, `build-windows/UCC/ucc.exe` | 32-bit Windows, MinGW-w64 (cross or MSYS2) |
+| `windows64` | `build-windows64/Unreal/…`, `build-windows64/UCC/ucc.exe` | 64-bit Windows, MinGW-w64 (x86_64), the shipped 32-bit `.u` unchanged |
+| `android-arm64`, `android-armv7`, `android-x86_64` | `build-android-<abi>-client/Unreal/libUnreal.so` | the Android game library without the APK (needs `ANDROID_NDK_HOME`); the APK is Gradle's ("Android" below) |
+| `android-arm64-ucc`, `android-armv7-ucc` | `build-android-arm64/UCC/ucc-bin`, `build-android-armv7/UCC/ucc-bin` | the headless `ucc-bin` for Android (no SDL, renderer or audio) |
 | `wasm` | `build-wasm/SDLLaunch/` | web, the development build: -O2 with DWARF and assertions |
 | `wasm-debug` | `build-wasm-debug/SDLLaunch/` | web at -O0, for a bug the optimiser is suspected of |
 | `wasm-perf` | `build-wasm-perf/SDLLaunch/` | web, the shipping build: -O2 compile, -O3 link, no debug info, no assertions |
@@ -31,7 +34,8 @@ cmake --preset windows   && cmake --build --preset windows   -j"$(nproc)"
 Every preset is `BUILD_STATIC`: all packages link into one executable (`--whole-archive`, `UNREAL_STATIC`), and
 `appGetDllHandle` resolves a package through the internal export table (`Source/Core/Src/UnStaticExports.cpp`) instead of
 `dlopen`/`LoadLibrary`. Every preset builds the stripped, GUI-less Editor package, which game content needs at run
-time, and SoftDrv and NullDrv beside the GL renderers.
+time. The playable presets have SoftDrv and NullDrv beside the GL renderer. `ucc` (the dedicated server, `make`, the
+other commandlets) is built on every native target.
 
 ## CMake options
 
@@ -43,10 +47,11 @@ time, and SoftDrv and NullDrv beside the GL renderers.
 | `UE_BUNDLED_OPENAL` | ON | native Linux: build openal-soft and ship `libopenal.so.1` beside the binary instead of linking the system libopenal |
 | `UE_ALLOW_64BIT` | OFF | build x86_64 as a 64-bit engine; OFF demotes an x86_64 compiler to -m32 (an arm64 compiler always builds 64-bit; 64-bit MSVC is refused) |
 | `BUILD_STATIC` | OFF (ON in every preset) | one binary |
+| `USE_SDL` | ON | the SDL2 client and the game; OFF (the `android-*-ucc` presets) builds `ucc` alone |
 | `BUILD_EDITOR` | ON | the Editor package |
-| `BUILD_NOPENGLDRV`, `BUILD_NOPENGLESDRV`, `BUILD_SOFTDRV`, `BUILD_NULLDRV` | OFF, ON, OFF, OFF (ON in every preset but `BUILD_NOPENGLDRV` on the web and `BUILD_NOPENGLESDRV` on Windows) | render devices |
+| `BUILD_NOPENGLDRV`, `BUILD_NOPENGLESDRV`, `BUILD_SOFTDRV`, `BUILD_NULLDRV` | OFF, ON, ON, ON (the Windows presets have `BUILD_NOPENGLDRV` ON and `BUILD_NOPENGLESDRV` OFF) | render devices |
 | `BUILD_NOPENALDRV`, `BUILD_NULLSOUNDDRV` | ON, ON | audio devices (OpenAL, silent) |
-| `BUILD_WINDRV` | OFF | the original Windows client (no preset builds it) |
+| `LOW_MEMORY` | OFF | compile for size, with smaller caches (no preset sets it) |
 | `SOFTDRV_MAX_SCREEN` | 4096 (8192 on the web presets) | the bound of SoftDrv's screen-sized tables |
 
 The web (`if(EMSCRIPTEN)` in `Source/CMakeLists.txt`) forces its own set: static, SDL, Editor, NOpenGLESDrv,
@@ -70,7 +75,7 @@ list from the same cache variables the fetch reads.
 ## The web build
 
 The link (`Source/Unreal/CMakeLists.txt`) emits a bare loader, `SDLLaunch.{js,wasm,data}` with no HTML page, and
-`meta.json` (`Source/Unreal/cmake/emit-artifact-meta.mjs`): target `unreal1`, engine family `UE1`, `abiVersion`
+`meta.json` (`Source/Unreal/cmake/emit-artifact-meta.mjs`): target `unreal1-226`, engine family `UE1`, `abiVersion`
 read from `vendor/glue/ue_abi.h` (2), `loaderStyle: global-module`, the git sha, the Emscripten version, the
 fetched libraries, the main link flags and the files' checksums. The frontend's build validates it.
 
@@ -79,14 +84,14 @@ fetched libraries, the main link flags and the files' checksums. The frontend's 
   only, `-sMIN_WEBGL_VERSION=2`; without it SoftDrv draws instead) and presents each frame with
   `emscripten_webgl_commit_frame` under `-sOFFSCREEN_FRAMEBUFFER`; SDL2 keeps the window and input. SoftDrv
   draws into a driver-owned framebuffer that the viewport blits through a 2D context.
-- **Frame loop.** `MainLoop` (`Source/Unreal/Src/SDLLaunch.cpp`) returns to the worker's event loop every frame,
+- **Frame loop.** `MainLoop` (`Source/Unreal/Src/Launch.cpp`) returns to the worker's event loop every frame,
   because that is when the canvas is composited, and resumes at the display's next frame (with a frame-rate cap,
   the first display frame its due time reaches; a timer while the page is hidden, or with `-TIMERFRAMES`). The wait
   is Asyncify (`-sASYNCIFY`, an `EM_ASYNC_JS` import); `emscripten_set_main_loop` is not used, because its unwind
   would cross `main()`'s try/catch.
 - **Files.** WasmFS with a JSImpl backend: `vendor/glue/wasmfs-shim.js` forwards the backend's operations to the
-  host-injected `Module.UE.fs.backend`, which serves game files on demand. `Engine/Config/web/Default.ini` is
-  preloaded as `/System/Default.ini`; `main()` changes to `/System`, and `appBaseDir` is the working directory.
+  host-injected `Module.UE.fs.backend`, which serves game files on demand. `Engine/Config/web/{Default,DefUser}.ini` are
+  preloaded into `/System`; `main()` changes to `/System`, and `appBaseDir` is the working directory.
 - **Glue ABI.** `vendor/glue/` is vendored from the frontend's `@ufront/glue` at ABI version 2: `ue_abi.h` (the C
   declarations), `net-shim.js` (the `ue_net_*` imports WebRTCDrv calls, forwarded to `Module.UE.net`),
   `wasmfs-shim.js`, and `webgl-shim.js` (Emscripten's canvas resize, made to survive a lost WebGL context), plus the
@@ -127,26 +132,26 @@ is up and not a loopback is used instead (one that can broadcast first; `WinSock
 address, using <ip>` in the log); `-MULTIHOME=<ip>` names it outright.
 
 The log goes to `System/Unreal.log` (`LOG=<file>` names another) and every line is mirrored to stdout. SIGTERM,
-SIGINT and SIGHUP request a clean exit (the first one prints `<SIGNAL>: exit requested`, and `Exit requested by
-<SIGNAL>` is logged); a second one is reported and ignored. The engine takes its base directory from the
+SIGINT and SIGHUP request a clean exit (`Signal: SIGINT [interrupt]: requesting exit.` on stdout). Another one within
+two seconds is ignored; a later one ends the process at once, as the first one does under `ucc make`. The engine takes its base directory from the
 executable's path, so the binary must sit in the run tree's `System/`.
 
 ## 64-bit (LP64)
 
-The `native64` presets build an x86_64 engine that runs the retail 32-bit `.u` packages unchanged; 32-bit targets
+`native64`, `windows64` and the 64-bit Android ABIs build an engine that runs the retail 32-bit `.u` packages unchanged; 32-bit targets
 are unaffected. What it rests on (general code, not `#if`-guarded):
 
-- **Script object references are 4-byte object indices** in memory (`FObjectManager::GetScriptObject`), so
+- **Script object references are 4-byte object indices** in memory (`UObject::GetScriptObject`), so
   bytecode keeps the layout the 32-bit compiler gave it. Every multi-byte operand is read by copy
   (`ReadScriptOperand<T>`, `ALWAYS_INLINE`).
-- **The script mirror.** Every header that declares a scripted intrinsic class is `#pragma pack(push,4)`; object
+- **The script mirror.** Every header that declares a scripted native class is `#pragma pack(push,4)`; object
   properties align to 4; the script variables that stand in for C++ data (the object header, secondary
-  vtables, private pointers, `DynamicArray`, `DynamicString`) take their C++ size in `LinkOffsets`. An intrinsic
+  vtables, private pointers) take their C++ size (`NativePlaceholderSize`, `Core/Src/UnClass.cpp`). A native
   class whose C++ size differs from its script layout is a fatal error (`[layout]`).
 - **Layout values in packages** are recomputed on load and written in the 32-bit script format on save: a
   function's `ParmsSize`/`ReturnValueOffset` and a database class's `ClassRecordSize`. The script compiler writes
   the script format too (`ScriptFormatElementSize`, `ScriptFormatStructSize`, `ScriptFormatOffset`), so a 64-bit
-  `-MAKE` writes the bytes a 32-bit one does but for the package GUID.
+  `ucc make` writes the bytes a 32-bit one does but for the package GUID.
 - A call lays each parameter where the callee's linked property reads it; a None context clears its whole
   destination; `PTRINT`/`UPTRINT` wherever a pointer passes through an integer.
 
@@ -155,14 +160,14 @@ Test tools (headless, on an Xvfb display, loopback only):
 ```bash
 UE_ASSETS_DIR=<game folder> tools/dev/mkrun.sh build-native64 <run-tree>   # a run tree with its own Save/Cache
 cd <run-tree>/System
-gdb -batch -x <repo>/tools/dev/layout-sweep.gdb --args ./Unreal.bin -MAKE            # script vs C++ offsets
+gdb -batch -x <repo>/tools/dev/layout-sweep.gdb --args ./ucc-bin make                # script vs C++ offsets
 DISPLAY=:98 gdb -batch -x <repo>/tools/dev/layout-sweep.gdb --args ./Unreal.bin -NULLRENDERER
 ./Unreal.bin "DmDeck16?game=U64Test.U64Game" -server        # U64 DONE passed=<n> failed=0
 <repo>/tools/dev/botmatch.sh <server-tree> 300 [<client-tree>]                     # a dedicated server + a client
-unshare -rn <repo>/tools/dev/census/play.sh <tree> -NOPENGLESRENDERER "DmDeck16?game=UnrealI.DeathMatchGame" /tmp/p \
+unshare -rn <repo>/tools/dev/census/play.sh <tree> -NOPENGLESRENDERER "DmDeck16?game=UnrealShare.DeathMatchGame" /tmp/p \
     "stat global" "rmode 1" shot "savegame 5" "open ?load=5"
 <repo>/tools/dev/inputtest/run.sh <tree> <repo>/tools/dev/inputtest/move.scen <out-dir> \
-    "DmDeck16.unr?Game=UnrealI.DeathMatchGame" -SOFTWARERENDERER "-ini:System:[UnrealI.DeathMatchGame]:InitialBots=0"
+    "DmDeck16.unr?Game=UnrealShare.DeathMatchGame" -SOFTWARERENDERER "-ini:System:[UnrealShare.DeathMatchGame]:InitialBots=0"
 <repo>/tools/dev/inputtest/rate.py <out-dir>/game.log 0                              # speed and direction per tag
 ```
 
@@ -171,8 +176,8 @@ unshare -rn <repo>/tools/dev/census/play.sh <tree> -NOPENGLESRENDERER "DmDeck16?
   once per input tick. `tools/dev/inputtest/run.sh` runs the native build under Xvfb with it and feeds it a scenario
   (`move.scen`: the move stick's speed against tilt and its directions); `rate.py` reads the watch lines.
 
-- `tools/test/U64Test` holds the script VM checks; it is compiled by the 32-bit `Unreal.bin -MAKE`
-  (`EditPackages[n]=U64Test` in Unreal.ini, the folder beside `System`), and must pass on 32-bit before 64-bit.
+- `tools/test/U64Test` holds the script VM checks; it is compiled by `ucc make`
+  (`EditPackages=U64Test` in Unreal.ini, the folder beside `System`), and must pass on 32-bit before 64-bit.
 - `tools/test/MemCacheTest` holds checks of the memory cache (`FMemCache`) that need only Core. The native
   presets build it as `build-<preset>/MemCacheTest.bin`; it needs no run tree, prints one line per check and
   exits 1 when one fails.
@@ -192,7 +197,7 @@ unshare -rn <repo>/tools/dev/census/play.sh <tree> -NOPENGLESRENDERER "DmDeck16?
 - SDL.h renames `main()` to `SDL_main`, and SDL2main provides the `WinMain` that calls it (`-lmingw32 -lSDL2main`
   before `-lSDL2`).
 - The GCC runtime and winpthread link statically, so the exe imports only system DLLs and `OpenAL32.dll`, which
-  the build copies beside it.
+  the build copies beside it. `ucc.exe` is the console program.
 - `Source/Unreal/Src/Res/LaunchRes.rc` finds its icon beside itself (the build passes that directory to windres).
 - Renderers: NOpenGLDrv (the default), SoftDrv and NullDrv. NOpenGLESDrv is not built (`BUILD_NOPENGLESDRV` is
   off in both presets): a GLES2 context on Windows needs ANGLE's `libEGL.dll`/`libGLESv2.dll` beside the exe. An ini
@@ -210,8 +215,9 @@ DISPLAY=:99 WINEPREFIX=<prefix> wine Unreal.exe -SOFTWARERENDERER   # or -NULLRE
 WINEPREFIX=<prefix> wineserver -k
 ```
 
-Check the log for `Opened viewport` and `Init: Game engine initialized`. Copy the exe into the run tree (the base
-directory comes from the binary's path) and dereference asset symlinks (`cp -rL`).
+Check the log for `Opened viewport` and `Init: Game engine initialized`. Copy the exe and `OpenAL32.dll` into the run
+tree (the base directory comes from the binary's path) and dereference asset symlinks (`cp -rL`). Without a renderer
+switch and on a real display, NOpenGLDrv runs on the host's GPU (`Got OpenGL <version> (<GPU>)` in the log).
 
 ## Android
 
@@ -219,8 +225,8 @@ directory comes from the binary's path) and dereference asset symlinks (`cp -rL`
 `externalNativeBuild` is `Source/CMakeLists.txt`, configured with the NDK for `armeabi-v7a`, `arm64-v8a` and
 `x86_64` (32-bit and 64-bit ARM devices, x86 Chromebooks and the emulator, in one APK). The APK holds the engine
 (`libUnreal.so`: the static package set, openal-soft and libxmp in it, `SDL_main` in
-`Source/Unreal/Src/SDLLaunch.cpp`), `libSDL2.so`, the process set-up bridge (`libunreal1_android_bridge.so`) and the
-Android `Default.ini`; the game folder stays on the device's storage.
+`Source/Unreal/Src/Launch.cpp`), `libSDL2.so`, the process set-up bridge (`libunreal1_android_bridge.so`) and the
+Android `Default.ini` and `DefUser.ini`; the game folder stays on the device's storage.
 
 Ubuntu's packages (Debian's `google-android-*-installer`s fetch Google's SDK parts into `/usr/lib/android-sdk`):
 
@@ -236,6 +242,7 @@ cd Android
 ./gradlew assembleRelease      # -> app/build/outputs/apk/release/app-release.apk (assembleDebug: the debuggable one)
 adb install -r app/build/outputs/apk/release/app-release.apk
 #   -Psdl2Dir=<dir>       a local SDL2 checkout (or SDL2_SOURCE_DIR)
+#   -PunrealAbis=x86_64   a test APK for one ABI (a comma-separated list) instead of all three
 #   -PnativeDebug         the engine at the Gradle variant's own build type (-O0 for debug)
 ```
 
@@ -250,7 +257,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   the build with its name. `targetSdk` stays 34 (Android 14's behaviour for the app); `minSdk` is 24 (Android 7:
   reading the game folder in place from shared storage asks for All files access from Android 11, the storage
   permission before).
-- `if(ANDROID)` in `Source/CMakeLists.txt` forces the set: static, SDL, Editor, NOpenGLESDrv (the device's OpenGL
+- `if(ANDROID AND USE_SDL)` in `Source/CMakeLists.txt` forces the set: static, SDL, Editor, NOpenGLESDrv (the device's OpenGL
   ES 2 through SDL's EGL), SoftDrv, NullDrv, NOpenALDrv, the null audio device, no NOpenGLDrv, `ASM=0`,
   `-fno-delete-null-pointer-checks`. The arm64 compiler builds the 64-bit (LP64) engine (above), the armeabi-v7a one
   the 32-bit engine.
@@ -262,12 +269,12 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   modules (the NDK's clang rejects libc++'s range adaptors across a module boundary) and without RTKit; libxmp is
   fetched as for Linux.
 - The engine is built `RelWithDebInfo` in every Gradle variant.
-- The Android ini (`Engine/Config/android/Default.ini`, generated by `tools/dev/sync-android-ini.py` from the native
-  one: `StartupFullscreen=True`, `UseMouse=False`; `--check` fails when it is not that) is installed into the game
-  folder's `System/` before every start, only where it differs. `Unreal.ini` is derived from it on a folder without
-  one; a retail `Unreal.ini` is kept, and its WinDrv, Galaxy and SoftDrv choices are replaced at startup as on every
-  target.
-- The game folder: a folder `Unreal` with `System/`, `Maps/`, `Textures/`, `Sounds/`, `Music/` (an Unreal v200
+- The Android inis (`Engine/Config/android/{Default,DefUser}.ini`, generated by `tools/dev/sync-android-ini.py` from the
+  native ones without `BorderlessFullscreen`; `--check` fails when they are not that) are installed into the game
+  folder's `System/` before every start, only where they differ. `Unreal.ini` and `User.ini` are derived from them on a
+  folder without them; a retail `Unreal.ini` is kept, and its WinDrv, Galaxy and SoftDrv choices are replaced at startup
+  as on every target.
+- The game folder: a folder `Unreal` with `System/`, `Maps/`, `Textures/`, `Sounds/`, `Music/` (an Unreal v226
   install without its binaries). The engine reads it by path, so the launcher (`MainActivity`) offers:
   - the app's internal copy (`/data/data/com.unreal1.android/files/Unreal`, fast, deleted with the app), made from
     a folder chosen with Android's folder picker ("Choose the Unreal folder": the app gets that folder only, on the
@@ -278,7 +285,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
     without it asks "Allow access to all files?" with Allow access (Android's page for it; the game starts on the
     way back once it is on), Copy to internal storage, or Cancel.
 
-  It also clears the internal copy, and copies the settings and saves (`System/Unreal.ini`, `Save/`) back to the
+  It also clears the internal copy, and copies the settings and saves (`System/Unreal.ini`, `System/User.ini`, `Save/`) back to the
   chosen folder (or the shared one). Its resolution scale (a slider from 0.25 to 1 and a field that takes 0.1 to 4,
   above 1 supersampling; 1, the screen's own resolution, by default) sizes the surface SDL draws to
   (`GameActivity.applyRenderScale`, `SurfaceHolder.setFixedSize`): the compositor scales it to the screen and the
@@ -288,8 +295,8 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   for debugging), adds that render device's `-*RENDERER` switch after any command line the launcher was started
   with. The game keeps the device it last started with, also under "The game's choice": a device whose GPU draws the
   default wrong is switched once.
-- The log goes to logcat: every `Unreal.log` line is mirrored to stdout, which the library pipes line by line to the
-  tag `Unreal` (`adb logcat -s Unreal UnrealBridge SDL`); `System/Unreal.log` is written as on a desktop. The GL
+- The log goes to logcat: every `Unreal.log` line under the tag `Unreal`, what is printed to stdout under
+  `Unreal-stdio` (`adb logcat -s Unreal Unreal-stdio UnrealBridge SDL`); `System/Unreal.log` is written as on a desktop. The GL
   window asks EGL for a 24-bit depth buffer (SDL's Android default is 16 bits).
 - An engine command line from adb, to the launcher (the game's activity is not exported), whose countdown then
   starts the game:
@@ -299,11 +306,11 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   ```
 
 The client on Android: the window is the whole screen (immersive, landscape either way up; `SetClientSize` and the
-menus' resolution take the surface's size whatever is asked), the mouse is off (`[NSDLDrv.NSDLClient]
-UseMouse=False`: no events, no capture; touches are not mouse events), the system's Back is Escape except on the
+menus' resolution take the surface's size whatever is asked), a touch is the mouse only in the menus that show a
+cursor (UWindow's: the server browser), off the on-screen pad's keys, the system's Back is Escape except on the
 first page of the menu while no game runs (the intro map, `[URL] LocalMap`, or the entry level), where it asks
 "Exit game?" (Cancel focused; the pad's A clicks the focused button, B cancels, the D-pad moves between Cancel and
-Exit; Exit quits through SDL, so the engine saves and shuts down as usual), and the on-screen pad (`TouchPad=True`) is a virtual SDL controller fed from the
+Exit; Exit quits through SDL, so the engine saves and shuts down as usual), and the on-screen pad is a virtual SDL controller fed from the
 app's overlay (`Source/NSDLDrv/Src/NSDLAndroid.cpp`, `Android/app/src/main/java/com/unreal1/android/PadOverlayView.java`):
 in the menus a D-pad, A B X Y, Start, Back and the shoulders and triggers (the menus' pad map: A is Enter, B
 Escape, the D-pad the arrows); in a game a move stick (left half) and a look stick (right half) where the finger
@@ -311,8 +318,8 @@ lands, the triggers, A B X Y, the shoulders, the stick clicks, a small D-pad, St
 The move stick moves in the drag's direction and tilts fully as the launcher's "On-screen pad: move stick" settings
 say: full speed at a drag of 12 dp from its base (4 to 60) and a dead zone of 3 dp for a resting finger (0 to 10,
 always below full speed), saved with the launcher's other settings and handed to the game when it starts
-(`GameActivity.EXTRA_MOVE_FULL_TILT_DP`, `EXTRA_MOVE_DEAD_ZONE_DP`); past full tilt its base follows the finger. It
-never walks.
+(`GameActivity.EXTRA_MOVE_FULL_TILT_DP`, `EXTRA_MOVE_DEAD_ZONE_DP`); past full tilt its base follows the finger. The
+game reads it as any pad's left stick (`PadTiltSpeed`, below).
 It is the pad the game reads unless a real pad was connected first (it then stays off and its overlay hides; a real
 pad connected later takes over, and the on-screen pad takes the place back when it goes); the "pad" key at the
 bottom hides it. The pad last used is player one's: a real pad's button, or a stick, trigger or hat pushed half way
@@ -362,10 +369,10 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **Fullscreen.** Alt+Enter and `ToggleFullscreen` switch between the window and fullscreen, and
   `[NSDLDrv.NSDLClient] StartupFullscreen` starts in fullscreen. On the native desktop, with `BorderlessFullscreen`
   (True) fullscreen is SDL's desktop fullscreen: the window covers its display at the display's own resolution, the game renders at that
-  size (`NSDLViewport: borderless fullscreen at <w>x<h>`), `ViewportX/Y` are left as they are, and `SetRes` (the
+  size (`NSDLViewport: borderless fullscreen at <w>x<h>`), `FullscreenViewportX/Y` are left as they are, and `SetRes` (the
   menus' resolution) is not applied there (`SetRes <w>x<h> not applied: borderless fullscreen stays at <w>x<h>`).
-  With `False` fullscreen is exclusive: the display changes to the mode nearest `ViewportX/Y`, and `SetRes` changes
-  the mode and keeps its size in `ViewportX/Y`. Leaving fullscreen gives the window back its size. The web and Android
+  With `False` fullscreen is exclusive: the display changes to the mode nearest `FullscreenViewportX/Y`, and `SetRes` changes
+  the mode and keeps its size in `FullscreenViewportX/Y`. Leaving fullscreen gives the window back its size. The web and Android
   builds do not read the key.
 - **Antialiasing and anisotropic filtering.** NOpenGLESDrv and NOpenGLDrv have `NumAASamples` (default 4; 0 or 1 is
   off) and `MaxAnisotropy` (default 16, clamped to the driver's maximum). Natively NSDLViewport asks for the
@@ -385,6 +392,12 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   [<pitch>]]` moves the local player. Allowed in a standalone game and for a listen host, refused elsewhere unless
   `[Engine.GameEngine] AllowNetCheats=True`; each use logs a `Cheat:` line. `[Engine.GameEngine]
   FpsLogSeconds=<s>` or `FPSLOG <s>` logs an `FPS:` line every `<s>` seconds.
+- **Default inis.** The engine makes `Unreal.ini` and `User.ini` from `Default.ini` and `DefUser.ini` when they are
+  missing. `Engine/Config/web/` holds the web pair; `tools/dev/sync-native-ini.py` writes the native pair,
+  `Engine/Config/{Default,DefUser}.ini`, from it, and `tools/dev/sync-android-ini.py` the Android pair from the native one
+  (`--check` verifies each).
+- **ucc.** `ucc help` lists the commandlets the game's `.int` files name; `ucc <name>` runs one of those or any linked
+  into the binary (`batchexport`). Files that `#exec` lines name are found with backslashes and in any case, on Linux too.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache.
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
@@ -396,11 +409,20 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option
   opens or closes the first pad at once; pads hot-plug; sticks and triggers are read from the pad's state. The left
   stick is the move stick: its dead zone (`DeadZoneXYZ`, 0.1) is radial, so every direction between the axes keeps
-  both of its parts. Out of it, on any pad but the touch pad, a player with physics gets the direction at full length on
-  the bindings, so it sets off at once as on a key, and, with `[NSDLDrv.NSDLClient] PadTiltSpeed` (on unless the ini says False), the tilt past the dead zone is that share of full speed (`GMoveStickPawn`, `GMoveStickSpeed`, read in `APawn::calcVelocity`). On a client of a server the server moves the player at its own speed and corrects the client. With the switch off, a tilt below `[NSDLDrv.NSDLClient] PadWalkTilt` (0.5 of the stick's travel; 0 never) walks, as the
-  Walking button does: the stick keeps a bit of its own set in the player's `bRun` (the Walking key writes the whole
-  byte; the stick sets its bit again the next tick), and the moves a client sends to its server carry `bRun`. A
-  spectator, moved directly by its input, gets X and Y as they are. The right stick keeps a dead zone per axis (`DeadZoneRUV`).
+  both of its parts. Out of it a player with physics gets the direction at full length on the bindings, so it sets off
+  at once as on a key, and, with `PadTiltSpeed` (on unless the ini says False), the tilt past the dead zone is that share
+  of full speed (`GMoveStickPawn`, `GMoveStickSpeed`, read in `APawn::calcVelocity`). On a client of a server the server
+  moves the player at its own speed and corrects the client. With the switch off, a tilt below `PadWalkTilt` (0.5 of the
+  stick's travel; 0 never) walks, as the Walking button does: the stick keeps a bit of its own set in the player's `bRun`
+  (the Walking key writes the whole byte; the stick sets its bit again the next tick), and the moves a client sends to
+  its server carry `bRun`. A spectator, moved directly by its input, gets X and Y as they are. The right stick keeps a
+  dead zone per axis (`DeadZoneRUV`).
+- **Pads in the menus.** In the game's own menus A is Enter, B, Back and Start are Escape, Y and X answer yes and no and
+  the D-pad is the arrow keys (`GameMenuKey` in `NSDLViewport.cpp`). While UWindow shows its cursor (the server browser),
+  any pad press or a stick pushed out of its dead zone gives the cursor to the pad: the left stick moves it (across the
+  viewport's width in `PadCursorSeconds` at full tilt), A clicks, Back and B are Escape, Start is Enter, the D-pad is the
+  arrow keys (`GPadMenuKeys`), and the keys bound to `Fire` and `AltFire` click left and right. The mouse's own motion (a
+  touch's on Android) takes the cursor back. A menu that waits for a key to bind gets the pad's own keys.
 - **Saves** sort their name, import and export tables with a stable sort, so the same save gives the same file on
   every platform.
 
@@ -409,7 +431,7 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 `vendor/release/package.py` makes the release archives, the same way in CI and for a versioned release. It is
 vendored from the frontend (`packages/build/engine-release/package.py`, written and checked by its
 `packages/build/bin/vendor-release.mjs`): re-vendor it, never edit it here. This game's data is
-`release/release.json`: each platform's files in its build tree, the default ini the archives ship, and the text of
+`release/release.json`: each platform's files in its build tree, the default inis the archives ship, and the text of
 their `README.txt`.
 
 ```bash
@@ -420,15 +442,15 @@ python3 vendor/release/package.py notes --version 1.2.0 --kind release   # the r
 ```
 
 `archive <platform>` writes `unreal-<version>-<platform>`: `linux-x86` and `linux-x86_64` (`.tar.gz`, from
-`build-native` and `build-native64`: `Unreal.bin` and `libopenal.so.1`), `windows-x86` and `windows-x86_64` (`.zip`,
-from `build-windows` and `build-windows64`: `Unreal.exe` and `OpenAL32.dll`). Each holds `System/` with those files
-and `Engine/Config/Default.ini`, and a `README.txt` for its platform. `archive android` copies the APK Gradle's
+`build-native` and `build-native64`: `Unreal.bin`, `libopenal.so.1` and `ucc-bin`), `windows-x86` and `windows-x86_64` (`.zip`,
+from `build-windows` and `build-windows64`: `Unreal.exe`, `OpenAL32.dll` and `ucc.exe`). Each holds `System/` with those
+files and `Engine/Config/{Default,DefUser}.ini`, and a `README.txt` for its platform. `archive android` copies the APK Gradle's
 `assembleRelease` wrote as `unreal-<version>-android-test.apk`, or `-android-release.apk` with `--kind release`.
 
 ## CI
 
 `.github/workflows/build.yml` runs on every push and pull request. It checks the generated inis
-(`tools/dev/sync-android-ini.py --check`) and `release/release.json`; builds `native` and `native64` (in an
+(`tools/dev/sync-*-ini.py --check`) and `release/release.json`; builds `native` and `native64` (in an
 `ubuntu:24.04` container), `windows` and `windows64`, `wasm` and the Android APK; checks that each Linux build is one
 engine binary, that each Windows exe imports only system DLLs, that `meta.json` names the commit built and that the
 APK packages all three ABIs and is signed with the key the job made; and uploads each platform's release archive,

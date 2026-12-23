@@ -8,6 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "Core.h"
+#include "FMallocAnsi.h"
+
+// The engine gives Core its allocator in appInit; without it the test does.
+static FMallocAnsi Malloc;
 
 static INT GPassed = 0, GFailed = 0;
 
@@ -58,6 +62,7 @@ static void EvictedMruItemIsGone()
 
 int main( int argc, char* argv[] )
 {
+	GMalloc = &Malloc;
 	EvictedMruItemIsGone();
 	printf( "MemCacheTest: %i passed, %i failed\n", GPassed, GFailed );
 	fflush( stdout );

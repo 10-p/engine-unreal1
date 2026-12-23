@@ -1,7 +1,7 @@
 # asmport — tools for reading SoftDrv's MMX kernels
 
 `Source/SoftDrv/Src/{DrawSurf,DrawPoly,DrawTile}.cpp` hold x86/MMX kernels in MSVC `__asm` blocks
-behind `#if ASM`.  Non-MSVC builds set `ASM 0` (`Source/Core/Inc/UnGcc.h`), so the renderer runs
+behind `#if ASM`.  Non-MSVC builds set `ASM 0` (`Source/Core/Inc/UnGnuG.h`), so the renderer runs
 its portable "Pentium" C path instead.  These tools decode the kernels' arithmetic, and run one of
 them, so the C path's volumetric fog and texture smoothing can match the MMX kernels.
 

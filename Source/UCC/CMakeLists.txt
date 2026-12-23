@@ -30,7 +30,7 @@ if(BUILD_STATIC)
   #   IpDrv   -- TcpNetDriver (the server's listen socket), UdpLink/TcpLink, the master/update commandlets.
   #   Fire    -- procedural textures referenced by the stock maps.
   #   UPak    -- the native classes of Unreal Gold's UPak.u.
-  #   Editor  -- UT99 content references Editor classes (bot meshes/skins), and it carries `ucc make`.
+  #   Editor  -- game content references Editor classes, and it carries `ucc make`.
   set(UCC_LINK_PACKAGES Core Engine Render IpDrv Fire UPak)
   if(BUILD_EDITOR)
     list(APPEND UCC_LINK_PACKAGES Editor)
