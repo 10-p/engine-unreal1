@@ -102,7 +102,6 @@ private:
 	// (PadMenuKey); the mouse's own motion takes the cursor back, and with it the pad keys are themselves again.
 	UBOOL PadCursor;
 	FLOAT PadCursorX, PadCursorY;	// in viewport pixels
-	UBOOL MenusFollowPointer;	// a windowed viewport: UWindow's cursor is the system pointer while the mouse has it
 	UBOOL PadStickOut[2];	// whether the left and the right stick were out of their dead zones last tick
 	void TickPadCursor( FLOAT DeltaTime );
 	void SetPadCursor( UBOOL On );

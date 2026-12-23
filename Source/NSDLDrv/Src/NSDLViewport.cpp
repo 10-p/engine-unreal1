@@ -216,7 +216,6 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 	appMemzero( PadKeySent, sizeof(PadKeySent) );
 	PadCursor = 0;
 	PadCursorX = PadCursorY = 0.f;
-	MenusFollowPointer = 0;
 	PadStickOut[0] = PadStickOut[1] = 0;
 	InputTest = NULL;
 	FString InputTestFile;
@@ -871,12 +870,11 @@ UBOOL UNSDLViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNewY,
 	// Update color depth if requested (render devices read this).
 	ColorBytes = NewColorBytes;
 
-	// The absolute Windows-mouse path on windowed viewports, as the stock WinViewport sets it: UWindow's
-	// WindowConsole.RenderUWindow then puts its cursor at WindowsMouseX/Y, which MousePosition fills from
-	// absolute SDL motion, and the system pointer draws it. UGameEngine::Tick releases relative mode while a menu
-	// is up, so absolute motion arrives there. While the pad has the cursor UWindow draws its own (SetPadCursor).
-	MenusFollowPointer = !(NewBlitFlags & BLIT_Fullscreen);
-	bWindowsMouseAvailable = MenusFollowPointer && !PadCursor;
+	// The absolute Windows-mouse path, in a window and in fullscreen: UWindow's WindowConsole.RenderUWindow puts its
+	// cursor at WindowsMouseX/Y, which MousePosition fills from absolute SDL motion, and the system pointer draws
+	// it. UGameEngine::Tick releases relative mode while a menu is up, so absolute motion arrives there. While the
+	// pad has the cursor UWindow draws its own (SetPadCursor).
+	bWindowsMouseAvailable = !PadCursor;
 
 	// Update audio.
 	if( SavedViewport && SavedViewport!=Client->Engine->Audio->GetViewport() )
@@ -1763,7 +1761,7 @@ void UNSDLViewport::SetPadCursor( UBOOL On )
 		if( !bWindowsMouseAvailable )
 			FUWindowCursor( (UObject*)Console ).Get( PadCursorX, PadCursorY );
 	}
-	bWindowsMouseAvailable = MenusFollowPointer && !On;
+	bWindowsMouseAvailable = !On;
 	SDL_ShowCursor( On ? SDL_DISABLE : SDL_ENABLE );
 	if( GUfrontLog )
 		debugf( NAME_Log, TEXT("NSDLClient: the menu cursor follows the %s"), On ? TEXT("pad") : TEXT("mouse") );
@@ -2090,9 +2088,9 @@ UBOOL UNSDLViewport::TickInput()
 					SetPadCursor( 0 );
 				if( !SDL_GetRelativeMouseMode() )
 				{
-					// Absolute (menu / cursor-visible) mode. MousePosition feeds WindowsMouseX/Y, which UWindow reads on
-					// a windowed viewport (bWindowsMouseAvailable); the axis deltas move its cursor where that is off
-					// (fullscreen). In game the relative branch runs (capture is armed while a level is up and no menu shows).
+					// Absolute (menu / cursor-visible) mode. MousePosition feeds WindowsMouseX/Y, which UWindow reads
+					// (bWindowsMouseAvailable); scripts that keep a cursor of their own take the axis deltas. In game the
+					// relative branch runs (capture is armed while a level is up and no menu shows).
 #if defined(__ANDROID__)
 					// A touch's tap arrives with no deltas (SDL zeroes them for a finger's first position); UWindow
 					// moves its cursor on the mouse axis events, as a mouse's, so they come from the cursor's last
