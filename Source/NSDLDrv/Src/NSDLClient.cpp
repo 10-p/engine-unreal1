@@ -411,6 +411,8 @@ UBOOL UNSDLClient::Exec( const char* Cmd, FOutputDevice* Out )
 void UNSDLClient::EndFullscreen()
 {
 	UNSDLViewport* Viewport = Cast<UNSDLViewport>(FullscreenViewport);
+	if( Viewport && Viewport->CommandWaits( "EndFullscreen" ) )
+		return;
 	if( Viewport )
 	{
 		Viewport->EndFullscreen();

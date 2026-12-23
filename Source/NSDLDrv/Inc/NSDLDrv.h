@@ -55,6 +55,7 @@ class NSDLDRV_API UNSDLViewport : public UViewport
 	void EndFullscreen();
 	UBOOL TickInput(); // returns true if the viewport has requested death
 	void TypeText( const char* Text );
+	UBOOL CommandWaits( const char* Cmd );	// puts a command off that changes the window, while a frame is drawn
 	UBOOL InMenu(); // the console is in its Menuing state (the pad's menu map applies)
 
 private:
@@ -97,6 +98,8 @@ private:
 	FNSDLInputTest* InputTest;	// the input test channel (-INPUTTEST=), NULL without it
 	friend class FNSDLInputTest;
 	UBOOL QuitRequested;
+	UBOOL Drawing;	// between Lock and Unlock
+	TArray<FString> LateCommands;	// commands on the window's size that came while Drawing
 	DOUBLE InputUpdateTime;	// DOUBLE: see TickInput
 
 	// Info saved during captures and fullscreen sessions.

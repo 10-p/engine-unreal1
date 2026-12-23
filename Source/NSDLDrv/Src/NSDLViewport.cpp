@@ -221,6 +221,7 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 {
 	guard(UNSDLViewport::UNSDLViewport);
 	appMemset( KeyHeld, 0, sizeof(KeyHeld) );
+	Drawing = 0;
 
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 	SoftFB = NULL;
@@ -822,6 +823,7 @@ UBOOL UNSDLViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClea
 	// Success.
 	uunclock(Client->DrawCycles);
 
+	Drawing = 1;
 	return UViewport::Lock( FlashScale, FlashFog, ScreenClear, RenderLockFlags, HitData, HitSize );
 
 	unguard;
@@ -839,6 +841,7 @@ void UNSDLViewport::Unlock( UBOOL Blit )
 
 	// Unlock base.
 	UViewport::Unlock( Blit );
+	Drawing = 0;
 
 	// Blit, if desired.
 	if( Blit && hWnd && !OnHold )
@@ -1296,6 +1299,14 @@ UBOOL UNSDLViewport::TickInput()
 		CauseInputEvent( GHeldTap[k], IST_Release );
 	GHeldTapNum = 0;
 
+	// What changes the window waits for the end of the frame it was asked for in.
+	while( LateCommands.Num() )
+	{
+		const FString Late = LateCommands(0);
+		LateCommands.Remove( 0 );
+		Exec( *Late, GSystem );
+	}
+
 	if( InputTest )
 		InputTest->Tick( this );
 
@@ -1586,10 +1597,45 @@ UBOOL UNSDLViewport::TickInput()
 	Command line.
 -----------------------------------------------------------------------------*/
 
+//
+// The two numbers of a size such as 1024x768. The old ones stay if one is missing.
+//
+static void ParseResolution( const char* Text, INT& X, INT& Y )
+{
+	const char* By = appStrchr(Text,'x') ? appStrchr(Text,'x') : appStrchr(Text,'X');
+	const INT NewX = appAtoi( Text ), NewY = By ? appAtoi( By+1 ) : 0;
+	if( NewX && NewY )
+	{
+		X = NewX;
+		Y = NewY;
+	}
+}
+
+//
+// Whether a command is put off to the next tick: a script can give one that changes the window or its render device
+// from inside of a frame, whose picture would lose its memory.
+//
+UBOOL UNSDLViewport::CommandWaits( const char* Cmd )
+{
+	guard(UNSDLViewport::CommandWaits);
+	if( !Drawing )
+		return 0;
+	const char* Str = Cmd;
+	if
+	(	!ParseCommand( &Str, "SetRes" )
+	&&	!ParseCommand( &Str, "ToggleFullscreen" )
+	&&	!ParseCommand( &Str, "EndFullscreen" )
+	&&	!ParseCommand( &Str, "Preferences" ) )
+		return 0;
+	new(LateCommands)FString( Cmd );
+	return 1;
+	unguard;
+}
+
 UBOOL UNSDLViewport::Exec( const char* Cmd, FOutputDevice* Out )
 {
 	guard(UNSDLViewport::Exec);
-	if( UViewport::Exec( Cmd, Out ) )
+	if( CommandWaits( Cmd ) || UViewport::Exec( Cmd, Out ) )
 	{
 		return 1;
 	}
@@ -1605,12 +1651,23 @@ UBOOL UNSDLViewport::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand(&Cmd, "GetCurrentRes") )
 	{
-		Out->Logf( "%ix%i", SizeX, SizeY );
+		// A size that waits for the end of the frame counts: who has just set one asks for it.
+		INT X=SizeX, Y=SizeY;
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+		for( INT i=0; i<LateCommands.Num(); i++ )
+		{
+			const char* Late = *LateCommands(i);
+			if( ParseCommand( &Late, "SetRes" ) )
+				ParseResolution( Late, X, Y );
+		}
+#endif
+		Out->Logf( "%ix%i", X, Y );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd, "SetRes") )
 	{
-		INT X=appAtoi(Cmd), Y=appAtoi(appStrchr(Cmd,'x') ? appStrchr(Cmd,'x')+1 : appStrchr(Cmd,'X') ? appStrchr(Cmd,'X')+1 : "");
+		INT X=0, Y=0;
+		ParseResolution( Cmd, X, Y );
 		if( X && Y )
 		{
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
