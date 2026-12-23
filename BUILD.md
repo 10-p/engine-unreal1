@@ -392,7 +392,7 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
   dedicated server. An Android app closes; on the web it is a fatal error, `Failed to launch process. Relaunch:
-  <arguments>`.
+  <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option

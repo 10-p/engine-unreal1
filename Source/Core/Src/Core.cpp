@@ -33,6 +33,7 @@ CORE_API DWORD GPhysicalMemory=16384*1024;
 CORE_API UBOOL GIsEditor=0;
 CORE_API UBOOL GIsClient=0;
 CORE_API UBOOL GIsRemoteClient=0;	// Whether the level played is a remote server's: see appServerScript.
+CORE_API INT GInputCommands=0;		// Above 0 while the commands of a key or an alias run.
 CORE_API UBOOL GIsServer=0;
 CORE_API UBOOL GIsCriticalError=0;
 CORE_API UBOOL GIsStarted=0;
