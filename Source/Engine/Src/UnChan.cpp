@@ -400,9 +400,10 @@ INT UChannel::IsNetReady( UBOOL Saturate )
 {
 	guard(UChannel::IsNetReady);
 
-	// If saturation allowed, ignore queued byte count.
+	// If saturation allowed, ignore queued byte count, and the acks that already wait in the packet: a file transfer
+	// would otherwise send only in the ticks that bring no packet from the peer.
 	if( Saturate )
-		Connection->QueuedBytes = 0;
+		Connection->QueuedBytes = -Connection->Out.GetNumBytes();
 	if( NumOutRec>=RELIABLE_BUFFER-1 )
 		return 0;
 	return Connection->IsNetReady();
