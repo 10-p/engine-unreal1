@@ -211,10 +211,6 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 		}
 		//simulated pawns just predict location, no script execution
 		moveSmooth(Velocity * DeltaSeconds);
-
-		// Tick the nonplayer.
-		if ( IsProbing(NAME_Tick) )
-			eventTick(DeltaSeconds);
 	}
 	else if( RemoteRole == ROLE_AutonomousProxy ) 
 	{
@@ -330,8 +326,6 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 		if( Physics!=PHYS_None && Role!=ROLE_AutonomousProxy )
 			performPhysics( DeltaSeconds );
 	}
-	else if ( Physics == PHYS_Falling ) // dumbproxies simulate falling if client side physics set
-		performPhysics( DeltaSeconds );
 
 	// During demo playback, setup view offsets for viewtarget
 	if( GetLevel()->DemoRecDriver && GetLevel()->DemoRecDriver->ServerConnection )
@@ -454,7 +448,7 @@ UBOOL ActorCanSee( AActor* Actor, APlayerPawn* RealViewer, AActor* Viewer, FVect
 	if( Actor->bAlwaysRelevant || Actor->IsOwnedBy(Viewer) || Actor->IsOwnedBy(RealViewer) || Actor==Viewer || Actor==RealViewer )
 		return 1;
 	else if( Actor->AmbientSound 
-			&& ((Actor->Location-Viewer->Location).SizeSquared() < 0.3*Actor->WorldSoundRadius()*Actor->WorldSoundRadius()) )
+			&& ((Actor->Location-Viewer->Location).SizeSquared() < 0.5*Actor->WorldSoundRadius()*Actor->WorldSoundRadius()) )
 		return 1;
 	else if( Actor->Owner && Actor->Owner->bIsPawn && Actor==((APawn*)Actor->Owner)->Weapon )
 		return ActorCanSee( Actor->Owner, RealViewer, Viewer, SrcLocation );
@@ -499,10 +493,9 @@ INT ULevel::ServerTickClient( UNetConnection* Connection, FLOAT DeltaSeconds )
 		FVector Ahead = FVector(0,0,0);
 		if( Connection->TickCount & 1 )
 		{
-			FLOAT PredictSeconds = (Connection->TickCount&2) ? 0.4 : 0.9;
-			Ahead = PredictSeconds * Viewer->Velocity;
+			Ahead = Viewer->Velocity;
 			if( Viewer->Base )
-				Ahead += PredictSeconds * Viewer->Base->Velocity;
+				Ahead += Viewer->Base->Velocity;
 			FCheckResult Hit(1.0);
 			Hit.Location = Location + Ahead;
 			Viewer->GetLevel()->Model->LineCheck(Hit,NULL,Hit.Location,Location,FVector(0,0,0),NF_NotVisBlocking);
@@ -641,16 +634,6 @@ void ULevel::TickNetServer( FLOAT DeltaSeconds )
 						NumPV  /NetDriver->ClientConnections.Num(),
 						NumReps/NetDriver->ClientConnections.Num(),
 						NumRPC /NetDriver->ClientConnections.Num()
-					);
-					Connection->Actor->eventClientMessage( *Stats, NAME_None, 0 );
-				}
-				if( Connection->UserFlags&2 )
-				{
-					FString Stats = FString::Printf
-					(
-						TEXT("snd=%02.1f recv=%02.1f"),
-						GSecondsPerCycle*1000*Connection->Driver->SendCycles,
-						GSecondsPerCycle*1000*Connection->Driver->RecvCycles
 					);
 					Connection->Actor->eventClientMessage( *Stats, NAME_None, 0 );
 				}
