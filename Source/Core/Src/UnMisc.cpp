@@ -1477,6 +1477,8 @@ CORE_API const TCHAR* Localize( const TCHAR* Section, const TCHAR* Key, const TC
 		appStrcpy( Result, Key );
 		return Result;
 	}
+	// The package is a name, not a path.
+	Package = appFileNameOnly( Package );
 	const TCHAR* Stem = Package;
 	UBOOL LookedOutside = 0;
 	LangExt = LangExt ? LangExt : UObject::GetLanguage();
@@ -1871,6 +1873,10 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out, INT Ex
 
 	// Callers' results hold as many characters as Temp.
 	if( appStrlen(In)>=ARRAY_COUNT(Temp) )
+		return 0;
+
+	// Only from this computer while the game runs.
+	if( GIsRunning && !GIsEditor && (In[0]=='/' || In[0]=='\\') && (In[1]=='/' || In[1]=='\\') )
 		return 0;
 
 	// Don't return it if it's a library.
