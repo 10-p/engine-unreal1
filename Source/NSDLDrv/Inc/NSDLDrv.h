@@ -55,6 +55,7 @@ class NSDLDRV_API UNSDLViewport : public UViewport
 	void SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile );
 	void EndFullscreen();
 	UBOOL TickInput(); // returns true if the viewport has requested death
+	void TypeText( const char* Text );
 	UBOOL InMenu();	// the game's own menus (not UWindow's) have the keys
 	inline UBOOL PointerMenu() { return bShowWindowsMouse; }	// UWindow shows its cursor
 	UBOOL CommandWaits( const TCHAR* Cmd );	// puts a command off that changes the window, while a frame is drawn
