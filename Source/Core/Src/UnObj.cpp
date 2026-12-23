@@ -1989,7 +1989,7 @@ void UObject::SafeLoadError( DWORD LoadFlags, const TCHAR* Error, const TCHAR* F
 	GET_VARARGS( TempStr, ARRAY_COUNT(TempStr), Fmt );
 
 	guard(UObject::SafeLoadError);
-	if( !(LoadFlags & LOAD_Quiet)  ) debugf( NAME_Warning, TempStr );
+	if( !(LoadFlags & LOAD_Quiet)  ) debugf( NAME_Warning, TEXT("%s"), TempStr );
 #ifndef __EMSCRIPTEN__
 	if(   LoadFlags & LOAD_Throw   ) appThrowf( TEXT("%s"), Error   );
 #else
@@ -2290,13 +2290,13 @@ UClass* UObject::StaticLoadClass( UClass* BaseClass, UObject* InOuter, const TCH
 	{
 		UClass* Class = LoadObject<UClass>( InOuter, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
 		if( Class && !Class->IsChildOf(BaseClass) )
-			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetFullName() );
+			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetOuter()->GetName(), BaseClass->GetName() );
 		return Class;
 	}
 	catch( const TCHAR* Error )
 	{
 		// Failed.
-		SafeLoadError( LoadFlags, Error, Error );
+		SafeLoadError( LoadFlags, Error, TEXT("%s"), Error );
 		return NULL;
 	}
 	unguard;

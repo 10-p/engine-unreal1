@@ -721,8 +721,11 @@ CORE_API void appMD5Decode( DWORD* output, BYTE* input, INT len )
 //
 CORE_API void VARARGS appThrowf( const TCHAR* Fmt, ... )
 {
+	// An error that is thrown again is an argument here and still in the static text.
 	static TCHAR TempStr[4096];
-	GET_VARARGS(TempStr,ARRAY_COUNT(TempStr),Fmt);
+	TCHAR Text[4096];
+	GET_VARARGS(Text,ARRAY_COUNT(Text),Fmt);
+	appStrcpy( TempStr, Text );
 	// Echo the reason to stdout first, as "[appThrowf] <reason>", so a throw that nothing catches still names
 	// its cause.
 	printf("[appThrowf] %s\n", TempStr);
@@ -2185,7 +2188,7 @@ CORE_API void VARARGS appUnwindf( const TCHAR* Fmt, ... )
 		appStrncat( GErrorHist, TempStr, ARRAY_COUNT(GErrorHist) );
 	}
 
-	debugf( NAME_Critical, TempStr );
+	debugf( NAME_Critical, TEXT("%s"), TempStr );
 }
 
 /*-----------------------------------------------------------------------------
