@@ -1,27 +1,35 @@
-# layout-sweep.gdb -- every script property of every intrinsic class vs the same-named C++ member.
+# layout-sweep.gdb -- every script property of every native class vs the same-named C++ member.
 #
-#   cd <run-tree>/System && gdb -batch -x <engine-repo>/tools/dev/layout-sweep.gdb --args ./Unreal.bin -MAKE
-#   cd <run-tree>/System && gdb -batch -x <engine-repo>/tools/dev/layout-sweep.gdb --args ./Unreal.bin -NULLRENDERER
+#   cd <run-tree>/System && gdb -batch -x <engine-repo>/tools/dev/layout-sweep.gdb --args ./ucc-bin make -nohomedir
+#   cd <run-tree>/System && gdb -batch -x <engine-repo>/tools/dev/layout-sweep.gdb --args ./Unreal.bin -SOFTWARERENDERER
 #
-# Run both hosts. Some reflected layouts exist only in one process (the input-alias struct exists only
-# where a client is), so a sweep in one host is blind to the other's. `-MAKE` stops when the editor engine is
-# destroyed; the client stops at its first game tick (map loaded, viewport open; headless under Xvfb).
+# Run both hosts: some reflected layouts exist only in one process (the input alias struct is built by
+# UInput::StaticInitInput, which only a client or the editor calls). The client host stops at the first game
+# tick (map loaded, viewport open); headless it runs under Xvfb (any render device will do).
 #
-# The runtime layout guard in UStruct::LinkOffsets compares only an intrinsic class's C++ sizeof with its
-# script size. It cannot see a member that moved inside a class when a later one re-aligns. This compares
-# offsets, property by property: UE1 loads script properties at the offsets LinkOffsets computes, while the
-# C++ reads its members at the compiler's offsets. Bools are compared as (32-bit unit, bit).
-# Output: a SHIFT/SIZE line per class disagreement, then `checked=<n> shifted=<n>`; then the script structs
-# with a same-named C++ F<Name> (SSHIFT/SSIZE), then `structs=<n> checked=<n> shifted=<n>`. A name can
-# match an unrelated C++ type -- read a report before acting on it. A property may point at a same-named
-# member of a nested struct: one level of nested members is accepted as a match.
-# Needs a build with debug info (the native presets are RelWithDebInfo).
+# The runtime layout guard in UStruct::Link compares only a native class's C++ sizeof with its script size,
+# which cannot see a member that moved inside a class when a later one re-aligns. This compares offsets, property
+# by property: UE1 loads a native class's script properties at the offsets UStruct::Link computes (the
+# MSVC layout the scripts were compiled against), while the C++ reads its members at GCC/clang's offsets.
+# Bools are compared as (32-bit unit, bit). The two compilers' known disagreements -- GCC reusing a base's
+# tail padding, packing a BYTE into a bitfield unit's spare bytes or a bitfield into bytes' unit -- are
+# fixed in the headers with GCC_ALIGN(4) / GCC_PACK(4).
+#
+# `ucc make` loads every EditPackages entry, i.e. every package with native classes; the sweep runs when
+# the editor engine is destroyed at exit. Expected result on a healthy tree:
+#     SHIFT EditorEngine.Pad (IntProperty) ...     <- a reserved placeholder on both sides, never read
+#     checked=<n> shifted=1                        (the client host: shifted=0; it has no editor)
+#     structs=<n> checked=<n> shifted=0     <- script structs vs same-named C++ F<Name>
+# A property may point at a same-named member of a nested struct rather than the class's own member
+# (UTGLR registers DCV.SinglePassFog and keeps a runtime copy SinglePassFog beside it): one level of
+# nested members is accepted as a match.
+# Needs a build with debug info (the native preset is RelWithDebInfo).
 set pagination off
 set debuginfod enabled off
 python
-import gdb
-make = "-make" in gdb.parameter("args").lower()
-gdb.execute("break " + ("UEditorEngine::Destroy" if make else "UGameEngine::Tick"))
+import gdb, os
+host = os.path.basename(gdb.current_progspace().filename)
+gdb.execute("break " + ("UEditorEngine::Destroy" if host.startswith("ucc") else "UGameEngine::Tick"))
 end
 run
 python
@@ -48,7 +56,7 @@ for i in range(count):
     members = {}
     nested  = {}
     for f in ctype.fields():
-        if f.is_base_class or not hasattr(f, 'bitpos') or not f.name:	# an anonymous union/struct has no name
+        if f.is_base_class or not hasattr(f, 'bitpos'):
             continue
         if f.bitsize:
             members[f.name.lower()] = ((f.bitpos // 32) * 4, 1 << (f.bitpos % 32))
@@ -65,7 +73,7 @@ for i in range(count):
     field = struct['Children']
     while int(field) != 0:
         obj = field.cast(UObjectPtr)
-        if int(obj['Parent']) != int(struct.cast(UObjectPtr)):
+        if int(obj['Outer']) != int(struct.cast(UObjectPtr)):
             break
         pclass = name_of(obj['Class'])
         cpp = members.get(name_of(obj).lower())
@@ -85,7 +93,7 @@ print("checked=%d shifted=%d" % (checked, shifted))
 # its own offsets, so every script struct with a same-named C++ type is compared too: size, then each
 # property. A name can match an unrelated C++ type -- read a report before acting on it.
 UStructPtr = gdb.lookup_type('UStruct').pointer()
-objs = gdb.parse_and_eval("FObjectManager::Objects")
+objs = gdb.parse_and_eval("UObject::GObjObjects")
 data = objs['Data'].cast(UObjectPtr.pointer())
 s_checked = s_shifted = s_structs = 0
 for k in range(int(objs['ArrayNum'])):
@@ -101,18 +109,18 @@ for k in range(int(objs['ArrayNum'])):
         continue
     s_structs += 1
     st = o.cast(UStructPtr)
-    outer = name_of(o['Parent'])
+    outer = name_of(o['Outer'])
     if int(st['PropertiesSize']) != ctype.sizeof:
         print("SSIZE %s.%s C++ F%s=%d script=%d" % (outer, sname, sname, ctype.sizeof, int(st['PropertiesSize'])))
     members = {}
     for f in ctype.fields():
-        if f.is_base_class or not hasattr(f, 'bitpos') or not f.name:	# an anonymous union/struct has no name
+        if f.is_base_class or not hasattr(f, 'bitpos'):
             continue
         members[f.name.lower()] = f.bitpos // 8
     field = st['Children']
     while int(field) != 0:
         fo = field.cast(UObjectPtr)
-        if int(fo['Parent']) != int(o):
+        if int(fo['Outer']) != int(o):
             break
         pclass = name_of(fo['Class'])
         cpp = members.get(name_of(fo).lower())
