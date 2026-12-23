@@ -512,7 +512,7 @@ void appCloseLog()
 	{
 		char Time[32], Date[32], Message[256];
 		appSprintf( Message, "Log file closed, %s %s", _strdate(Date), _strtime(Time) );
-		debugf( NAME_Log, Message );
+		debugf( NAME_Log, "%s", Message );
 		appFclose( GLogFile );
 		GLogFile = NULL;
 	}
@@ -546,7 +546,7 @@ void appOpenLog( const char* Fname )
 		setvbuf( GLogFile, 0, _IONBF, 4096 );
 		char Time[32], Date[32], Message[256];
 		appSprintf( Message, "Log file open, %s %s", _strdate(Date), _strtime(Time) );
-		debugf( NAME_Log, Message );
+		debugf( NAME_Log, "%s", Message );
 	}
 	else debugf( NAME_Log, "Failed to open log" );
 	unguard;
@@ -1405,7 +1405,7 @@ void appError( const char* Msg )
 	if( GIsStarted )
 	{
 		debugf( NAME_Critical, "appError called while debugging:" );
-		debugf( NAME_Critical, Msg );
+		debugf( NAME_Critical, "%s", Msg );
 		GObj.ShutdownAfterError();
 		debugf( NAME_Critical, "Breaking debugger" );
 	}
@@ -1423,7 +1423,7 @@ void appError( const char* Msg )
 	{
 		GIsCriticalError = 1;
 		debugf( NAME_Critical, "appError called:" );
-		debugf( NAME_Critical, Msg );
+		debugf( NAME_Critical, "%s", Msg );
 		GObj.ShutdownAfterError();
 		strncpy( GErrorHist, Msg, ARRAY_COUNT(GErrorHist) );
 		strncat( GErrorHist, "\r\n\r\n", ARRAY_COUNT(GErrorHist) );
@@ -1464,7 +1464,7 @@ CORE_API void VARARGS appUnwindf( const char* Fmt, ... )
 		strncat( GErrorHist, TempStr, ARRAY_COUNT(GErrorHist) - 1 );
 	}
 
-	debugf( NAME_Critical, TempStr );
+	debugf( NAME_Critical, "%s", TempStr );
 }
 
 /*-----------------------------------------------------------------------------

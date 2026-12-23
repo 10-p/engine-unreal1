@@ -329,7 +329,7 @@ UBOOL UEditorEngine::Exec( const char* Stream, FOutputDevice* Out )
 	if( appStrlen(Stream)<200 )
 	{
 		appStrcat( ErrorTemp, Stream );
-		debugf( NAME_Cmd, Stream );
+		debugf( NAME_Cmd, "%s", Stream );
 	}
 
 	UModel* Brush = Level ? Level->Brush()->Brush : NULL;

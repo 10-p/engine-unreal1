@@ -754,9 +754,10 @@ CORE_API INT appSprintf( char* Dest, const char* Fmt, ... )
 //
 // Format a variable arguments expression.
 //
-CORE_API INT appGetVarArgs( char* Dest, const char*Fmt, va_list va)
+CORE_API INT appGetVarArgs( char* Dest, INT Size, const char*Fmt, va_list va)
 {
-	INT Result = vsprintf( Dest, Fmt, va );
+	INT Result = vsnprintf( Dest, Size, Fmt, va );
+	Dest[Size-1] = 0;
 	return Result;
 }
 
@@ -1050,8 +1051,11 @@ const char* appStrfind( const char* str, const char* find )
 //
 CORE_API void VARARGS appThrowf( const char* Fmt, ... )
 {
+	// An error that is thrown again is an argument here and still in the static text.
 	static char TempStr[4096];
-	GET_VARARGS(TempStr,Fmt);
+	char Text[4096];
+	GET_VARARGS(Text,Fmt);
+	appStrcpy( TempStr, Text );
 	// Print the message before throwing, so a throw that nothing catches still names its cause.
 	fprintf( stdout, "[appThrowf] %s\n", TempStr );
 	fflush( stdout );

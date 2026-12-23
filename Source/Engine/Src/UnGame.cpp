@@ -155,7 +155,7 @@ void UGameEngine::Init()
 		UViewport* Viewport = Client->NewViewport( GLevel, NAME_None );
 		char Error256[256];
 		if( !GLevel->SpawnPlayActor( Viewport, ROLE_SimulatedProxy, URL, "", Error256 ) )
-			appErrorf( Error256 );
+			appErrorf( "%s", Error256 );
 		Viewport->Input->Init( Viewport, GSystem );
 		Viewport->OpenWindow( NULL, 0, Client->ViewportX, Client->ViewportY, INDEX_NONE, INDEX_NONE );
 		if( Audio )
@@ -324,7 +324,7 @@ static void MatchViewportsToActors( UClient* Client, ULevel* Level, const FURL& 
 		UViewport* Viewport = Client->Viewports(i);
 		debugf( NAME_Log, "Spawning new actor for Viewport %s", Viewport->GetName() );
 		if( !Level->SpawnPlayActor( Viewport, ROLE_SimulatedProxy, URL, Viewport->TravelItems, Error256 ) )
-			appErrorf( Error256 );
+			appErrorf( "%s", Error256 );
 		Viewport->TravelItems = "";
 	}
 	unguard;

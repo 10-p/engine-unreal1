@@ -315,7 +315,7 @@ CORE_API INT appStrtoi( const char* Start, char** End, INT Base );
 CORE_API void appQsort( void* Base, INT num, INT width, int(CDECL *compare)(const void* A, const void* B ) );
 CORE_API INT appStrnicmp( const char* A, const char* B, INT Count );
 CORE_API INT appSprintf( char* Dest, const char* Fmt, ... );
-CORE_API INT appGetVarArgs( char* Dest,const char*Fmt, va_list va);
+CORE_API INT appGetVarArgs( char* Dest, INT Size, const char*Fmt, va_list va);
 CORE_API void appMemswap( void* Ptr1, void* Ptr2, DWORD Size );
 
 //

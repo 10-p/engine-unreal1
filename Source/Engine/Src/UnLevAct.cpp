@@ -509,6 +509,8 @@ APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const
 	INT i;
 	for( i=0; i<URL.Op.Num(); i++ )
 	{
+		if( appStrlen(Options)+appStrlen(*URL.Op(i))+2 > ARRAY_COUNT(Options) )
+			break;
 		appStrcat( Options, "?" );
 		appStrcat( Options, *URL.Op(i) );
 	}
