@@ -410,7 +410,7 @@ endif()
 
 # Subprojects
 
-set(INSTALL_TARGETS Core Engine Render IpDrv Fire)
+set(INSTALL_TARGETS Core Engine Render IpDrv Fire UPak)
 
 set(CMAKE_SHARED_LIBRARY_PREFIX "")
 
@@ -420,6 +420,7 @@ add_subdirectory(Engine)
 add_subdirectory(Render)
 add_subdirectory(IpDrv)
 add_subdirectory(Fire)
+add_subdirectory(UPak)
 # ucc (dedicated server, make, commandlets): native only; the Android app has the android-*-ucc presets.
 if(NOT EMSCRIPTEN AND NOT UE_ANDROID_CLIENT)
   add_subdirectory(UCC)
