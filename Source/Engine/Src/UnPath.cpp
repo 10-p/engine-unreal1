@@ -489,7 +489,7 @@ void FPathBuilder::addVisNoReach(AActor *start)
 				else
 				{
 					pathDist = 200000000;
-					//debugf(TEXT("NO PATH from %s to %s"), node->GetName(), Path->GetName());
+					debugf(TEXT("NO PATH from %s to %s"), node->GetName(), Path->GetName());
 				}
 				//debugf("Path cost to %s = %f vs. dist %f",Path->GetName(), pathDist, distSq);
 				if ( (pathDist != 10000000)

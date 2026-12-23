@@ -362,27 +362,12 @@ void AActor::execPlayerCanSeeMe( FFrame& Stack, RESULT_DECL )
 	P_FINISH;
 
 	int seen = 0;
-	int NetMode = GetLevel()->GetLevelInfo()->NetMode;
-	if ( (NetMode == NM_Standalone)
-		|| ((NetMode == NM_Client) && (bNetTemporary || (Role == ROLE_Authority))) )
-	{
-		// just check local player visibility
-		for( INT i=0; i<GetLevel()->Engine->Client->Viewports.Num(); i++ )
-			if ( TestCanSeeMe( GetLevel()->Engine->Client->Viewports(i)->Actor ) )
-			{
-				seen = 1;
-				break;
-			}
-	}
-	else
-	{
-		for ( APawn *next=GetLevel()->GetLevelInfo()->PawnList; next!=NULL; next=next->nextPawn )
-			if ( TestCanSeeMe((APlayerPawn *)next) )
-			{
-				seen = 1;
-				break;
-			}
-	}
+	for ( APawn *next=GetLevel()->GetLevelInfo()->PawnList; next!=NULL; next=next->nextPawn )
+		if ( next->IsA(APlayerPawn::StaticClass()) && TestCanSeeMe((APlayerPawn *)next) )
+		{
+			seen = 1;
+			break;
+		}
 	*(DWORD*)Result = seen;
 	unguard;
 }
@@ -393,10 +378,10 @@ int AActor::TestCanSeeMe( APlayerPawn *Viewer )
 
 	if ( !Viewer )
 		return 0;
-	if ( Viewer->ViewTarget == this )
-		return 1;
 
-	float distSq = (Location - Viewer->Location).SizeSquared();
+	// The distance is from what the player views, the view angle from the player itself.
+	AActor* ViewPos = Viewer->ViewTarget ? Viewer->ViewTarget : (AActor*)Viewer;
+	float distSq = (Location - ViewPos->Location).SizeSquared();
 	return ( (distSq < 100000.f * (CollisionRadius + 3.6)) 
 		&& (Viewer->bBehindView 
 			|| (Square(Viewer->ViewRotation.Vector() | (Location - Viewer->Location)) >= 0.25 * distSq))
@@ -441,12 +426,10 @@ void APawn::execPickTarget( FFrame& Stack, RESULT_DECL )
 	P_GET_VECTOR(projStart);
 	P_FINISH;
 	APawn *pick = NULL;
+	FLOAT currentAim = *bestAim; // the caller's bestAim stays as it was
 	for ( APawn *next=GetLevel()->GetLevelInfo()->PawnList; next!=NULL; next=next->nextPawn )
 	{
-		if ( (next != this) && (next->Health > 0) && next->bProjTarget
-			&& (!PlayerReplicationInfo || !next->PlayerReplicationInfo
-				|| !GetLevel()->GetLevelInfo()->Game->bTeamGame
-				|| (PlayerReplicationInfo->Team != next->PlayerReplicationInfo->Team)) )
+		if ( (next != this) && (next->Health > 0) && next->bProjTarget )
 		{
 			FLOAT newAim = FireDir | (next->Location - projStart);
 			if ( newAim > 0 )
@@ -456,10 +439,10 @@ void APawn::execPickTarget( FFrame& Stack, RESULT_DECL )
 				{
 					FireDist = appSqrt(FireDist);
 					newAim = newAim/FireDist;
-					if ( (newAim > *bestAim) && LineOfSightTo(next) )
+					if ( (newAim > currentAim) && LineOfSightTo(next) )
 					{
 						pick = next;
-						*bestAim = newAim;
+						currentAim = newAim;
 						*bestDist = FireDist;
 					}
 				}
@@ -1210,10 +1193,9 @@ void APawn::setMoveTimer(FLOAT MoveSize)
 	else if (Physics == PHYS_Spider)
 		MaxSpeed = GroundSpeed;
 
-	if ( DesiredSpeed * MaxSpeed == 0.f )
-		MoveTimer = 0.5;
-	else
-		MoveTimer = 1.0 + 1.3 * MoveSize/(DesiredSpeed * MaxSpeed); 
+	MoveTimer = 1.0;
+	if ( MoveSize > 0.f )
+		MoveTimer += 1.3 * MoveSize/(DesiredSpeed * MaxSpeed); 
 	unguard;
 }
 
@@ -1235,8 +1217,6 @@ int APawn::moveToward(const FVector &Dest)
 			Direction.Z = 0;
 			Acceleration = Direction.SafeNormal();
 			Acceleration *= AccelRate;
-			if ( (Velocity.Z < 0) && (Location.Z + 100 < Dest.Z) )
-				return 1;
 		}
 		return 0;
 	}
@@ -1356,7 +1336,7 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 			Stimulus = 0.8 * Stimulus + 0.2;
 		else
 			Stimulus = 0.17 * Stimulus + 0.2;
-		if ( Stimulus <= 0 )
+		if ( Stimulus < 0 )
 			return 0;
 		FLOAT heightMod = Abs(Other->Location.Z - Location.Z)/(::Max(1.f, Skill + 1));
 		distSq += heightMod * heightMod;
@@ -1393,13 +1373,13 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 
 	if (Other == Enemy)
 	{
-		if ( GetLevel()->Model->FastLineCheck(Other->Location, ViewPoint) )
+		if ( SightLineClear(GetLevel(), this, Other->Location, ViewPoint) )
 		{
 			LastSeeingPos = Location;
 			LastSeenPos = Enemy->Location;
 			return 1;
 		}
-		if ( GetLevel()->Model->FastLineCheck(Other->Location, Location) )
+		if ( SightLineClear(GetLevel(), this, Other->Location, Location) )
 		{
 			LastSeeingPos = Location;
 			LastSeenPos = Enemy->Location;
@@ -1417,7 +1397,7 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 			if ( !bIsPlayer && (appFrand() < 0.5) )
 				return 0;
 		}
-		return ( GetLevel()->Model->FastLineCheck(Other->Location, ViewPoint) );
+		return ( SightLineClear(GetLevel(), this, Other->Location, ViewPoint) );
 	}		
 	
 	//try viewpoint to head
@@ -1425,7 +1405,7 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 	if ( !bShowSelf || !bLOSflag )
 	{
 		OtherBody.Z += Other->CollisionHeight * 0.8;
-		if ( GetLevel()->Model->FastLineCheck(OtherBody, ViewPoint) )
+		if ( SightLineClear(GetLevel(), this, OtherBody, ViewPoint) )
 			return 1;
 	}
 
@@ -1434,10 +1414,10 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 
 	//try checking sides - look at dist to four side points, and cull furthest and closest
 	FVector Points[4];
-	Points[0] = Other->Location - FVector(Other->CollisionRadius, -1 * Other->CollisionRadius, 0);
-	Points[1] = Other->Location + FVector(Other->CollisionRadius, Other->CollisionRadius, 0);
-	Points[2] = Other->Location - FVector(Other->CollisionRadius, Other->CollisionRadius, 0);
-	Points[3] = Other->Location + FVector(Other->CollisionRadius, -1 * Other->CollisionRadius, 0);
+	Points[0] = Other->Location - FVector(CollisionRadius, -1 * CollisionRadius, 0);
+	Points[1] = Other->Location + FVector(CollisionRadius, CollisionRadius, 0);
+	Points[2] = Other->Location - FVector(CollisionRadius, CollisionRadius, 0);
+	Points[3] = Other->Location + FVector(CollisionRadius, -1 * CollisionRadius, 0);
 	int imin = 0;
 	int imax = 0;
 	FLOAT currentmin = Points[0].SizeSquared(); 
@@ -1467,7 +1447,7 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 			else
 			{
 				bSkip = 1;
-				if ( GetLevel()->Model->FastLineCheck(Points[i], ViewPoint) )
+				if ( SightLineClear(GetLevel(), this, Points[i], ViewPoint) )
 					return 1;
 			}
 		}
@@ -1488,13 +1468,11 @@ int APawn::CanHear(FVector NoiseLoc, FLOAT Loudness, APawn *Other)
 	{
 		if ( DistSq > 4000000.f * Loudness * Loudness)
 			return 0;
-		if ( DistSq == 0.f )
-			return 1;
 
 		//FIXME - provide some hearing out of line of sight? (maybe PVS)
 		// Note - a loudness of 1.0 is a typical loud noise
 
-		FLOAT perceived = Min(1200000.f/DistSq, 2.f);
+		FLOAT perceived = (DistSq > 0.f) ? Min(1200000.f/DistSq, 2.f) : 2.f;
 			
 		Stimulus = Loudness * perceived + Alertness * Min(0.5f,perceived); 	
 		if (Stimulus < HearingThreshold)
@@ -1504,7 +1482,7 @@ int APawn::CanHear(FVector NoiseLoc, FLOAT Loudness, APawn *Other)
 		return 0;
 
 	//FIXME - check PVS
-	return ( GetLevel()->Model->FastLineCheck(NoiseLoc, Location) );
+	return ( SightLineClear(GetLevel(), this, NoiseLoc, Location) );
 	unguard;
 }
 
@@ -1733,7 +1711,7 @@ int APawn::pointReachable(FVector aPoint, int bKnowVisible)
 		FCheckResult Hit(1.0);
 		FVector	ViewPoint = Location;
 		ViewPoint.Z += BaseEyeHeight; //look from eyes
-		if ( !GetLevel()->Model->FastLineCheck(aPoint, ViewPoint) )
+		if ( !SightLineClear(GetLevel(), this, aPoint, ViewPoint) )
 			return 0;
 	}
 
@@ -1870,10 +1848,10 @@ int APawn::swimReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 					reachFlags = flyReachable(Dest, Threshold, reachFlags, GoalActor);
 					success = reachFlags;
 				}
-				else if ( bCanWalk && (Dest.Z < Location.Z + 50 + MaxStepHeight) ) // 50 = default navigationpoint height
+				else if ( bCanWalk && (Dest.Z < Location.Z + CollisionHeight + MaxStepHeight) )
 				{
 					FCheckResult Hit(1.0);
-					GetLevel()->MoveActor(this, FVector(0,0,::Max(CollisionHeight + MaxStepHeight,Dest.Z - Location.Z)), Rotation, Hit, 1, 1);
+					GetLevel()->MoveActor(this, FVector(0,0,CollisionHeight + MaxStepHeight), Rotation, Hit, 1, 1);
 					if (Hit.Time == 1.0)
 					{
 						success = flyReachable(Dest, Threshold, reachFlags, GoalActor);
@@ -2460,14 +2438,10 @@ int APawn::PickWallAdjust()
 	if ( Dist == 0.f )
 		return 0;
 	Dir = Dir/Dist;
-	if ( !GetLevel()->Model->FastLineCheck(Destination, ViewPoint) )
+	if ( !SightLineClear(GetLevel(), this, Destination, ViewPoint) )
 	{
 		if ( (Physics != PHYS_Swimming) && (Physics != PHYS_Flying) )
-		{
 			AdjustDist += CollisionRadius;
-			if ( zdiff > 256 )
-				return 0;
-		}
 		else if (zdiff > 0)
 		{
 			FVector Up = FVector(0,0, CollisionHeight);
@@ -2686,11 +2660,10 @@ FLOAT APawn::GetNetPriority( AActor* Recent, FLOAT Time, FLOAT Lag )
 	&&	Recent
 	&&	!Recent->bNetOwner
 	&&	Weapon==((APawn*)Recent)->Weapon
-	&&  Recent->bHidden==bHidden
-	&&	Physics==PHYS_Walking )
+	&&	(Physics==PHYS_Walking || Physics==PHYS_Falling) )
 	{
 		FLOAT LocationError = ((Recent->Location+(Time+0.5*Lag)*Recent->Velocity) - (Location+0.5*Lag*Velocity)).Size();
-		FLOAT MaxVelocity   = GroundSpeed;
+		FLOAT MaxVelocity   = Physics==PHYS_Walking ? GroundSpeed : WaterSpeed;
 		/*
 		// Note: Lags and surges in position occur for other players because of
 		// ServerMove/ClientAdjustPosition temporal wobble.
@@ -2708,9 +2681,9 @@ FLOAT APawn::GetNetPriority( AActor* Recent, FLOAT Time, FLOAT Lag )
 		*/
 		//if( LocationError )
 		//	debugf("%f %f",Time,3.0*LocationError / MaxVelocity);
-		Time = Time*0.5 + 2.0*LocationError / MaxVelocity;
+		Time = 0.2*Time + 3.0*LocationError / MaxVelocity;
 	}
-	return NetPriority * Time;
+	return Time * appSqrt(NetPriority);
 	unguard;
 }
 
