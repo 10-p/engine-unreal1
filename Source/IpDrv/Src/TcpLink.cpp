@@ -683,7 +683,7 @@ void ATcpLink::execSendBinary( FFrame& Stack, RESULT_DECL )
 	{
 		if( LinkState==STATE_Listening || LinkState==STATE_Connected )
 		{
-			INT BytesSent = send( GetDataSocket(), (char*)B, Count, 0 );
+			INT BytesSent = send( GetDataSocket(), (char*)B, Clamp<INT>(Count,0,255), 0 );
 			if( BytesSent != SOCKET_ERROR )
 			{
 				*(INT*)Result = BytesSent;
@@ -751,9 +751,9 @@ void ATcpLink::execReadBinary( FFrame& Stack, RESULT_DECL )
 		if ( (LinkState == STATE_Listening) || (LinkState == STATE_Connected) )
 		{
 			if ( RemoteSocket != INVALID_SOCKET )
-				BytesReceived = recv( (SOCKET) RemoteSocket, (char *) B, Count, 0 );
+				BytesReceived = recv( (SOCKET) RemoteSocket, (char *) B, Clamp<INT>(Count,0,255), 0 );
 			else
-				BytesReceived = recv( (SOCKET) Socket, (char *) B, Count, 0 );
+				BytesReceived = recv( (SOCKET) Socket, (char *) B, Clamp<INT>(Count,0,255), 0 );
 			if ( BytesReceived == SOCKET_ERROR ) {
 				*(DWORD*) Result = 0;
 				if ( WSAGetLastError() != WSAEWOULDBLOCK )
