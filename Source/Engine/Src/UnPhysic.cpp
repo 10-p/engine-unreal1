@@ -529,15 +529,6 @@ void APawn::physWalking(FLOAT deltaTime, INT Iterations)
 		return;
 #endif
 
-	if ( Region.ZoneNumber == 0 )
-	{
-		// not in valid spot
-		if ( Role == ROLE_Authority )
-			debugf( TEXT("%s fell out of the world!"), GetName() );
-		eventFellOutOfWorld();
-		return;
-	}
-
 	//bound acceleration
 	//goal - support +-Z gravity, but not other vectors
 	Velocity.Z = 0;
@@ -964,24 +955,9 @@ void APawn::calcVelocity(FVector AccelDir, FLOAT deltaTime, FLOAT maxSpeed, FLOA
 	if (bBrake && Acceleration.IsZero()) 
 	{
 		FVector OldVel = Velocity;
-		FVector SumVel = FVector(0,0,0);
-
-		FLOAT RemainingTime = deltaTime;
-		// subdivide braking to get reasonably consistent results at lower frame rates
-		// (important for packet loss situations w/ networking)
-		while ( RemainingTime > 0.03 )
-		{
-			Velocity = Velocity - (2 * Velocity) * 0.03 * effectiveFriction; //don't drift to a stop, brake
-			if ( (Velocity | OldVel) > 0.f )
-				SumVel += 0.03 * Velocity/deltaTime;
-			RemainingTime -= 0.03;
-		}
-		Velocity = Velocity - (2 * Velocity) * RemainingTime * effectiveFriction; //don't drift to a stop, brake
-		if ( (Velocity | OldVel) > 0.f )
-			SumVel += RemainingTime * Velocity/deltaTime;
-		Velocity = SumVel;
+		Velocity = Velocity - (2 * Velocity) * deltaTime * effectiveFriction; //don't drift to a stop, brake
 		if ( ((OldVel | Velocity) < 0.0)
-			|| (Velocity.SizeSquared() < 100) )//brake to a stop, not backwards
+			|| (Velocity.SizeSquared() < 5) )//brake to a stop, not backwards
 			Velocity = FVector(0,0,0);
 	}
 	else
@@ -1334,7 +1310,7 @@ void AActor::physFalling(FLOAT deltaTime, INT Iterations)
 			}
 		}
 		FVector ZoneVel = FVector(0,0,0);
-		if ( !bIsPawn || IsA(APlayerPawn::StaticClass()) || (Region.Zone->ZoneVelocity.SizeSquared() > 40000) )
+		if ( !ThisPawn || IsA(APlayerPawn::StaticClass()) || (Region.Zone->ZoneVelocity.SizeSquared() > 40000) )
 			ZoneVel = Region.Zone->ZoneVelocity;
 
 		FVector Adjusted = (Velocity + ZoneVel) * timeTick;
@@ -1415,7 +1391,7 @@ void AActor::physFalling(FLOAT deltaTime, INT Iterations)
 		{
 			// refine the velocity by figuring out the average actual velocity over the tick, and then the final velocity.
 			// This particularly corrects for situations where level geometry affected the fall.
-			Velocity = (Location - OldLocation)/timeTick - ZoneVel; //actual average velocity
+			Velocity = (Location - OldLocation)/timeTick; //actual average velocity
 			if ( (Velocity.Z < OldVelocity.Z) || (OldVelocity.Z >= 0) )
 				Velocity = 2 * Velocity - OldVelocity; //end velocity has 2* accel of avg
 			if (Velocity.SizeSquared() > Region.Zone->ZoneTerminalVelocity * Region.Zone->ZoneTerminalVelocity)
@@ -1469,7 +1445,7 @@ void APawn::physFlying(FLOAT deltaTime, INT Iterations)
 
 	FVector AccelDir;
 
-	if ( bCollideWorld && (Region.ZoneNumber == 0) )
+	if ( Region.ZoneNumber == 0 )
 	{
 		// not in valid spot
 		debugf( TEXT("%s flew out of the world!"), GetName());
