@@ -65,7 +65,7 @@ UBOOL FConfigFile::Read( const char* InFilename )
 	unguard;
 }
 
-// A name or value ends at its first line break: what follows would be read back as other settings.
+// A setting's name or value ends at its first line break: what follows would be read back as other settings.
 static INT LineLen( const char* Str )
 {
 	INT Len = 0;
@@ -87,7 +87,10 @@ UBOOL FConfigFile::Write( const char* InFilename )
 	FString Text;
 	for( TIterator<FSection*> It(Sections); It; ++It )
 	{
-		Text.Appendf( "[%.*s]\r\n", LineLen(It.GetCurrent()->Name), It.GetCurrent()->Name );
+		// (a section named over two lines would be read back as another one)
+		if( It.GetCurrent()->Name[LineLen(It.GetCurrent()->Name)] )
+			continue;
+		Text.Appendf( "[%s]\r\n", It.GetCurrent()->Name );
 		for( TIterator<FKeyValue> It2(It.GetCurrent()->KeyValues); It2; ++It2 )
 			Text.Appendf( "%.*s=%.*s\r\n", LineLen(It2.GetCurrent().Key), It2.GetCurrent().Key, LineLen(It2.GetCurrent().Val), It2.GetCurrent().Val );
 		Text.Appendf( "\r\n" );

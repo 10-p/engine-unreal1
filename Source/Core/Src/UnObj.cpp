@@ -817,10 +817,11 @@ void UObject::LoadConfig( FName Type, UClass* Class, const char* Filename )
 // Save configuration.
 //warning: Must be safe on class-default metaobjects.
 //
-// The settings that name folders to write and clean keep their values while script of a server may be running.
+// The settings that name folders to write and clean: script of a server does not save them, and SET never changes them
+// (a key binding such script has saved may hold the command).
 static UBOOL IsKeptSection( const char* Section )
 {
-	return appServerScript() && !appStricmp(Section,"Core.System");
+	return !appStricmp(Section,"Core.System");
 }
 void UObject::SaveConfig( DWORD Flags, const char* Filename )
 {
@@ -840,7 +841,7 @@ void UObject::SaveConfig( DWORD Flags, const char* Filename )
 				}
 				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 1 );
 				UClass* SaveClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : GetClass();
-				if( !IsKeptSection(SaveClass->GetPathName()) )
+				if( !appServerScript() || !IsKeptSection(SaveClass->GetPathName()) )
 					SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
 			}
 		}
@@ -1059,7 +1060,7 @@ void FObjectManager::InitProperties( UClass* Class, BYTE* Data, INT DataCount, U
 void FObjectManager::GlobalSetProperty( const char* Value, UClass* Class, UProperty* Property, INT Offset, UBOOL Immediate )
 {
 	guard(FObjectManager::GlobalSetProperty);
-	if( IsKeptSection(Class->GetPathName()) )
+	if( IsKeptSection(Property->GetOwnerClass()->GetPathName()) )
 		return;
 
 	// Apply to existing objects of the class, with notification.
