@@ -204,6 +204,12 @@ int main( int argc, char* argv[] )
 			// Look it up.
 			if( Token==TEXT("Make") )
 				LoadFlags |= LOAD_DisallowFiles;
+
+			// What these make of a package is for others: the settings of whoever runs them do not belong in it.
+			static const TCHAR* const Keep[] = { TEXT("BatchExport"), TEXT("Conform"), TEXT("MergeDXT"), TEXT("PackageFlag") };
+			for( INT i=0; i<(INT)ARRAY_COUNT(Keep); i++ )
+				if( Token==Keep[i] || Token==FString(Keep[i])+TEXT("Commandlet") || Token==FString(TEXT("Editor."))+Keep[i]+TEXT("Commandlet") )
+					GKeepDefaults = 1;
 		Process:
 			UClass* Class = UObject::StaticLoadClass( UCommandlet::StaticClass(), NULL, *Token, NULL, LoadFlags, NULL );
 			if( !Class )
