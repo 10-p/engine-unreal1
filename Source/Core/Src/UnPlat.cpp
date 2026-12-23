@@ -234,6 +234,11 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
+		if( appServerScript() )
+		{
+			Out->Logf( "RELAUNCH is not available while playing on a server, or after one has sent a package." );
+			return 1;
+		}
 		Out->Logf( "Relaunch: %s", Cmd );
 #ifdef PLATFORM_WIN32
 		char ThisFile[256];
@@ -512,7 +517,7 @@ void appCloseLog()
 	{
 		char Time[32], Date[32], Message[256];
 		appSprintf( Message, "Log file closed, %s %s", _strdate(Date), _strtime(Time) );
-		debugf( NAME_Log, Message );
+		debugf( NAME_Log, "%s", Message );
 		appFclose( GLogFile );
 		GLogFile = NULL;
 	}
@@ -546,7 +551,7 @@ void appOpenLog( const char* Fname )
 		setvbuf( GLogFile, 0, _IONBF, 4096 );
 		char Time[32], Date[32], Message[256];
 		appSprintf( Message, "Log file open, %s %s", _strdate(Date), _strtime(Time) );
-		debugf( NAME_Log, Message );
+		debugf( NAME_Log, "%s", Message );
 	}
 	else debugf( NAME_Log, "Failed to open log" );
 	unguard;
@@ -1073,6 +1078,13 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 	guard(appLaunchURL);
 	Error256[0]=0;
 	debugf( NAME_Log, "LaunchURL %s", URL );
+
+	// A web address only: anything else names a program or a file.
+	if( appStrnicmp( URL, "http://", 7 )!=0 && appStrnicmp( URL, "https://", 8 )!=0 )
+	{
+		appSprintf( Error256, LocalizeError("UrlFailed") );
+		return;
+	}
 #ifdef PLATFORM_WIN32
 	INT Code = (INT)(PTRINT)ShellExecute(NULL,"open",URL,Parms,"",SW_SHOWNORMAL);
 	if( Code<=32 )
@@ -1096,8 +1108,9 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 	if( strlen(In)>4 && stricmp( In + strlen(In) - (sizeof(DLLEXT)-1), DLLEXT )==0 )
 		return 0;
 
+	// Out holds 256 characters: a longer path is cut, and names no file.
 	// Try file as specified.
-	strcpy( Out, In );
+	appStrncpy( Out, In, 256 );
 	if( appFSize( Out ) >= 0 )
 		return 1;
 
@@ -1111,20 +1124,20 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 		{
 			if( *GSys->Paths[i]==0 )
 				continue;
-			strcpy( Temp, PATH(GSys->Paths[i]) );
+			appStrncpy( Temp, PATH(GSys->Paths[i]), 256 );
 			Ext = appStrstr(Temp,"*");
 			if( Ext )
 				*Ext++ = 0;
-			strcpy( Out, Temp );
-			strcat( Out, In );
+			appStrncpy( Out, Temp, 256 );
+			appStrncat( Out, In, 256 );
 		}
 		else
 		{
-			strcpy( Temp, PATH(GSys->CachePath) );
-			strcat( Temp, PATH_SEPARATOR );
+			appStrncpy( Temp, PATH(GSys->CachePath), 256 );
+			appStrncat( Temp, PATH_SEPARATOR, 256 );
 			Ext = GSys->CacheExt;
-			strcpy( Out, Temp );
-			strcat( Out, Guid->String(Temp) );
+			appStrncpy( Out, Temp, 256 );
+			appStrncat( Out, Guid->String(Temp), 256 );
 		}
 
 		// Check for file.
@@ -1132,7 +1145,7 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 		Found = (appFSize(Out)>=0);
 		if( !Found && Ext )
 		{
-			strcat( Out, Ext );
+			appStrncat( Out, Ext, 256 );
 			Found = (appFSize( Out )>=0);
 		}
 		if( Found )
@@ -1204,7 +1217,7 @@ CORE_API void appCreateTempFilename( const char* Path, char* Result256 )
 	guard(appCreateTempFilename);
 	int i=rand();
 	do
-		appSprintf( Result256, "%s%04X.tmp", Path, i );
+		appSprintf( Result256, "%s%04X.tmp", Path, i++ );
 	while( appFSize(Result256)>0 );
 	unguard;
 }
@@ -1405,7 +1418,7 @@ void appError( const char* Msg )
 	if( GIsStarted )
 	{
 		debugf( NAME_Critical, "appError called while debugging:" );
-		debugf( NAME_Critical, Msg );
+		debugf( NAME_Critical, "%s", Msg );
 		GObj.ShutdownAfterError();
 		debugf( NAME_Critical, "Breaking debugger" );
 	}
@@ -1423,12 +1436,12 @@ void appError( const char* Msg )
 	{
 		GIsCriticalError = 1;
 		debugf( NAME_Critical, "appError called:" );
-		debugf( NAME_Critical, Msg );
+		debugf( NAME_Critical, "%s", Msg );
 		GObj.ShutdownAfterError();
-		strncpy( GErrorHist, Msg, ARRAY_COUNT(GErrorHist) );
-		strncat( GErrorHist, "\r\n\r\n", ARRAY_COUNT(GErrorHist) );
-		strncat( GErrorHist, LocalizeError("History"), ARRAY_COUNT(GErrorHist) );
-		strncat( GErrorHist, ": ", ARRAY_COUNT(GErrorHist) );
+		appStrncpy( GErrorHist, Msg, ARRAY_COUNT(GErrorHist) );
+		appStrncat( GErrorHist, "\r\n\r\n", ARRAY_COUNT(GErrorHist) );
+		appStrncat( GErrorHist, LocalizeError("History"), ARRAY_COUNT(GErrorHist) );
+		appStrncat( GErrorHist, ": ", ARRAY_COUNT(GErrorHist) );
 	}
 	throw( 1 );
 #endif
@@ -1460,11 +1473,11 @@ CORE_API void VARARGS appUnwindf( const char* Fmt, ... )
 	{
 		static INT Count=0;
 		if( Count++ )
-			strncat( GErrorHist, " <- ", ARRAY_COUNT(GErrorHist) - 1 );
-		strncat( GErrorHist, TempStr, ARRAY_COUNT(GErrorHist) - 1 );
+			appStrncat( GErrorHist, " <- ", ARRAY_COUNT(GErrorHist) );
+		appStrncat( GErrorHist, TempStr, ARRAY_COUNT(GErrorHist) );
 	}
 
-	debugf( NAME_Critical, TempStr );
+	debugf( NAME_Critical, "%s", TempStr );
 }
 
 /*-----------------------------------------------------------------------------

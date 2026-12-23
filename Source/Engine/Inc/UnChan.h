@@ -163,6 +163,7 @@ class ENGINE_API FActorChannel : public FChannel
 	BYTE*	Recent;			// Most recently sent values.
 	DOUBLE	RelevantTime;	// Last time this actor was relevant to client.
 	DOUBLE	LastUpdateTime;	// Last time this actor was replicated.
+	UBOOL	Broken;			// Has met a bad bunch and ignores everything it receives afterwards.
 
 	// Constructor.
 	FActorChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally );

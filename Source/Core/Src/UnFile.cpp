@@ -57,6 +57,15 @@ void FArchive::String( char* S, INT MaxLength )
 	unguardSlow;
 }
 
+INT FArchive::ValidCount( INT Count, INT Max )
+{
+	guard(FArchive::ValidCount);
+	if( Count<0 || Count>Max || Count>BytesLeft() )
+		appErrorf( "Bad count in file: %i", Count );
+	return Count;
+	unguard;
+}
+
 //
 // Printf-style serialization.
 //
@@ -78,6 +87,8 @@ void FArchive::Printf( const char* Fmt, ... )
 void FArray::Realloc( INT ElementSize )
 {
 	guard(FArray::Realloc);
+	if( ArrayMax<0 || (SQWORD)ArrayMax*ElementSize>MAXINT )
+		appErrorf( "Array too large: %i*%i", ArrayMax, ElementSize );
 	Data = appRealloc( Data, ArrayMax*ElementSize, "FArray" );
 	unguardf(( "%i*%i", ArrayMax, ElementSize ));
 }
@@ -744,19 +755,19 @@ const char* appSpc( int num )
 //
 // Formatted printing.
 //
-CORE_API INT appSprintf( char* Dest, const char* Fmt, ... )
+CORE_API INT appVsnprintf( char* Dest, INT Count, const char* Fmt, va_list Args )
 {
-	INT result = 0;
-	 GET_VARARGSR(Dest,Fmt, result);
-	 return result;
-}
-
-//
-// Format a variable arguments expression.
-//
-CORE_API INT appGetVarArgs( char* Dest, const char*Fmt, va_list va)
-{
-	INT Result = vsprintf( Dest, Fmt, va );
+#if _MSC_VER
+	INT Result = _vsnprintf( Dest, Count, Fmt, Args );
+#else
+	INT Result = vsnprintf( Dest, Count, Fmt, Args );
+#endif
+	// A cut text ends in a zero whatever the C library does, and its length is what fits.
+	if( Result<0 || Result>=Count )
+	{
+		Dest[Count-1] = 0;
+		Result = appStrlen( Dest );
+	}
 	return Result;
 }
 
@@ -1503,9 +1514,10 @@ CORE_API UBOOL ParseToken( const char*& Str, char* Result, INT MaxLen, UBOOL Use
 			if( c=='\\' && UseEscape )
 			{
 				// Get escaped character.
-				c = *Str++;
+				c = *Str;
 				if( !c )
 					break;
+				Str++;
 			}
 			if( (Len+1)<MaxLen )
 				Result[Len++] = c;
@@ -1516,9 +1528,9 @@ CORE_API UBOOL ParseToken( const char*& Str, char* Result, INT MaxLen, UBOOL Use
 	else
 	{
 		// Get unquoted string.
-		while( *Str && *Str!=' ' && *Str!=9 )
+		for( ; *Str && *Str!=' ' && *Str!=9; Str++ )
 			if( (Len+1)<MaxLen )
-				Result[Len++] = *Str++;
+				Result[Len++] = *Str;
 	}
 	Result[Len]=0;
 	return Len!=0;

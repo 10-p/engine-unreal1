@@ -2070,7 +2070,13 @@ UBOOL AActor::ProcessRemoteFunction( UFunction* Function, void* Parms, FFrame* S
 			BYTE* Dest=(BYTE*)Parms + It->Offset, *Addr=Dest;
 			Stack->Step( Stack->Object, Addr );
 			if( Addr != Dest )
-				appMemcpy( Dest, Addr, It->GetSize() );
+			{
+				// A string's source is only as long as its text.
+				if( It->IsA(UStringProperty::StaticClass) )
+					appStrncpy( (char*)Dest, (char*)Addr, It->GetSize() );
+				else
+					appMemcpy( Dest, Addr, It->GetSize() );
+			}
 		}
 		if( !It->Matches(Parms,NULL,0) )
 			ParmMask |= ParmBit;

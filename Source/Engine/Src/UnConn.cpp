@@ -175,9 +175,11 @@ void UPendingLevel::NotifyReceivedText( UNetConnection* Connection, const char* 
 	}
 	else if( ParseCommand( &Text, "USES" ) )
 	{
-		// Dependency information.
+		// Dependency information. The list is fixed once the server has welcomed us: a download points into it.
+		if( Success )
+			return;
 		FPackageInfo& Info = Connection->Driver->Map( Connection->Driver->Map.AddItem( FPackageInfo(NULL) ) );
-		char PackageName[NAME_SIZE];
+		char PackageName[NAME_SIZE]="";
 		Parse( Text, "GUID=", Info.Guid );
 		Parse( Text, "SIZE=", Info.FileSize );
 		Parse( Text, "FLAGS=", Info.PackageFlags );
@@ -195,7 +197,9 @@ void UPendingLevel::NotifyReceivedText( UNetConnection* Connection, const char* 
 	}
 	else if( ParseCommand( &Text, "WELCOME" ) )
 	{
-		// Server accepted connection.
+		// Server accepted connection, once.
+		if( Success )
+			return;
 		debugf( NAME_DevNet, "Welcomed by server: %s", Text );
 
 		// Parse welcome message.
@@ -369,6 +373,7 @@ UNetConnection::UNetConnection( UNetDriver* InDriver )
 ,	QueuedBytes			( 0 )
 ,	OutNum				( 0 )
 ,	URL					()
+,	LoggedIn			( 0 )
 {
 	guard(UNetConnection::UNetConnection);
 
@@ -455,7 +460,7 @@ void UNetConnection::ReceivedPacket( BYTE* Data, INT Size )
 	AssertValid();
 
 	// Disassemble and dispatch all bunches in the packet.
-	while( Size > 0 )
+	while( Size > 0 && State!=USOCK_Closed )
 	{
 		// Get pointers.
 		FBunchHeader* BunchHeader = (FBunchHeader*)Data;
@@ -467,6 +472,12 @@ void UNetConnection::ReceivedPacket( BYTE* Data, INT Size )
 		{
 			// Too small to be anything valid.
 			debugfSlow( NAME_DevNetTraffic, "Connection received unknown bunch (%i/%i)", Size, sizeof(FBunch) );
+			return;
+		}
+		else if( (BunchHeader->ChIndex & CHF_Mask) >= MAX_CHANNELS )
+		{
+			// The channel tables have no such entry.
+			debugfSlow( NAME_DevNetTraffic, "Connection received bunch for channel %i", BunchHeader->ChIndex & CHF_Mask );
 			return;
 		}
 		else if( BunchHeader->ChIndex & CHF_Ack )
@@ -543,7 +554,7 @@ void UNetConnection::ReceivedPacket( BYTE* Data, INT Size )
 						if( ChIndex==0 )
 						{
 							debugfSlow( NAME_DevNetTraffic, "Channel 0 create failed" );
-							delete this;
+							State = USOCK_Closed;
 							return;
 						}
 						continue;

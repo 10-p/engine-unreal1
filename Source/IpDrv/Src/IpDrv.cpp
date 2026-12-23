@@ -47,8 +47,12 @@ struct FResolveInfo
 	char    Error   [256];
 	FResolveInfo( const char* InHostName )
 	{	
-		appStrcpy( HostName, InHostName );
+		appStrncpy( HostName, InHostName, ARRAY_COUNT(HostName) );
 		*Error = 0;
+		ThreadId = 0;
+		// Longer than a host name can be: failed, without asking the resolver.
+		if( appStrlen(InHostName) >= ARRAY_COUNT(HostName) )
+			appSprintf( Error, "Can't find host %s", HostName );
 	}
 };
 #ifdef PLATFORM_WIN32
@@ -85,7 +89,20 @@ class DLL_EXPORT UTcpNetDriver : public UNetDriver
 	in_addr		HostAddr;
 	char		HostName[256];
 
+	// New connections per address: how many one may open in a minute (0 is the default, a negative value no limit),
+	// and the addresses that opened one in the last minute.
+	enum {DEFAULT_CONN_PER_IP_PER_MINUTE=60};
+	struct FRecentAddr
+	{
+		in_addr	Addr;
+		DOUBLE	StartTime;
+		INT		Count;
+	};
+	INT					MaxConnPerIPPerMinute;
+	TArray<FRecentAddr>	RecentAddrs;
+
 	// Constructor.
+	static void InternalClassInitializer( UClass* Class );
 
 	// UObject interface.
 	void Destroy();
@@ -100,6 +117,7 @@ class DLL_EXPORT UTcpNetDriver : public UNetDriver
 
 	// UTcpNetDriver interface.
 	UTcpipConnection* GetServerConnection() {return (UTcpipConnection*)ServerConnection;}
+	UBOOL AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened );
 };
 IMPLEMENT_CLASS(UTcpNetDriver);
 
@@ -494,7 +512,7 @@ UBOOL UTcpNetDriver::Init( UBOOL Connect, FNetworkNotify* InNotify, FURL& URL, c
 		{
 			// Create thread to resolve the address.
 			GetServerConnection()->ResolveInfo = new FResolveInfo( *URL.Host );
-			appThreadSpawn(
+			if( !*GetServerConnection()->ResolveInfo->Error ) appThreadSpawn(
 				ResolveThreadEntry,
 				(void*)GetServerConnection()->ResolveInfo,
 				"ResolveThread",
@@ -570,6 +588,53 @@ void UTcpNetDriver::Destroy()
 -----------------------------------------------------------------------------*/
 
 //
+// Whether an address may open one more connection; a refusal is logged once per address and minute. With Opened it
+// has, and is counted.
+//
+UBOOL UTcpNetDriver::AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened )
+{
+	guard(UTcpNetDriver::AcceptAddr);
+	INT Limit = MaxConnPerIPPerMinute ? MaxConnPerIPPerMinute : DEFAULT_CONN_PER_IP_PER_MINUTE;
+	if( Limit<0 )
+		return 1;
+	FRecentAddr* Found = NULL;
+	INT i;
+	for( i=RecentAddrs.Num()-1; i>=0; i-- )
+		if( Time-RecentAddrs(i).StartTime>=60.0 )
+			RecentAddrs.Remove( i );
+	for( i=0; i<RecentAddrs.Num() && !Found; i++ )
+		if( RecentAddrs(i).Addr.s_addr==FromAddr.sin_addr.s_addr )
+			Found = &RecentAddrs(i);
+	if( !Found )
+	{
+		Found            = &RecentAddrs( RecentAddrs.Add() );
+		Found->Addr      = FromAddr.sin_addr;
+		Found->StartTime = Time;
+		Found->Count     = 0;
+	}
+	if( Found->Count<Limit )
+	{
+		Found->Count += Opened;
+		return 1;
+	}
+	if( Found->Count==Limit )
+	{
+		Found->Count++;
+		debugf( NAME_DevNet, "%i.%i.%i.%i opened %i connections in a minute; ignoring new ones",
+			IPBYTE(FromAddr.sin_addr, 1), IPBYTE(FromAddr.sin_addr, 2), IPBYTE(FromAddr.sin_addr, 3), IPBYTE(FromAddr.sin_addr, 4), Limit );
+	}
+	return 0;
+	unguard;
+}
+void UTcpNetDriver::InternalClassInitializer( UClass* Class )
+{
+	guard(UTcpNetDriver::InternalClassInitializer);
+	if( Class==UTcpNetDriver::StaticClass )
+		new(Class,"MaxConnPerIPPerMinute",RF_Public)UIntProperty( CPP_PROPERTY(MaxConnPerIPPerMinute), "Client", CPF_Config );
+	unguard;
+}
+
+//
 // Poll the driver and forward all incoming packets to their appropriate sockets.
 // Update all socket states.
 //
@@ -616,8 +681,9 @@ void UTcpNetDriver::Tick()
 		if( Connection==NULL )
 		{
 			// Notify the server that the connection was created.
-			if( Notify->NotifyAcceptingConnection()!=ACCEPTC_Accept )
+			if( !AcceptAddr(FromAddr,0) || Notify->NotifyAcceptingConnection()!=ACCEPTC_Accept )
 				continue;
+			AcceptAddr( FromAddr, 1 );
 
 			// Create connection.
 			Connection = new UTcpipConnection( this, FromAddr, USOCK_Open, 0 );

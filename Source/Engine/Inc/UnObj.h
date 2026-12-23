@@ -341,6 +341,8 @@ class ENGINE_API UBspNodes : public UDatabase
 		guard(UBspNodes::Serialize);
 		UDatabase::Serialize(Ar);
 		Ar << AR_INDEX(NumZones);
+		if( Ar.IsLoading() )
+			Ar.ValidCount( NumZones, MAX_ZONES );
 		for( INT i=0; i<NumZones; i++ )
 			Ar << Zones[i];
 		unguardobj;
@@ -613,6 +615,8 @@ public:
 	{
 		guard(FPoly<<);
 		Ar << AR_INDEX(Poly.NumVertices);
+		if( Ar.IsLoading() )
+			Ar.ValidCount( Poly.NumVertices, FPoly::MAX_VERTICES );
 		Ar << Poly.Base << Poly.Normal << Poly.TextureU << Poly.TextureV;
 		for( int i=0; i<Poly.NumVertices; i++ )
 			Ar << Poly.Vertex[i];

@@ -381,6 +381,13 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   `[Engine.GameEngine] AllowNetCheats=True`; each use logs a `Cheat:` line. `[Engine.GameEngine]
   FpsLogSeconds=<s>` or `FPSLOG <s>` logs an `FPS:` line every `<s>` seconds.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache.
+- **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
+  the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH` is
+  then not available and `[Core.System]` keeps its values. A server's level is never saved. Servers are not limited, nor
+  is a client that has only met installed packages once it has left. An address outside the game opens only when it is
+  http or https, on any level.
+- **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
+  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the

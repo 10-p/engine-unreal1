@@ -559,7 +559,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 			{
 				Connection->Logf( "UPGRADE REVISION=%i", NET_REVISION );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
 
@@ -571,7 +571,13 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 		}
 		else if( ParseCommand(&Text,"LOGIN") )
 		{
-			// Admit or deny the player here.
+			// Admit or deny the player here, once per connection.
+			if( Connection->LoggedIn )
+			{
+				debugf( NAME_DevNet, "Second login refused" );
+				Connection->State = USOCK_Closed;
+				return;
+			}
 			INT Response=0;
 			if
 			(	!Parse(Text,"RESPONSE=",Response)
@@ -579,7 +585,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 			{
 				Connection->Logf( "FAILURE CHALLENGE" );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
 			char Str[1024]="", Error256[256]="";
@@ -592,9 +598,10 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 				debugf( NAME_DevNet, "PreLogin failure: %s", Error256 );
 				Connection->Logf( "FAILURE %s", Error256 );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
+			Connection->LoggedIn = 1;
 			INT RequestedByteLimit;
 			if( Parse( Str, "RATE=", RequestedByteLimit ) )
 				Connection->ByteLimit = Clamp( RequestedByteLimit, 500, NetDriver->MaxClientByteLimit );
@@ -623,6 +630,14 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 		}
 		else if( ParseCommand(&Text,"JOIN") && !Connection->Actor )
 		{
+			// Only a player whose login passed may join.
+			if( !Connection->LoggedIn )
+			{
+				debugf( NAME_DevNet, "Join without login refused" );
+				Connection->State = USOCK_Closed;
+				return;
+			}
+
 			// Spawn the player-actor for this network player.
 			char Error256[256]="";
 			debugf( NAME_DevNet, "Join request: %s", *Connection->RequestURL );
@@ -632,7 +647,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 				debugf( NAME_DevNet, "Join failure: %s", Error256 );
 				Connection->Logf( "FAILURE %s", Error256 );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 			}
 			else
 			{

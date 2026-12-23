@@ -52,6 +52,7 @@ class ENGINE_API UNetConnection : public UPlayer
 	INT 			SimPacketLoss;		  // Simulated packet loss, 0=none, 100=all.
 	INT				Challenge;			  // Server-generated challenge.
 	FString			RequestURL;			  // URL requested by client
+	UBOOL			LoggedIn;			  // Whether the client's LOGIN passed.
 
 	// Internal.
 	DOUBLE			LastReceiveTime;	  // Last time a packet was received, for timeout checking.

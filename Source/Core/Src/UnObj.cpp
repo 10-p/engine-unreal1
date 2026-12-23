@@ -240,9 +240,9 @@ const char* UObject::GetPathName( UObject* StopParent, char* Str ) const
 		if( Parent!=StopParent )
 		{
 			Parent->GetPathName( StopParent, Result );
-			appStrcat( Result, "." );
+			appStrncat( Result, ".", 256 );
 		}
-		appStrcat( Result, GetName() );
+		appStrncat( Result, GetName(), 256 );
 	}
 	else appSprintf( Result, "None" );
 
@@ -265,7 +265,7 @@ const char* UObject::GetFullName( char* Str ) const
 	if( this )
 	{
 		appSprintf( Result, "%s ", GetClassName() );
-		GetPathName( NULL, Result + appStrlen( Result ) );
+		appStrncat( Result, GetPathName(), 256 );
 	}
 	else
 	{
@@ -817,6 +817,11 @@ void UObject::LoadConfig( FName Type, UClass* Class, const char* Filename )
 // Save configuration.
 //warning: Must be safe on class-default metaobjects.
 //
+// The settings that name folders to write and clean keep their values while script of a server may be running.
+static UBOOL IsKeptSection( const char* Section )
+{
+	return appServerScript() && !appStricmp(Section,"Core.System");
+}
 void UObject::SaveConfig( DWORD Flags, const char* Filename )
 {
 	guard(UObject::SaveConfig);
@@ -835,7 +840,8 @@ void UObject::SaveConfig( DWORD Flags, const char* Filename )
 				}
 				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 1 );
 				UClass* SaveClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : GetClass();
-				SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
+				if( !IsKeptSection(SaveClass->GetPathName()) )
+					SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
 			}
 		}
 	}
@@ -1053,6 +1059,8 @@ void FObjectManager::InitProperties( UClass* Class, BYTE* Data, INT DataCount, U
 void FObjectManager::GlobalSetProperty( const char* Value, UClass* Class, UProperty* Property, INT Offset, UBOOL Immediate )
 {
 	guard(FObjectManager::GlobalSetProperty);
+	if( IsKeptSection(Class->GetPathName()) )
+		return;
 
 	// Apply to existing objects of the class, with notification.
 	if( Immediate )
@@ -1618,7 +1626,7 @@ void FObjectManager::SafeLoadError( DWORD LoadFlags, const char* Error, const ch
 	GET_VARARGS( TempStr, Fmt );
 
 	guard(FObjectManager::SafeLoadError);
-	debugf( NAME_Warning, TempStr );
+	debugf( NAME_Warning, "%s", TempStr );
 #ifndef __EMSCRIPTEN__
 	if( LoadFlags & LOAD_Throw     ) appThrowf( "%s", Error   );
 #else
@@ -1692,7 +1700,7 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 
 			// Resolve package name from filename.
 			char Tmp[256], *T=Tmp;
-			appStrcpy( Tmp, InFilename );
+			appStrncpy( Tmp, InFilename, ARRAY_COUNT(Tmp) );
 			while( 1 )
 			{
 				if( appStrchr(T,'\\') )
@@ -1735,7 +1743,23 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 
 		// Create new linker.
 		if( !Result )
+		{
 			Result = new( GetTransientPackage() )ULinkerLoad( InParent, NewFilename, LoadFlags );
+			if( !Result->Success )
+			{
+				// The file's header or tables are bad.
+				delete Result;
+				Result = NULL;
+				char Why[512];
+				appSprintf( Why, LocalizeError("BinaryFormat"), NewFilename );
+#ifdef __EMSCRIPTEN__
+				SafeLoadError( LoadFlags, Why, LocalizeError("FailedLoad"), InParent->GetName(), Why );
+				return NULL;
+#else
+				appThrowf( "%s", Why );
+#endif
+			}
+		}
 
 		// Verify compatibility.
 		if( CompatibleGuid )
@@ -1808,9 +1832,9 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 	// Handle specified packages.
 	while( appStrchr(InName,'.') )
 	{
+		// A package part longer than the buffer is cut: no package has that name.
 		char PartialName[256];
-		appStrcpy( PartialName, InName );
-		*appStrchr( PartialName, '.' ) = 0;
+		appStrncpy( PartialName, InName, Min<INT>( ARRAY_COUNT(PartialName), appStrchr(InName,'.')-InName+1 ) );
 		if( Create )
 		{
 			InPackage = CreatePackage( InPackage, PartialName );
@@ -1891,7 +1915,7 @@ UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const c
 	catch( char* Error )
 	{
 		// Failed.
-		SafeLoadError( LoadFlags, Error, Error );
+		SafeLoadError( LoadFlags, Error, "%s", Error );
 		return NULL;
 	}
 	unguard;
@@ -1997,7 +2021,7 @@ void FObjectManager::EndLoad()
 		}
 		catch( const char* Error )
 		{
-			appErrorf( Error );
+			appErrorf( "%s", Error );
 		}
 	}
 	unguard;
@@ -2240,6 +2264,14 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 	check(InParent);
 	check(Filename);
 	DWORD Time=0; uclock(Time);
+
+	// The level of a server is not kept: its script would come back with it in a later game.
+	UPackage* Package = Cast<UPackage>( InParent );
+	if( !GIsEditor && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
+	{
+		debugf( NAME_Log, "A server's level is not saved" );
+		return 0;
+	}
 
 	// Tag parent flags.
 	if( Cast<UPackage>( InParent ) )

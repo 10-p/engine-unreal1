@@ -226,7 +226,7 @@ void UByteProperty::ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* D
 {
 	guard(UByteProperty::ExportTextItem);
 	if( Enum )
-		appSprintf( ValueStr, "%s", *Enum->Names(*(BYTE*)PropertyValue) );
+		appSprintf( ValueStr, "%s", Enum->Names.IsValidIndex(*(BYTE*)PropertyValue) ? *Enum->Names(*(BYTE*)PropertyValue) : "None" );
 	else
 		appSprintf( ValueStr, "%i", *(BYTE*)PropertyValue );
 	unguard;
@@ -409,7 +409,11 @@ void UObjectProperty::ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE*
 	guard(UObjectProperty::ExportTextItem);
 	UObject* Temp = *(UObject **)PropertyValue;
 	if( Temp != NULL )
-		appSprintf( ValueStr, "%s'%s'", Temp->GetClassName(), Temp->GetPathName() );
+	{
+		appSprintf( ValueStr, "%s'", Temp->GetClassName() );
+		appStrcat( ValueStr, Temp->GetPathName() );
+		appStrcat( ValueStr, "'" );
+	}
 	else
 		appStrcpy( ValueStr, "None" );
 	unguard;
@@ -539,7 +543,11 @@ void UStringProperty::ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE*
 	if( HumanReadable )
 		appStrcpy( ValueStr, (char*)PropertyValue );
 	else
-		appSprintf( ValueStr, "\"%s\"", (char*)PropertyValue );
+	{
+		*ValueStr++ = '"';
+		appStrcpy( ValueStr, (char*)PropertyValue );
+		appStrcat( ValueStr, "\"" );
+	}
 	unguard;
 }
 const char* UStringProperty::ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const
@@ -632,7 +640,8 @@ void UStructProperty::ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE*
 							ValueStr += appSprintf( ValueStr, "%s=", It->GetName() );
 						else
 							ValueStr += appSprintf( ValueStr, "%s[%i]=", It->GetName(), Index );
-						ValueStr += appSprintf( ValueStr, "%s", Value );
+						appStrcpy( ValueStr, Value );
+						ValueStr += appStrlen( Value );
 					}
 				}
 			}

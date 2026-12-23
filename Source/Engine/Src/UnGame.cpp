@@ -155,7 +155,7 @@ void UGameEngine::Init()
 		UViewport* Viewport = Client->NewViewport( GLevel, NAME_None );
 		char Error256[256];
 		if( !GLevel->SpawnPlayActor( Viewport, ROLE_SimulatedProxy, URL, "", Error256 ) )
-			appErrorf( Error256 );
+			appErrorf( "%s", Error256 );
 		Viewport->Input->Init( Viewport, GSystem );
 		Viewport->OpenWindow( NULL, 0, Client->ViewportX, Client->ViewportY, INDEX_NONE, INDEX_NONE );
 		if( Audio )
@@ -324,7 +324,7 @@ static void MatchViewportsToActors( UClient* Client, ULevel* Level, const FURL& 
 		UViewport* Viewport = Client->Viewports(i);
 		debugf( NAME_Log, "Spawning new actor for Viewport %s", Viewport->GetName() );
 		if( !Level->SpawnPlayActor( Viewport, ROLE_SimulatedProxy, URL, Viewport->TravelItems, Error256 ) )
-			appErrorf( Error256 );
+			appErrorf( "%s", Error256 );
 		Viewport->TravelItems = "";
 	}
 	unguard;
@@ -371,6 +371,7 @@ UBOOL UGameEngine::Browse( FURL URL, char* Error256 )
 		guard(FailedURL);
 		debugf( NAME_Log, LocalizeError("AbortToEntry") );
 		GLevel = GEntry;
+		GIsRemoteClient = 0;
 		GLevel->GetLevelInfo()->LevelAction = LEVACT_None;
 		check(Client && Client->Viewports.Num());
 		MatchViewportsToActors( Client, GLevel, URL );
@@ -388,7 +389,7 @@ UBOOL UGameEngine::Browse( FURL URL, char* Error256 )
 		{
 			char Filename[256], SavedPortal[256];
 			appSprintf( Filename, "%s\\Game%i.usa", GSys->SavePath, GLevel->GetLevelInfo()->HubStackLevel-1 );
-			appStrcpy( SavedPortal, *URL.Portal );
+			appStrncpy( SavedPortal, *URL.Portal, ARRAY_COUNT(SavedPortal) );
 			URL = FURL( &URL, Filename, TRAVEL_Partial );
 			URL.Portal = SavedPortal;
 		}
@@ -541,7 +542,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, char* Err
 	catch( char* Error )
 	{
 		// Safely failed loading.
-		appStrcpy( Error256, Error );
+		appStrncpy( Error256, Error, 256 );
 		SetProgress( "Failed To Load Map", Error, 6.0 );
 		return NULL;
 	}
@@ -637,6 +638,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, char* Err
 
 	// Handle pending level.
 	guard(ActivatePending);
+	GIsRemoteClient = Pending!=NULL;
 	if( Pending )
 	{
 		check(Pending==GPendingLevel);
@@ -709,8 +711,8 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, char* Err
 	guard(InitGameInfo);
 	for( INT i=0; i<URL.Op.Num(); i++ )
 	{
-		appStrcat( Options, "?" );
-		appStrcat( Options, *URL.Op(i) );
+		appStrncat( Options, "?", ARRAY_COUNT(Options) );
+		appStrncat( Options, *URL.Op(i), ARRAY_COUNT(Options) );
 		Parse( *URL.Op(i), "GAME=", GameClassName, ARRAY_COUNT(GameClassName) );
 	}
 	if( GLevel->IsServer() && !Info->Game )

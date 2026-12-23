@@ -86,14 +86,7 @@ enum {CACHE_LINE_SIZE   = 32}; // Cache line size.
 {	\
 	va_list ArgPtr;	\
 	va_start( ArgPtr, fmt );	\
-	vsprintf( msg, fmt, ArgPtr );	\
-	va_end( ArgPtr );	\
-}
-#define GET_VARARGSR(msg,fmt,result)	\
-{	\
-	va_list ArgPtr;	\
-	va_start( ArgPtr, fmt );	\
-	result = vsprintf( msg, fmt, ArgPtr );	\
+	appVsnprintf( msg, ARRAY_COUNT(msg), fmt, ArgPtr );	\
 	va_end( ArgPtr );	\
 }
 

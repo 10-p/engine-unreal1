@@ -175,6 +175,8 @@ UBOOL FInBunch::ReceiveProperty( UProperty* Property, BYTE* InData, BYTE* Recent
 	BYTE Element=0;
 	if( Property->ArrayDim != 1 )
 		*this << Element;
+	if( Element >= Property->ArrayDim )
+		return 0;	// The property has no such element.
 
 	// Receive property data.
 	INT Offset = Property->Offset + Element*Property->GetElementSize();
@@ -211,7 +213,7 @@ UBOOL FInBunch::ReceiveProperty( UProperty* Property, BYTE* InData, BYTE* Recent
 	else if( Property->IsA(UObjectProperty::StaticClass) )
 	{
 		guard(Object);
-		UObject* Obj;
+		UObject* Obj=NULL;
 		*this << Obj;
 		*(UObject**)Data = NULL;
 		UClass* Class = ((UObjectProperty*)Property)->PropertyClass;
