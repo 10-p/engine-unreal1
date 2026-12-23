@@ -65,6 +65,19 @@ UBOOL FConfigFile::Read( const char* InFilename )
 	unguard;
 }
 
+//
+// Write one line. A section and a setting are one line each.
+//
+static void AppendLine( FString& Text, const char* Fmt, const char* A, const char* B="" )
+{
+	FString Line;
+	Line.Appendf( Fmt, A, B );
+	for( char* c=&Line.GetCharArray()(0); *c; c++ )
+		if( *c=='\r' || *c=='\n' )
+			*c = ' ';
+	Text += *Line;
+	Text += "\r\n";
+}
 UBOOL FConfigFile::Write( const char* InFilename )
 {
 	guard(FConfigFile::Write);
@@ -79,9 +92,9 @@ UBOOL FConfigFile::Write( const char* InFilename )
 	FString Text;
 	for( TIterator<FSection*> It(Sections); It; ++It )
 	{
-		Text.Appendf( "[%s]\r\n", It.GetCurrent()->Name );
+		AppendLine( Text, "[%s]", It.GetCurrent()->Name );
 		for( TIterator<FKeyValue> It2(It.GetCurrent()->KeyValues); It2; ++It2 )
-			Text.Appendf( "%s=%s\r\n", It2.GetCurrent().Key, It2.GetCurrent().Val );
+			AppendLine( Text, "%s=%s", It2.GetCurrent().Key, It2.GetCurrent().Val );
 		Text.Appendf( "\r\n" );
 	}
 
