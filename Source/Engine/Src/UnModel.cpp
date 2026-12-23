@@ -285,8 +285,12 @@ void UModel::Serialize( FArchive& Ar )
 	else
 	{
 		Ar << Vectors << Points << Nodes << Surfs << Verts << NumSharedSides << NumZones;
-		for( INT i=0; i<NumZones; i++ )
-			Ar << Zones[i];
+		for( INT i=0; i<NumZones && !Ar.IsError(); i++ )
+		{
+			// The number comes from the file, there may be more than fit in.
+			FZoneProperties Extra;
+			Ar << (i<FBspNode::MAX_ZONES ? Zones[i] : Extra);
+		}
 	}
 	Ar << Polys;
 	if( _Vectors )
@@ -330,8 +334,140 @@ void UModel::Serialize( FArchive& Ar )
 		Ar << Tmp << Tmp;
 	}
 	Ar << RootOutside << Linked;
+	if( Ar.IsLoading() )
+		CheckLoaded();
 
 	unguard;
+}
+
+//
+// Whether an index is INDEX_NONE or valid. If not it becomes INDEX_NONE, and is counted.
+//
+template< class T > static inline void CheckIndex( T& Index, INT Num, INT& Bad )
+{
+	if( Index!=INDEX_NONE && (Index<0 || Index>=Num) )
+	{
+		Index = INDEX_NONE;
+		Bad++;
+	}
+}
+
+//
+// All indices and counts of a model come from a file, and what draws and collides relies on them. Those that are wrong are replaced by one that does no harm.
+//
+void UModel::CheckLoaded()
+{
+	guard(UModel::CheckLoaded);
+	INT i, Bad=0;
+	if( NumZones<0 || NumZones>FBspNode::MAX_ZONES )
+	{
+		debugf( NAME_Warning, TEXT("%s has %i zones, the limit is %i"), GetFullName(), NumZones, (INT)FBspNode::MAX_ZONES );
+		NumZones = Clamp<INT>( NumZones, 0, FBspNode::MAX_ZONES );
+	}
+
+	// Each list of lights ends with a NULL.
+	if( Lights.Num() && Lights(Lights.Num()-1) )
+		Lights.AddZeroed();
+	for( i=0; i<Leaves.Num(); i++ )
+	{
+		FLeaf& Leaf = Leaves(i);
+		CheckIndex( Leaf.iPermeating, Lights.Num(), Bad );
+		CheckIndex( Leaf.iVolumetric, Lights.Num(), Bad );
+		if( Leaf.iZone<0 || Leaf.iZone>=FBspNode::MAX_ZONES )
+		{
+			Leaf.iZone = 0;
+			Bad++;
+		}
+	}
+	for( i=0; i<LightMap.Num(); i++ )
+	{
+		// The shadows of all lights of the list have to be there.
+		FLightMapIndex& Index = LightMap(i);
+		CheckIndex( Index.iLightActors, Lights.Num(), Bad );
+		if( Index.UClamp<1 || Index.UClamp>MAX_LIGHTMAP_SIZE || Index.VClamp<1 || Index.VClamp>MAX_LIGHTMAP_SIZE )
+		{
+			Index.UClamp       = Index.VClamp = 2;
+			Index.iLightActors = INDEX_NONE;
+			Bad++;
+		}
+		if( Index.iLightActors!=INDEX_NONE )
+		{
+			INT Size = ((Index.UClamp+7)>>3)*Index.VClamp, Num=0;
+			while( Lights(Index.iLightActors+Num) )
+				Num++;
+			if( Index.DataOffset<0 || Index.DataOffset>LightBits.Num() || Num>(LightBits.Num()-Index.DataOffset)/Size )
+			{
+				Index.iLightActors = INDEX_NONE;
+				Bad++;
+			}
+		}
+		if( Index.DataOffset<0 || Index.DataOffset>=LightBits.Num() )
+			Index.DataOffset = 0;
+	}
+	for( i=0; i<Surfs.Num(); i++ )
+	{
+		// One without a place or a direction cannot be left out, so it gets the first.
+		FBspSurf& Surf = Surfs(i);
+		if( !Points .IsValidIndex(Surf.pBase    ) ) { Surf.pBase     = 0; Bad++; }
+		if( !Vectors.IsValidIndex(Surf.vNormal  ) ) { Surf.vNormal   = 0; Bad++; }
+		if( !Vectors.IsValidIndex(Surf.vTextureU) ) { Surf.vTextureU = 0; Bad++; }
+		if( !Vectors.IsValidIndex(Surf.vTextureV) ) { Surf.vTextureV = 0; Bad++; }
+		CheckIndex( Surf.iLightMap, LightMap.Num(), Bad );
+	}
+	if( (Surfs.Num() && (!Points.Num() || !Vectors.Num())) || (Verts.Num() && !Points.Num()) || (Nodes.Num() && !Surfs.Num()) )
+	{
+		// Nothing to refer to.
+		debugf( NAME_Warning, TEXT("%s is damaged, it is left empty"), GetFullName() );
+		EmptyModel( 1, 0 );
+		return;
+	}
+	for( i=0; i<Nodes.Num(); i++ )
+	{
+		FBspNode& Node = Nodes(i);
+		CheckIndex( Node.iFront,       Nodes .Num(), Bad );
+		CheckIndex( Node.iBack,        Nodes .Num(), Bad );
+		CheckIndex( Node.iPlane,       Nodes .Num(), Bad );
+		CheckIndex( Node.iRenderBound, Bounds.Num(), Bad );
+		CheckIndex( Node.iLeaf[0],     Leaves.Num(), Bad );
+		CheckIndex( Node.iLeaf[1],     Leaves.Num(), Bad );
+		if( Node.iZone[0]>=FBspNode::MAX_ZONES ) { Node.iZone[0] = 0; Bad++; }
+		if( Node.iZone[1]>=FBspNode::MAX_ZONES ) { Node.iZone[1] = 0; Bad++; }
+		if( !Surfs.IsValidIndex(Node.iSurf) )
+		{
+			Node.iSurf       = 0;
+			Node.NumVertices = 0;
+			Bad++;
+		}
+		if( Node.NumVertices && (Node.iVertPool<0 || Node.iVertPool>Verts.Num()-Node.NumVertices) )
+		{
+			Node.NumVertices = 0;
+			Bad++;
+		}
+		for( INT j=0; j<Node.NumVertices; j++ )
+		{
+			// Places in the list that no node uses can have anything in them.
+			if( !Points.IsValidIndex(Verts(Node.iVertPool+j).pVertex) )
+			{
+				Verts(Node.iVertPool+j).pVertex = 0;
+				Bad++;
+			}
+		}
+		if( Node.iCollisionBound!=INDEX_NONE )
+		{
+			// The planes of a hull, INDEX_NONE, and six numbers for its size.
+			INT j = Node.iCollisionBound;
+			while( LeafHulls.IsValidIndex(j) && LeafHulls(j)!=INDEX_NONE && Nodes.IsValidIndex(LeafHulls(j) & ~0x40000000) )
+				j++;
+			if( !LeafHulls.IsValidIndex(j) || LeafHulls(j)!=INDEX_NONE || j+6>=LeafHulls.Num() )
+			{
+				Node.iCollisionBound = INDEX_NONE;
+				Bad++;
+			}
+		}
+	}
+	if( Bad )
+		debugf( NAME_Warning, TEXT("%s is damaged: %i wrong number(s) were replaced"), GetFullName(), Bad );
+	unguardobj;
 }
 void UModel::ModifySurf( INT Index, INT UpdateMaster )
 {

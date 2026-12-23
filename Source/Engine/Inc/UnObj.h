@@ -339,6 +339,9 @@ public:
 	}
 };
 
+// The largest side of a light map, which effects have a buffer for.
+enum {MAX_LIGHTMAP_SIZE=1024};
+
 //
 // Describes the mesh-based lighting applied to a Bsp poly.
 //
