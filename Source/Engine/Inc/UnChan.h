@@ -163,6 +163,7 @@ class ENGINE_API FActorChannel : public FChannel
 	BYTE*	Recent;			// Most recently sent values.
 	DOUBLE	RelevantTime;	// Last time this actor was relevant to client.
 	DOUBLE	LastUpdateTime;	// Last time this actor was replicated.
+	DOUBLE	NextMarkerTime;	// From when a path marker the client asks for is made.
 	UBOOL	Broken;			// Has met a bad bunch and ignores everything it receives afterwards.
 
 	// Constructor.
@@ -176,6 +177,7 @@ class ENGINE_API FActorChannel : public FChannel
 	// FActorChannel interface.
 	char* Describe( char* String256 );
 	void ReplicateActor( UBOOL FullReplication );
+	UBOOL AcceptsCall( FName Message );
 };
 
 /*-----------------------------------------------------------------------------

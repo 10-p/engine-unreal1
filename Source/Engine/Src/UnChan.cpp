@@ -611,9 +611,32 @@ FActorChannel::FActorChannel( UNetConnection* InConnection, INT InChannelIndex, 
 ,	Recent			( NULL )
 ,	RelevantTime	( Connection->Driver->Time )
 ,	LastUpdateTime	( Connection->Driver->Time - Connection->Driver->SpawnPrioritySeconds )
+,	NextMarkerTime	( 0 )
 ,	Broken			( 0 )
 {
 	guard(FActorChannel::FActorChannel);
+	unguard;
+}
+
+//
+// Whether the server takes a client's call now: a new start of the map once the match has ended for that player
+// (the script only has the client check it), and one path marker a second.
+//
+UBOOL FActorChannel::AcceptsCall( FName Message )
+{
+	guard(FActorChannel::AcceptsCall);
+	if( appStricmp(*Message,"ServerReStartGame")==0 )
+	{
+		FMainFrame* Frame = Actor->GetMainFrame();
+		return Frame && Frame->StateNode && appStricmp(Frame->StateNode->GetName(),"GameEnded")==0;
+	}
+	if( appStricmp(*Message,"ShowPath")==0 )
+	{
+		if( Connection->Driver->Time < NextMarkerTime )
+			return 0;
+		NextMarkerTime = Connection->Driver->Time + 1.0;
+	}
+	return 1;
 	unguard;
 }
 
@@ -917,6 +940,11 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 				if( !*(DWORD*)Val || !Actor->bNetOwner )
 				{
 					debugf( NAME_DevNet, "Received unwanted function %s in %s", *Message, Actor->GetFullName() );
+					Ignore = 1;
+				}
+				else if( !AcceptsCall(Message) )
+				{
+					debugf( NAME_DevNet, "Ignored %s in %s: not now", *Message, Actor->GetFullName() );
 					Ignore = 1;
 				}
 				unguard;
