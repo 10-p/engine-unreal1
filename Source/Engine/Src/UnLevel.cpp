@@ -361,6 +361,12 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand( &Cmd, TEXT("DEMOREC") ) )
 	{
+		// It records what a server sends: that takes the game and the file of the level.
+		if( !GetLevelInfo()->Game || !GetLinker() )
+		{
+			Ar.Log( TEXT("Demos can be recorded where the game runs, in a level that has not been saved") );
+			return 1;
+		}
 		FURL URL;
 		if( ParseToken( Cmd, URL.Map, 0 ) )
 		{
