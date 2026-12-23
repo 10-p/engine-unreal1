@@ -630,8 +630,6 @@ static void MainLoop( UEngine* Engine )
 	// Loop while running.
 	GIsRunning = 1;
 DOUBLE OldTime = appSeconds();
-	DOUBLE SecondStartTime = OldTime;
-	INT TickCount = 0;
 	while( GIsRunning && !GIsRequestingExit )
 	{
 #ifdef __EMSCRIPTEN__
@@ -650,13 +648,6 @@ DOUBLE OldTime = appSeconds();
 		PaceTickEnd    = appSeconds(); // end of simulate+render, start of the yield
 #endif
 		OldTime = NewTime;
-		TickCount++;
-		if( OldTime > SecondStartTime + 1 )
-		{
-			Engine->CurrentTickRate = (FLOAT)TickCount / (OldTime - SecondStartTime);
-			SecondStartTime = OldTime;
-			TickCount = 0;
-		}
 		unguard;
 
 		// Enforce optional maximum tick rate.

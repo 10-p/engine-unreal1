@@ -40,7 +40,6 @@ void UEngine::StaticConstructor()
 
 	new(GetClass(),TEXT("CacheSizeMegs"),      RF_Public)UIntProperty (CPP_PROPERTY(CacheSizeMegs      ), TEXT("Settings"), CPF_Config );
 	new(GetClass(),TEXT("UseSound"),           RF_Public)UBoolProperty(CPP_PROPERTY(UseSound           ), TEXT("Settings"), CPF_Config );
-	CurrentTickRate = 0.f;
 
 	unguard;
 }
@@ -359,8 +358,6 @@ class UServerCommandlet : public UCommandlet
 		// Main loop.
 		GIsRunning = 1;
 		DOUBLE OldTime = appSeconds();
-		DOUBLE SecondStartTime = OldTime;
-		INT TickCount = 0;
 		while( GIsRunning && !GIsRequestingExit )
 		{
 			// Update the world.
@@ -368,13 +365,6 @@ class UServerCommandlet : public UCommandlet
 			DOUBLE NewTime = appSeconds();
 			Engine->Tick( NewTime - OldTime );
 			OldTime = NewTime;
-			TickCount++;
-			if( OldTime > SecondStartTime + 1 )
-			{
-				Engine->CurrentTickRate = (FLOAT)TickCount / (OldTime - SecondStartTime);
-				SecondStartTime = OldTime;
-				TickCount = 0;
-			}
 			unguard;
 
 			// Enforce optional maximum tick rate.

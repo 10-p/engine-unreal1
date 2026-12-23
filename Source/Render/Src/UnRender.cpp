@@ -2944,12 +2944,14 @@ void URender::DrawFrame( FSceneNode* Frame )
 					FLOAT   X     = Loc.X * RZ + Frame->FX2;
 					FLOAT   Y     = Loc.Y * RZ + Frame->FY2;
 					FLOAT   Scale = 512.f * Light->DrawScale * Frame->X/640;
-#if LEGEND
+					// Unreal Gold's coronas fade with the distance, except in UnrealI's games and on a network client.
+					AGameInfo* Game = Frame->Level->GetLevelInfo()->Game;
+					FLOAT	Fade  = GIsGold && Game && appStrnicmp(Game->GetClass()->GetPathName(),TEXT("UnrealI."),8)!=0 ? RZ : 1.f;
 					// adjust lens flare clipping effect by half of the size of the primary light skin
 					FLOAT	AdjustClipX = Scale / 2;
 					// adjust Y clipping to account for non-square display area
 					FLOAT	AdjustClipY = ( Scale - ( ( Frame->X - Frame->Y ) / 2 ) ) / 2 ;
-					if( Light->bLensFlare )
+					if( GIsGold && Light->bLensFlare )
 					{
 						for( int j=0; j<ARRAY_COUNT(Light->Region.Zone->LensFlare); j++ )
 						{
@@ -2968,21 +2970,10 @@ void URender::DrawFrame( FSceneNode* Frame )
 								break;
 							}
 							FLOAT Sc = Scale * 0.2 * Light->Region.Zone->LensFlareScale[j];
-							Viewport->Canvas->DrawIcon( Light->Region.Zone->LensFlare[j], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, CoronaLights[i].Bright * RZ * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
+							Viewport->Canvas->DrawIcon( Light->Region.Zone->LensFlare[j], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, CoronaLights[i].Bright * Fade * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
 						}
 					}
-					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * RZ * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
-#else
-					/*for( int j=0; j<5; j++ )
-					{
-						FLOAT A  = (j-2)/1.3;
-						FLOAT XX = X + (Viewport->FX2-X)*A;
-						FLOAT YY = Y + (Viewport->FY2-Y)*A;
-						FLOAT Sc = Scale * (1.0-Abs(j-2)/2.2);
-						GRend->DrawIcon( Viewport, Light->Region.Zone->LensFlares[Abs(j-2)], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, GCoronaLights[i].Bright * Color );
-					}*/
-					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
-#endif
+					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * Fade * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
 				}
 			}
 		}

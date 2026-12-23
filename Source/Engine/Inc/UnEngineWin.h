@@ -827,8 +827,6 @@ static void MainLoop( UEngine* Engine )
 	DWORD ThreadId = GetCurrentThreadId();
 	HANDLE hThread = GetCurrentThread();
 	DOUBLE OldTime = appSeconds();
-	DOUBLE SecondStartTime = OldTime;
-	INT TickCount = 0;
 	while( GIsRunning && !GIsRequestingExit )
 	{
 		// Update the world.
@@ -839,13 +837,6 @@ static void MainLoop( UEngine* Engine )
 		if( GWindowManager )
 			GWindowManager->Tick( DeltaTime );
 		OldTime = NewTime;
-		TickCount++;
-		if( OldTime > SecondStartTime + 1 )
-		{
-			Engine->CurrentTickRate = (FLOAT)TickCount / (OldTime - SecondStartTime);
-			SecondStartTime = OldTime;
-			TickCount = 0;
-		}
 		unguard;
 
 		// Enforce optional maximum tick rate.

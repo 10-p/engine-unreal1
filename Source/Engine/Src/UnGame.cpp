@@ -127,6 +127,8 @@ void UGameEngine::StaticConstructor()
 
 //
 // Initialize the game engine.
+UBOOL GIsGold=0;
+
 //
 void UGameEngine::Init()
 {
@@ -170,6 +172,9 @@ void UGameEngine::Init()
 #endif
 	}
 
+	TCHAR GoldFile[256];
+	GIsGold = appFindPackageFile( TEXT("UPak"), NULL, GoldFile );
+
 	// Create default URL.
 	FURL DefaultURL;
 	DefaultURL.LoadURLConfig( TEXT("DefaultPlayer"), TEXT("User") );
@@ -206,6 +211,17 @@ void UGameEngine::Init()
 #else
 		appErrorf( LocalizeError("FailedBrowse"), Parm, *Error );
 #endif
+
+	// Unreal Gold's two intros take turns, from one start to the next.
+	if( GIsGold && GLevel )
+	{
+		const TCHAR* Next
+		=	appStricmp(*GLevel->URL.Map,TEXT("Unreal.unr"))==0 ? TEXT("UPack.unr")
+		:	appStricmp(*GLevel->URL.Map,TEXT("UPack.unr"))==0 ? TEXT("Unreal.unr")
+		:	NULL;
+		if( Next && appFindPackageFile( Next, NULL, GoldFile ) )
+			GConfig->SetString( TEXT("URL"), TEXT("LocalMap"), Next );
+	}
 
 	// Open initial Viewport.
 	if( Client )
