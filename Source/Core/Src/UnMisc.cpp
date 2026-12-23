@@ -1694,6 +1694,29 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 	if( GFileManager->FileSize( Out ) >= 0 )
 		return 1;
 
+	// A name with its directory (the new game menu's "..\maps\Vortex2.unr") names one of the predefined paths, whose
+	// case may differ as well: Windows ignores it.
+	const TCHAR* File = In;
+	for( const TCHAR* C=In; *C; C++ )
+		if( *C=='\\' || *C=='/' )
+			File = C+1;
+	if( File!=In )
+	{
+		for( INT i=0; i<GSys->Paths.Num(); i++ )
+		{
+			appStrcpy( Temp, *GSys->Paths(i) );
+			TCHAR* Star = appStrstr( Temp, TEXT("*") );
+			if( !Star )
+				continue;
+			*Star = 0;
+			INT Num = 0;
+			while( Num<File-In && Temp[Num] && (appToUpper(Temp[Num])==appToUpper(In[Num]) || ((Temp[Num]=='\\' || Temp[Num]=='/') && (In[Num]=='\\' || In[Num]=='/'))) )
+				Num++;
+			if( Num==File-In && !Temp[Num] && appFindFileNoCase( Temp, File, NULL, Out ) )
+				return 1;
+		}
+	}
+
 	// Try all of the predefined paths.
 	//
 	// Each path is tried exactly and then ignoring case before the next one is considered, so an earlier
