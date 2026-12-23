@@ -35,6 +35,31 @@ UBOOL GInitialized;
 -----------------------------------------------------------------------------*/
 
 //
+// The addresses of clients whose connection has ended. What is still on its way from them opens no new one.
+//
+struct FClosedConnection
+{
+	sockaddr_in	Addr;
+	DOUBLE		Until;
+};
+static TArray<FClosedConnection> GRecentClosed;
+static UBOOL IsRecentlyClosed( sockaddr_in& Addr )
+{
+	guard(IsRecentlyClosed);
+	const DOUBLE Now = appSeconds();
+	UBOOL Result = 0;
+	for( INT i=GRecentClosed.Num()-1; i>=0; i-- )
+	{
+		if( GRecentClosed(i).Until<Now )
+			GRecentClosed.Remove( i );
+		else if( IpMatches( GRecentClosed(i).Addr, Addr ) )
+			Result = 1;
+	}
+	return Result;
+	unguard;
+}
+
+//
 // Windows socket class.
 //
 class DLL_EXPORT_CLASS UTcpipConnection : public UNetConnection
@@ -86,6 +111,20 @@ class DLL_EXPORT_CLASS UTcpipConnection : public UNetConnection
 			}
 		}
 
+		unguard;
+	}
+
+	// UObject interface.
+	void Destroy()
+	{
+		guard(UTcpipConnection::Destroy);
+		if( !OpenedLocally )
+		{
+			FClosedConnection& Closed = GRecentClosed( GRecentClosed.Add() );
+			Closed.Addr  = RemoteAddr;
+			Closed.Until = appSeconds() + 5.0;
+		}
+		UNetConnection::Destroy();
 		unguard;
 	}
 
@@ -293,7 +332,10 @@ class DLL_EXPORT_CLASS UTcpNetDriver : public UNetDriver
 				if( IpMatches( ((UTcpipConnection*)ClientConnections(i))->RemoteAddr, FromAddr ) )
 					Connection = (UTcpipConnection*)ClientConnections(i);
 
-			// If we didn't find a client connection, maybe create a new one.
+			// If we didn't find a client connection, maybe create a new one. The last packets of one that has ended are
+			// dropped.
+			if( !Connection && IsRecentlyClosed(FromAddr) )
+				continue;
 			if( !Connection && Notify->NotifyAcceptingConnection()==ACCEPTC_Accept )
 			{
 				Connection = new UTcpipConnection( Socket, this, FromAddr, USOCK_Open, 0, FURL() );
