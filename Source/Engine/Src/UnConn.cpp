@@ -491,11 +491,6 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 				// Reliable (either open or later), so create new channel.
 				debugfSlow( NAME_DevNetTraffic, TEXT("      Bunch Create %i: ChType %i"), Bunch.ChIndex, Bunch.ChType );
 				Channel = CreateChannel( (EChannelType)Bunch.ChType, 0, Bunch.ChIndex );
-				if( Bunch.bOpen )
-				{
-					Channel->OpenAcked = 1;
-					Channel->OpenPacketId = PacketId;
-				}
 
 				// Notify the server of the new channel.
 				if( !Driver->Notify->NotifyAcceptingChannel( Channel ) )
@@ -518,6 +513,13 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 					unguard;
 				}
 				unguard;
+			}
+
+			// The opening bunch can come after a later one that was not lost and made the channel.
+			if( Bunch.bOpen )
+			{
+				Channel->OpenAcked = 1;
+				Channel->OpenPacketId = PacketId;
 			}
 
 			// Dispatch the raw, unsequenced bunch to the channel.
