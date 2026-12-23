@@ -377,7 +377,11 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 				DemoRecDriver = NULL;
 			}
 			else
+			{
 				Ar.Logf( TEXT("Demo recording started to %s"), *URL.Map );
+				UClass* SpectatorClass = StaticLoadClass( AActor::StaticClass(), NULL, TEXT("Engine.DemoRecSpectator"), NULL, LOAD_NoFail, NULL );
+				SpawnActor( SpectatorClass );
+			}
 		}
 		else
 			Ar.Log( TEXT("You must specify a filename") );//!!localize!!
@@ -385,10 +389,9 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand( &Cmd, TEXT("DEMOPLAY") ) )
 	{
-		FString Temp;
-		if( ParseToken( Cmd, Temp, 0 ) )
+		FURL URL;
+		if( ParseToken( Cmd, URL.Map, 0 ) )
 		{
-			FURL URL(NULL, *Temp, TRAVEL_Absolute);
 			if( URL.Map.Right(4)!=TEXT(".dem") )
 				URL.Map += TEXT(".dem");
 			debugf( TEXT("Attempting to play demo %s"), *URL.Map );
@@ -402,6 +405,7 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 				delete GameEngine->GPendingLevel;
 				GameEngine->GPendingLevel = NULL;
 			}
+			GameEngine->UpdateConnectingMessage();
 		}
 		else Ar.Log( TEXT("You must specify a filename") );//!!localize!!
 		return 1;
@@ -593,16 +597,13 @@ UBOOL ULevel::NotifyAcceptingChannel( UChannel* Channel )
 //
 // Welcome a new player joining this server.
 //
-void ULevel::WelcomePlayer( UNetConnection* Connection, TCHAR* Optional )
+void ULevel::WelcomePlayer( UNetConnection* Connection )
 {
 	guard(ULevel::WelcomePlayer);
 
 	Connection->PackageMap->Copy( Connection->Driver->MasterMap );
 	Connection->SendPackageMap();
-	if( Optional[0] )
-		Connection->Logf( TEXT("WELCOME LEVEL=%s LONE=%i %s"), GetOuter()->GetName(), GetLevelInfo()->bLonePlayer, Optional );
-	else
-		Connection->Logf( TEXT("WELCOME LEVEL=%s LONE=%i"), GetOuter()->GetName(), GetLevelInfo()->bLonePlayer );
+	Connection->Logf( TEXT("WELCOME LEVEL=%s LONE=%i"), GetOuter()->GetName(), GetLevelInfo()->bLonePlayer );
 	Connection->FlushNet();
 
 	unguard;

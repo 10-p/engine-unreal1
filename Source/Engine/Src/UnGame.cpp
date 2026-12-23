@@ -46,24 +46,20 @@ INT UGameEngine::ChallengeResponse( INT Challenge )
 void UGameEngine::UpdateConnectingMessage()
 {
 	guard(UGameEngine::UpdateConnectingMessage);
-	if( GPendingLevel && Client && Client->Viewports.Num() )
+	if( GPendingLevel )
 	{
-		APlayerPawn* Actor = Client->Viewports(0)->Actor;
-		if( Actor->ProgressTimeOut<Actor->Level->TimeSeconds )
+		TCHAR Msg1[256], Msg2[256];
+		if( GPendingLevel->DemoRecDriver )
 		{
-			TCHAR Msg1[256], Msg2[256];
-			if( GPendingLevel->DemoRecDriver )
-			{
-				appSprintf( Msg1, TEXT("") );
-				appSprintf( Msg2, *GPendingLevel->URL.Map );
-			}
-			else
-			{
-				appSprintf( Msg1, LocalizeProgress("ConnectingText") );
-				appSprintf( Msg2, LocalizeProgress("ConnectingURL"), *GPendingLevel->URL.Host, *GPendingLevel->URL.Map );
-			}
-			SetProgress( Msg1, Msg2, 60.0 );
+			appSprintf( Msg1, TEXT("") );
+			appSprintf( Msg2, TEXT("%s"), *GPendingLevel->URL.Map );
 		}
+		else
+		{
+			appSprintf( Msg1, LocalizeProgress("ConnectingText") );
+			appSprintf( Msg2, LocalizeProgress("ConnectingURL"), *GPendingLevel->URL.Host, *GPendingLevel->URL.Map );
+		}
+		SetProgress( Msg1, Msg2, 60.0 );
 	}
 	unguard;
 }
@@ -235,6 +231,7 @@ void UGameEngine::Init()
 		InitAudio();
 		if( Audio )
 			Audio->SetViewport( Viewport );
+		UpdateConnectingMessage();
 	}
 	debugf( NAME_Init, TEXT("Game engine initialized") );
 
@@ -318,6 +315,24 @@ ENGINE_API void UfrontFpsLogTick( UEngine* Engine );
 ENGINE_API UBOOL UfrontFpsLogExec( const TCHAR* Cmd, FOutputDevice& Ar );
 
 //
+// Go to the URL of a console command at once. Loading a map frees the level's actors, so when a script gave the
+// command and is still running, the travel waits for the next tick.
+//
+static void BrowseCommand( UGameEngine* Engine, const FURL& URL, const TCHAR* Text, ETravelType Type, const TCHAR* Failed, FOutputDevice& Ar )
+{
+	guard(BrowseCommand);
+	if( GScriptEntryTag && URL.Valid && URL.IsInternal() && Engine->Client && Engine->Client->Viewports.Num() )
+	{
+		Engine->SetClientTravel( Engine->Client->Viewports(0), Text, 0, Type );
+		return;
+	}
+	FString Error;
+	if( !Engine->Browse( URL, NULL, Error ) && Error!=TEXT("") )
+		Ar.Logf( Failed, *Error );
+	unguard;
+}
+
+//
 // This always going to be the last exec handler in the chain. It
 // handles passing the command to all other global handlers.
 //
@@ -333,22 +348,12 @@ UBOOL UGameEngine::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		return 1;
 	if( ParseCommand( &Str, TEXT("OPEN") ) )
 	{
-		FString Error;
-		if( Client && Client->Viewports.Num() )
-			SetClientTravel( Client->Viewports(0), Str, 0, TRAVEL_Partial );
-		else
-		if( !Browse( FURL(&LastURL,Str,TRAVEL_Partial), NULL, Error ) && Error!=TEXT("") )
-			Ar.Logf( TEXT("Open failed: %s"), *Error );
+		BrowseCommand( this, FURL(&LastURL,Str,TRAVEL_Partial), Str, TRAVEL_Partial, TEXT("Open failed: %s"), Ar );
 		return 1;
 	}
 	else if( ParseCommand( &Str, TEXT("START") ) )
 	{
-		FString Error;
-		if( Client && Client->Viewports.Num() )
-			SetClientTravel( Client->Viewports(0), Str, 0, TRAVEL_Absolute );
-		else
-		if( !Browse( FURL(&LastURL,Str,TRAVEL_Absolute), NULL, Error ) && Error!=TEXT("") )
-			Ar.Logf( TEXT("Start failed: %s"), *Error );
+		BrowseCommand( this, FURL(&LastURL,Str,TRAVEL_Absolute), Str, TRAVEL_Absolute, TEXT("Start failed: %s"), Ar );
 		return 1;
 	}
 	else if( ParseCommand( &Str, TEXT("SERVERTRAVEL") ) && (GIsServer && !GIsClient) )
@@ -363,32 +368,12 @@ UBOOL UGameEngine::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand(&Str, TEXT("DISCONNECT")) )
 	{
-		FString Error;
-		if( Client && Client->Viewports.Num() )
-			SetClientTravel( Client->Viewports(0), TEXT("?failed"), 0, TRAVEL_Absolute );
-		else
-		if( !Browse( FURL(&LastURL,TEXT("?failed"),TRAVEL_Absolute), NULL, Error ) && Error!=TEXT("") )
-			Ar.Logf( TEXT("Disconnect failed: %s"), *Error );
+		BrowseCommand( this, FURL(&LastURL,TEXT("?failed"),TRAVEL_Absolute), TEXT("?failed"), TRAVEL_Absolute, TEXT("Disconnect failed: %s"), Ar );
 		return 1;
 	}
 	else if( ParseCommand(&Str, TEXT("RECONNECT")) )
 	{
-		FString Error;
-		if( Client && Client->Viewports.Num() )
-			SetClientTravel( Client->Viewports(0), *LastURL.String(), 0, TRAVEL_Absolute );
-		else
-		if( !Browse( FURL(LastURL), NULL, Error ) && Error!=TEXT("") )
-			Ar.Logf( TEXT("Reconnect failed: %s"), *Error );
-		return 1;
-	}
-	else if( ParseCommand( &Str, TEXT("GETCURRENTTICKRATE") ) )
-	{
-		Ar.Logf( TEXT("%f"), CurrentTickRate );
-		return 1;
-	}
-	else if( ParseCommand( &Str, TEXT("GETMAXTICKRATE") ) )
-	{
-		Ar.Logf( TEXT("%f"), GetMaxTickRate() );
+		BrowseCommand( this, FURL(LastURL), *LastURL.String(), TRAVEL_Absolute, TEXT("Reconnect failed: %s"), Ar );
 		return 1;
 	}
 	else if( ParseCommand( &Str, TEXT("GSPYLITE") ) )
@@ -545,6 +530,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 				delete GLevel->BrushTracker;
 				GLevel->BrushTracker = NULL;
 			}
+			// Otherwise opening the same map again would bring back this level, as it was left and with its net driver.
 			ResetLoaders( GLevel->GetOuter(), 1, 0 );
 		}
 		NotifyLevelChange();
@@ -559,6 +545,8 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 		{
 			if( !GPendingLevel )
 				SetProgress( LocalizeError("ConnectionFailed"), TEXT(""), 6.0 );
+			else
+				UpdateConnectingMessage();
 		}
 		unguard;
 		return 1;
@@ -646,6 +634,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 			delete GPendingLevel;
 			GPendingLevel = NULL;
 		}
+		UpdateConnectingMessage();
 		return 0;
 		unguard;
 	}
@@ -744,7 +733,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 					const UBOOL HaveFile = appFindPackageFile( Name, &PackageMap->List(i).Guid, Found );
 					Error = FString::Printf( HaveFile ? LocalizeError("PackageVersion") : LocalizeError("PackageNotFound"), Name );
 					EndLoad();
-					SetProgress( LocalizeError(TEXT("UrlFailed"),TEXT("Core")), *Error, 6.0 );
+					SetProgress( TEXT("Failed To Load Map"), *Error, 6.0 );
 					return NULL;
 				}
 #endif
@@ -762,7 +751,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 		if( !Verified )
 		{
 			Error = FString(TEXT("Could not load map ")) + URL.Map;
-			SetProgress( LocalizeError(TEXT("UrlFailed"),TEXT("Core")), *URL.Map, 6.0 );
+			SetProgress( TEXT("Failed To Load Map"), *URL.Map, 6.0 );
 			return NULL;
 		}
 #else
@@ -789,7 +778,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 				( FileName.Caps() != TEXT("../MAPS/UT-LOGO-MAP.UNR")	|| FileSize != 34884 ) )
 			{
 				Error = TEXT("Sorry, only the retail version of UT can load third party maps.");
-				SetProgress( LocalizeError(TEXT("UrlFailed"),TEXT("Core")), *Error, 6.0 );
+				SetProgress( TEXT("Failed To Load Map"), *Error, 6.0 );
 				return NULL;
 			}
 		}
@@ -800,7 +789,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 		// Safely failed loading.
 		EndLoad();
 		Error = CatchError;
-		SetProgress( LocalizeError(TEXT("UrlFailed"),TEXT("Core")), CatchError, 6.0 );
+		SetProgress( TEXT("Failed To Load Map"), CatchError, 6.0 );
 		return NULL;
 	}
 	unguard;
@@ -870,7 +859,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 	if( !GLevel )
 	{
 		Error = FString(TEXT("Could not load map ")) + URL.Map;
-		SetProgress( LocalizeError(TEXT("UrlFailed"),TEXT("Core")), *URL.Map, 6.0 );
+		SetProgress( TEXT("Failed To Load Map"), *URL.Map, 6.0 );
 		return NULL;
 	}
 #endif
@@ -1064,7 +1053,6 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 		// Lock the level.
 		debugf( NAME_Log, TEXT("Bringing %s up for play (%i)..."), GLevel->GetFullName(), appRound(GetMaxTickRate()) );
 		GLevel->TimeSeconds = 0;
-		GLevel->GetLevelInfo()->TimeSeconds = 0;
 
 		// Init touching actors.
 		for( INT i=0; i<GLevel->Actors.Num(); i++ )
@@ -1275,7 +1263,6 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
 	// If not up and running yet, don't draw.
 	if( !GIsRunning )
 		return;
-	UpdateConnectingMessage();
 
 	// Get view location.
 	AActor*      ViewActor    = Viewport->Actor;
@@ -1491,6 +1478,7 @@ void UGameEngine::SetClientTravel( UPlayer* Player, const TCHAR* NextURL, UBOOL 
 	Viewport->TravelURL    = NextURL;
 	Viewport->TravelType   = TravelType;
 	Viewport->bTravelItems = bItems;
+	debugf( TEXT("SetClientTravel: %s %i"), NextURL, bItems );
 
 	unguard;
 }
@@ -1510,8 +1498,8 @@ FLOAT UGameEngine::GetMaxTickRate()
 		return Clamp<INT>( LanPlay ? GLevel->NetDriver->LanServerMaxTickRate : GLevel->NetDriver->NetServerMaxTickRate, 10, 120 );
 	else if( GLevel && GLevel->NetDriver && GLevel->NetDriver->ServerConnection )
 		return GLevel->NetDriver->ServerConnection->CurrentNetSpeed/64;
-	else if( GLevel && GLevel->DemoRecDriver && !GLevel->DemoRecDriver->ServerConnection )
-		return Clamp<INT>( LanPlay ? GLevel->NetDriver->LanServerMaxTickRate : GLevel->DemoRecDriver->NetServerMaxTickRate, 10, 120 );
+	else if( GLevel && GLevel->DemoRecDriver )
+		return Clamp<INT>( LanPlay && GLevel->NetDriver ? GLevel->NetDriver->LanServerMaxTickRate : GLevel->DemoRecDriver->NetServerMaxTickRate, 10, 120 );
 	else
 		return 0;
 	unguard;
@@ -1715,6 +1703,7 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 				GPendingLevel->SendJoin();
 				GPendingLevel->NetDriver = NULL;
 				GPendingLevel->DemoRecDriver = NULL;
+				UpdateConnectingMessage();
 			}
 			unguard;
 
