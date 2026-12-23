@@ -819,6 +819,7 @@ void UEditorEngine::meshLODProcess( ULodMesh* Mesh,	ULODProcessInfo* LODInfo)
 			// Accumulate unique vertices.
 			// Store the invisible faces directly with local vertex indices (no wedges.)
 			FMeshFace SPCFace;
+			SPCFace.MaterialIndex = 0;
 			SPCFace.iWedge[0] = SpecialCoordVerts.AddUniqueItem(Mesh->Tris(p).iVertex[0]);
 			SPCFace.iWedge[1] = SpecialCoordVerts.AddUniqueItem(Mesh->Tris(p).iVertex[1]);
 			SPCFace.iWedge[2] = SpecialCoordVerts.AddUniqueItem(Mesh->Tris(p).iVertex[2]);

@@ -2263,7 +2263,7 @@ UBOOL UEditorEngine::Exec( const TCHAR* Stream, FOutputDevice& Ar )
 				{
 					ATeleporter& Teleporter = *(ATeleporter *)Level->Actors(i);
 					Results->Logf( TEXT("   %s\r\n"), *Teleporter.URL );
-					if( appStrchr(*Teleporter.URL,'//') )
+					if( appStrstr(*Teleporter.URL,TEXT("//")) )
 						External++;
 					else
 						Internal++;
