@@ -41,6 +41,7 @@
 #include <sys/wait.h>	// waitpid (appCreateProc)
 #include <signal.h>
 #include <errno.h>
+#include <fcntl.h>
 #endif
 #ifndef UNREAL_STATIC
 #include <dlfcn.h>
@@ -683,7 +684,45 @@ CORE_API void appSleep( FLOAT Seconds )
 void appLaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
 {
 	guard(appLaunchURL);
-	//!UNIX Server doesn't need to launch URLs.
+	debugf( NAME_Log, TEXT("LaunchURL %s"), URL );
+	UBOOL Launched = 0;
+#if defined(PLATFORM_WIN32)
+	Launched = (PTRINT)ShellExecuteA( NULL, "open", URL, Parms ? Parms : "", "", SW_SHOWNORMAL ) > 32;
+#elif !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(PLATFORM_DREAMCAST)
+	// The desktop's opener takes web addresses to the browser. It runs as nobody's child (two forks), and tells
+	// through a pipe that closes itself when the program could not be started. Nothing but system calls run in
+	// the children.
+	int Pipe[2];
+	if( appIsBrowserURL( URL ) && pipe( Pipe )==0 )
+	{
+		char* Args[] = { (char*)"xdg-open", (char*)URL, NULL };
+		fcntl( Pipe[1], F_SETFD, FD_CLOEXEC );
+		const pid_t Child = fork();
+		if( Child==0 )
+		{
+			if( fork()==0 )
+			{
+				for( int i=3; i<1024; i++ )
+					if( i!=Pipe[1] )
+						close( i );
+				setsid();
+				execvp( Args[0], Args );
+				if( write( Pipe[1], "", 1 ) ) {}
+			}
+			_exit( 0 );
+		}
+		close( Pipe[1] );
+		if( Child>0 )
+		{
+			char Failed;
+			waitpid( Child, NULL, 0 );
+			Launched = read( Pipe[0], &Failed, 1 )==0;
+		}
+		close( Pipe[0] );
+	}
+#endif
+	if( Error )
+		*Error = Launched ? TEXT("") : LocalizeError("UrlFailed");
 	unguard;
 }
 
