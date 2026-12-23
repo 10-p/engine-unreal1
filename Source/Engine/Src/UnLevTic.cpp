@@ -607,7 +607,7 @@ void ULevel::TickNetServer( FLOAT DeltaSeconds )
 
 	// Log message.
 	if( (INT)(TimeSeconds-DeltaSeconds)!=(INT)(TimeSeconds) )
-		debugf( NAME_Title, LocalizeProgress("RunningNet"), *GetLevelInfo()->Title, *URL.Map, NetDriver->ClientConnections.Num() );
+		debugf( NAME_Title, TEXT("%s"), *FillText( LocalizeProgress("RunningNet"), *GetLevelInfo()->Title, *URL.Map, NetDriver->ClientConnections.Num() ) );
 
 	// Stats.
 	if( Updated )

@@ -726,7 +726,7 @@ void SimpleCopy(TCHAR* fromfile, TCHAR* tofile)
 int CleanUpOnExit(int ErrorLevel)
 {
 	GFileManager->Delete(TEXT("Running.ini"),0,0);
-	debugf( NAME_Title, LocalizeGeneral("Exit") );
+	debugf( NAME_Title, TEXT("%s"), LocalizeGeneral("Exit") );
 	appPreExit();
 	GIsGuarded = 0;
 
@@ -889,7 +889,7 @@ int main( int argc, char* argv[] )
 	UEngine* Engine = InitEngine();
 	if( Engine )
 	{
-		debugf( NAME_Title, LocalizeGeneral("Run") );
+		debugf( NAME_Title, TEXT("%s"), LocalizeGeneral("Run") );
 
 		// Optionally Exec and exec file.
 		FString Temp;
