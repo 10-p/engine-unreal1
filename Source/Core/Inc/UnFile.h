@@ -62,6 +62,7 @@ CORE_API void appHandleSuspendResume( UBOOL bIsSuspending );
 CORE_API UBOOL appIsProtectedSetting( const char* Section, const char* Key );
 CORE_API const char* appFileNameOnly( const char* Path );
 CORE_API UBOOL appIsGamePath( const char* Path );
+CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size );
 
 /*-----------------------------------------------------------------------------
 	Config.

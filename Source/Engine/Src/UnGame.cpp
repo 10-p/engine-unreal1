@@ -236,6 +236,13 @@ UBOOL UGameEngine::Exec( const char* Cmd, FOutputDevice* Out )
 		return 1;
 	if( UfrontFpsLogExec( Cmd, Out ) )
 		return 1;
+	if( ParseCommand( &Str, "RELAUNCH" ) && (GPendingLevel || (GLevel && GLevel->NetDriver && GLevel->NetDriver->ServerConnection)) )
+	{
+		// Not in the middle of a network game.
+		Out->Logf( "The game cannot be started again while it is connected to a server" );
+		return 1;
+	}
+	Str = Cmd;
 	if( ParseCommand( &Str, "OPEN" ) )
 	{
 		char Error256[256];

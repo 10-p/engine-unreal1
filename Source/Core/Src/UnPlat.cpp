@@ -234,6 +234,9 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
+		char Parms[4096];
+		appRelaunchParms( Cmd, Parms, ARRAY_COUNT(Parms) );
+		Cmd = Parms;
 		Out->Logf( "Relaunch: %s", Cmd );
 #ifdef PLATFORM_WIN32
 		char ThisFile[256];
@@ -1136,6 +1139,60 @@ CORE_API UBOOL appIsGamePath( const char* Path )
 		if( !Path[Len] )
 			return 1;
 		Path += Len+1;
+	}
+	unguard;
+}
+
+//
+// The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
+// are kept. The options are looked for anywhere in a part, as Parse does.
+//
+CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
+{
+	guard(appRelaunchParms);
+	INT Used = 0;
+	*Result  = 0;
+	while( *Parms )
+	{
+		// The next part. Quotes keep spaces together.
+		char  Part[1024], Text[1024];
+		INT   PartLen=0, TextLen=0;
+		UBOOL Quoted=0, Allowed=1;
+		while( *Parms==' ' )
+			Parms++;
+		for( ; *Parms && (Quoted || *Parms!=' '); Parms++ )
+		{
+			const char Char = (BYTE)*Parms<' ' ? ' ' : *Parms;
+			if( PartLen>=(INT)ARRAY_COUNT(Part)-1 )
+				Allowed = 0;
+			else
+				Part[PartLen++] = Char;
+			if( *Parms=='"' )
+				Quoted = !Quoted;
+			else if( TextLen<(INT)ARRAY_COUNT(Text)-1 )
+				Text[TextLen++] = Char;
+		}
+		Part[PartLen] = Text[TextLen] = 0;
+
+		static const char* Options[] = { "LOG=",  "INI=",  "EXEC=", "INPUTTEST=" };
+		static const char* Exts   [] = { ".log",  ".ini",  NULL,    NULL         };
+		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
+		{
+			for( const char* Found=appStrfind(Text,Options[i]); Found && Allowed; Found=appStrfind(Found+1,Options[i]) )
+			{
+				const char* Value = Found + appStrlen(Options[i]);
+				const INT   Len   = appStrlen( Value );
+				Allowed = Exts[i] && Len>=4 && appStricmp( Value+Len-4, Exts[i] )==0;
+				for( ; *Value && Allowed; Value++ )
+					Allowed = appIsAlnum(*Value) || *Value=='_' || *Value=='-' || *Value=='.';
+			}
+		}
+		if( !PartLen )
+			continue;
+		if( Allowed && Used+PartLen+2<=Size )
+			Used += appSprintf( Result+Used, Used ? " %s" : "%s", Part );
+		else
+			debugf( NAME_Warning, "Relaunch: %s is not allowed", Part );
 	}
 	unguard;
 }
