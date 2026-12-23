@@ -2,8 +2,8 @@
 
 `Default.ini` here is the web build's boot config: the Emscripten link preloads it as `/System/Default.ini`
 (`Source/Unreal/CMakeLists.txt`, which also relinks when it changes), and `appInit` derives `Unreal.ini` from it at
-boot. It carries the web's settings, among them the `[WebRTCDrv.WebRTCNetDriver]` section a native install's
-inis do not have, the web's client and HUD defaults, and no save-slot names. Its render device is NOpenGLESDrv, as
+boot. It carries the web's settings, among them the `[WebRTCDrv.WebRTCNetDriver]` and
+`[ProxyNetDrv.ProxyNetDriver]` sections a native install's inis do not have, the web's client and HUD defaults, and no save-slot names. Its render device is NOpenGLESDrv, as
 in the native and Android inis; the launcher's Software and Null entries pass their `-*RENDERER` switch.
 
 `../Default.ini` is the native default ini, which the native release archives ship in `System/` and from which
@@ -18,7 +18,7 @@ Every default ini this repo ships opens with a section of its own:
 
 ```ini
 [ConfigVersion]
-Version=1
+Version=2
 ```
 
 `appInit` makes a player's `Unreal.ini` as a byte copy of `Default.ini` on the first run and never refreshes it, so the
@@ -41,3 +41,4 @@ whitespace-only changes do not bump. The frontend's `ini-config-version` pre-com
 | Version | What a player on the version before lacks |
 |---------|-------------------------------------------|
 | 1 | The defaults when the number was introduced: an `Unreal.ini` without the section may lack any of them. |
+| 2 | The community master servers in `[Engine.GameEngine] ServerActors` and `[UBrowserAll]`, and `[ProxyNetDrv.ProxyNetDriver]`. |

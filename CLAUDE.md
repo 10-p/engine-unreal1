@@ -46,6 +46,12 @@ the browser glue behind a thin ABI. Building, options and test tools: `BUILD.md`
   link enables catching only for openal-soft's `-fexceptions` objects; leave the engine's objects as they are.
 - **Net on the web:** WebRTCDrv (`UWebRTCNetDriver`) over the `ue_net_*` imports; a configured
   `IpDrv.TcpNetDriver` is replaced at startup. The package, class and `NetworkDevice` value keep their names.
+- **ProxyNetDrv** (`Source/ProxyNetDrv/`, web only, `UE_WITH_PROXYNET`): a client-only net driver that joins an
+  ordinary native server through the frontend's game proxy, over the optional proxynet module (`ue_proxynet_*`). It
+  shares nothing with WebRTCDrv. IpDrv imports nothing from JavaScript: ProxyNetDrv registers the `GWebLinks` table
+  (`IpDrv/Inc/WebLinks.h`) at startup, and `ATcpLink`/`AUdpLink` hand it the connections a browser cannot make, so the
+  stock server browser lists the proxy's servers. UBrowser's script is unchanged and polls (`ReadText`), so a played
+  connection must fill `DataPending` and stay connected until its text is read.
 
 ## Rules
 - **Comments** explain the code as it is, in one or two lines. No stage markers or work ids, no story of a fix,

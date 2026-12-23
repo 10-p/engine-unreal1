@@ -20,10 +20,14 @@ def replace(text, old, new):
 
 
 def native_default(text):
-    # The web's own driver section goes; its client rate and tick rates apply to the TCP driver.
+    # The web's own driver sections go; the client rate and tick rates apply to the TCP driver.
     text, dropped = re.subn(r"\[WebRTCDrv\.WebRTCNetDriver\]\n(?:[^\[\n][^\n]*\n)+\n?", "", text)
     if dropped != 1:
         sys.exit("sync-native-ini: no [WebRTCDrv.WebRTCNetDriver] section in the web ini")
+    text, dropped = re.subn(r"(?:;[^\n]*\n)*\[ProxyNetDrv\.ProxyNetDriver\]\n(?:[^\[\n][^\n]*\n)+\n?", "", text)
+    if dropped != 1:
+        sys.exit("sync-native-ini: no [ProxyNetDrv.ProxyNetDriver] section in the web ini")
+    text = replace(text, " In Proxy networking the web build answers them from the game proxy's list.", "")
     head, tcp = text.split("[IpDrv.TcpNetDriver]\n", 1)
     tcp, rest = tcp.split("\n[", 1)
     tcp = replace(tcp, "MaxClientRate=20000", "MaxClientRate=1000000")

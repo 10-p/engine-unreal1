@@ -17,6 +17,90 @@ Revision history:
 
 IMPLEMENT_CLASS(ATcpLink);
 
+#ifdef __EMSCRIPTEN__
+/*-----------------------------------------------------------------------------
+	Connections a web build plays itself through GWebLinks: in Proxy networking mode, the
+	stock server browser's master query is answered from the game proxy's list. A connection
+	the table turns down fails to open.
+-----------------------------------------------------------------------------*/
+#include "WebLinks.h"
+FWebLinkHooks* GWebLinks = NULL;
+
+struct FWebTcp
+{
+	ATcpLink* Link;
+	INT       Handle;
+	FString   In;		// received, and not yet read by the script
+	UBOOL     HungUp;	// the far end has closed; the link closes once In is read
+};
+static TArray<FWebTcp> GWebTcp;
+
+static UBOOL WebLinksActive()
+{
+	return GWebLinks && GWebLinks->Active && GWebLinks->Active();
+}
+static FWebTcp* WebTcpFind( ATcpLink* Link )
+{
+	for( INT i = 0; i < GWebTcp.Num(); i++ )
+		if( GWebTcp(i).Link == Link )
+			return &GWebTcp(i);
+	return NULL;
+}
+static void WebTcpForget( ATcpLink* Link )
+{
+	for( INT i = 0; i < GWebTcp.Num(); i++ )
+	{
+		if( GWebTcp(i).Link == Link )
+		{
+			GWebLinks->TcpClose( GWebTcp(i).Handle );
+			GWebTcp.Remove( i );
+			return;
+		}
+	}
+}
+
+// One tick of a played connection: its text goes to the script as a socket's would, by ReadText in RMODE_Manual
+// (the stock server browser's way) or by the events. An event can close the link, so it is looked up again after each.
+static void WebTcpTick( ATcpLink* Link )
+{
+	guard(WebTcpTick);
+	FWebTcp* Web = WebTcpFind( Link );
+	if( !Web->HungUp )
+	{
+		ANSICHAR Buffer[1024];
+		UBOOL Opened = 0, Closed = 0;
+		const INT Count = GWebLinks->TcpTick( Web->Handle, Buffer, sizeof(Buffer) - 1, &Opened, &Closed );
+		Buffer[Count] = 0;
+		Web->In += appFromAnsi( Buffer );
+		Web->HungUp = Closed;
+		if( Opened && Link->LinkState == STATE_Connecting )
+		{
+			Link->LinkState = STATE_Connected;
+			Link->eventOpened();
+			Web = WebTcpFind( Link );
+		}
+	}
+	if( Web && Link->ReceiveMode == RMODE_Event && Web->In.Len() )
+	{
+		const FString Text = Web->In;
+		Web->In = TEXT("");
+		if( Link->LinkMode == MODE_Line )
+			Link->eventReceivedLine( Text );
+		else
+			Link->eventReceivedText( Text );
+		Web = WebTcpFind( Link );
+	}
+	Link->DataPending = Web && Web->In.Len();
+	if( Web && Web->HungUp && !Web->In.Len() )
+	{
+		WebTcpForget( Link );
+		Link->LinkState = STATE_Initialized;
+		Link->eventClosed();
+	}
+	unguard;
+}
+#endif
+
 //
 // Constructor.
 //
@@ -33,6 +117,9 @@ ATcpLink::ATcpLink()
 void ATcpLink::Destroy()
 {
 	guard(ATcpLink::Destroy);
+#ifdef __EMSCRIPTEN__
+	WebTcpForget( this );
+#endif
 	if( HasSocket() )
 		closesocket(GetSocket());
 	if( RemoteSocket != INVALID_SOCKET )
@@ -65,6 +152,18 @@ void ATcpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 	P_GET_UBOOL_OPTX(bUseNextAvailable,0);
 	P_FINISH;
 	LINGER ling;
+
+#ifdef __EMSCRIPTEN__
+	// There is no socket to bind. In Proxy mode the link may still open a connection this build plays (Open
+	// decides which), so it reports itself bound and the stock script gets that far.
+	if( WebLinksActive() )
+	{
+		LinkState = STATE_Ready;
+		Port = InPort ? InPort : 1;
+		*(DWORD*)Result = 1;
+		return;
+	}
+#endif
 
 	if( GInitialized )
 	{
@@ -122,6 +221,14 @@ void ATcpLink::execIsConnected( FFrame& Stack, RESULT_DECL )
 {
 	guard(ATcpLink::execIsConnected);
 	P_FINISH;
+
+#ifdef __EMSCRIPTEN__
+	if( WebTcpFind( this ) )
+	{
+		*(DWORD*)Result = LinkState == STATE_Connected;
+		return;
+	}
+#endif
 
 	INT Error;
 
@@ -193,6 +300,14 @@ UBOOL ATcpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
 {
 	guard(ATcpLink::Tick);
 	UBOOL Result = Super::Tick( DeltaTime, TickType );
+
+#ifdef __EMSCRIPTEN__
+	if( WebTcpFind( this ) )
+	{
+		WebTcpTick( this );
+		return Result;
+	}
+#endif
 
 	if( HasSocket() )
 	{
@@ -372,6 +487,26 @@ void ATcpLink::execOpen( FFrame& Stack, RESULT_DECL )
 	P_GET_STRUCT( FIpAddr, Addr );
 	P_FINISH;
 
+#ifdef __EMSCRIPTEN__
+	// A connection this build plays itself (a master's list port, in Proxy mode). Anything else fails: there is no
+	// socket for it.
+	if( WebLinksActive() && !HasSocket() )
+	{
+		WebTcpForget( this );
+		const INT Handle = GWebLinks->TcpOpen( Addr.Addr, Addr.Port );
+		if( Handle >= 0 )
+		{
+			FWebTcp* Web = new(GWebTcp)FWebTcp;
+			Web->Link    = this;
+			Web->Handle  = Handle;
+			Web->HungUp  = 0;
+			LinkState    = STATE_Connecting;
+		}
+		*(DWORD*)Result = Handle >= 0;
+		return;
+	}
+#endif
+
 	SOCKADDR_IN RemoteHost;
 	INT Error;
 
@@ -446,6 +581,13 @@ void ATcpLink::execClose( FFrame& Stack, RESULT_DECL )
 	guard(ATcpLink::execClose);
 	P_FINISH;
 
+#ifdef __EMSCRIPTEN__
+	if( WebTcpFind( this ) )
+	{
+		WebTcpForget( this );
+		LinkState = STATE_Initialized;
+	}
+#endif
 	if ( GInitialized && HasSocket() )
 	{
 		INT Error;
@@ -483,6 +625,22 @@ void ATcpLink::execReadText( FFrame& Stack, RESULT_DECL )
 
 	P_GET_STR_REF( Str );
 	P_FINISH;
+
+#ifdef __EMSCRIPTEN__
+	if( FWebTcp* Web = WebTcpFind( this ) )
+	{
+		// As much as one read of a socket gives.
+		const INT Count = Min<INT>( Web->In.Len(), MAX_STRING_CONST_SIZE - 1 );
+		if( Count )
+		{
+			*Str = Web->In.Left( Count );
+			Web->In = Web->In.Mid( Count, Web->In.Len() - Count );
+		}
+		DataPending = Web->In.Len() > 0;
+		*(DWORD*)Result = Count;
+		return;
+	}
+#endif
 
 	INT BytesReceived;
 	if( GInitialized && HasSocket() )
@@ -548,6 +706,17 @@ void ATcpLink::execSendText( FFrame& Stack, RESULT_DECL )
 
 	P_GET_STR( Str );
 	P_FINISH;
+
+#ifdef __EMSCRIPTEN__
+	if( FWebTcp* Web = WebTcpFind( this ) )
+	{
+		if( LinkMode == MODE_Line )
+			Str += TEXT("\r\n");
+		GWebLinks->TcpSend( Web->Handle, appToAnsi(*Str) );
+		*(INT*)Result = Str.Len();
+		return;
+	}
+#endif
 
 	if( GInitialized && HasSocket() && (LinkState==STATE_Listening || LinkState==STATE_Connected) )
 	{

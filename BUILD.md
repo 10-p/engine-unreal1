@@ -38,6 +38,7 @@ time, and SoftDrv and NullDrv beside the GL renderers.
 | Option | Default | Meaning |
 |---|---|---|
 | `UE_WEB_PERF` | OFF | web: the shipping link (-O3 -g0, no assertions, a symbol map beside the loader) |
+| `UE_WITH_PROXYNET` | ON (web only) | ProxyNetDrv and its shim `vendor/glue/proxynet-shim.js`; OFF leaves both out of the wasm |
 | `UE_WEB_DEBUG` | OFF | web: compile at -O0 instead of -O2 |
 | `UE_BUNDLED_OPENAL` | ON | native Linux: build openal-soft and ship `libopenal.so.1` beside the binary instead of linking the system libopenal |
 | `UE_ALLOW_64BIT` | OFF | build x86_64 as a 64-bit engine; OFF demotes an x86_64 compiler to -m32 (an arm64 compiler always builds 64-bit; 64-bit MSVC is refused) |
@@ -88,7 +89,8 @@ fetched libraries, the main link flags and the files' checksums. The frontend's 
   preloaded as `/System/Default.ini`; `main()` changes to `/System`, and `appBaseDir` is the working directory.
 - **Glue ABI.** `vendor/glue/` is vendored from the frontend's `@ufront/glue` at ABI version 2: `ue_abi.h` (the C
   declarations), `net-shim.js` (the `ue_net_*` imports WebRTCDrv calls, forwarded to `Module.UE.net`),
-  `wasmfs-shim.js`, and `webgl-shim.js` (Emscripten's canvas resize, made to survive a lost WebGL context). They are
+  `wasmfs-shim.js`, and `webgl-shim.js` (Emscripten's canvas resize, made to survive a lost WebGL context), plus the
+  optional proxynet module (`ue_proxynet_abi.h`, `proxynet-shim.js`: ProxyNetDrv's transport). They are
   `--js-library` inputs of the link, with `Source/Unreal/msaa-backbuffer.js`. The engine exports
   `ue_exec_command`, which runs a console command and returns its output.
 - **Rendering.** NOpenGLESDrv runs its GLES2 calls on WebGL 2. Its antialiasing (`NumAASamples`) is a
@@ -107,6 +109,9 @@ fetched libraries, the main link flags and the files' checksums. The frontend's 
   `WebRTCDrv.WebRTCNetDriver` at startup. A `<room>?connect` startup URL joins a room; the stock "Find Local
   Servers" menu lists rooms through a synthetic LAN (`Source/WebRTCDrv/WebRTCLan.cpp`). The listen peer's
   prefix is `u1`.
+- **Proxy networking.** `NetworkDevice=ProxyNetDrv.ProxyNetDriver` joins a native server through the frontend's game
+  proxy; `[ProxyNetDrv.ProxyNetDriver]` holds its net settings, and a missing value falls back to a built-in one
+  (logged). In that mode the in-game server browser lists the proxy's servers. Hosting stays with WebRTCDrv.
 - **Exit.** A normal exit returns the page to the launcher.
 
 ## Native Linux

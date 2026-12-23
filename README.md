@@ -13,6 +13,7 @@ Based on [fgsfdsfgs/UE1](https://github.com/fgsfdsfgs/UE1). Build details, optio
 * **Software renderer (SoftDrv):** its portable C path on every target, with volumetric fog, mesh fog and texture smoothing matched to the original MMX kernels.
 * **Null renderer (NullDrv):** a render device that draws nothing, for headless runs.
 * **WebRTC net driver (WebRTCDrv):** multiplayer and the stock LAN server browser in the browser.
+* **Proxy networking (ProxyNetDrv):** a web client joins an ordinary native server through a WebSocket-to-UDP game proxy, with the stock server browser.
 * **OpenAL Soft audio (NOpenALDrv):** one openal-soft build on the web, Linux and Windows, with EFX reverb, optional HRTF and libxmp tracker music.
 * **64-bit and ARM support:** x86_64 and arm64 builds that run the retail 32-bit packages unchanged.
 * **Windows build:** one static MinGW-w64 executable, cross-compiled from Linux or built under MSYS2.
