@@ -84,7 +84,7 @@ UTexture* AActor::GetSkin( INT Index )
 FLOAT AActor::GetNetPriority( AActor* Sent, FLOAT Time, FLOAT Lag )
 {
 	guardSlow(AActor::GetNetPriority);
-	return NetPriority * Time;
+	return Time * appSqrt(NetPriority);
 	unguardSlow;
 }
 
@@ -163,27 +163,7 @@ void AActor::PostNetReceive()
 	}
 	if( Location!=SavedLocation )
 	{
-		if( IsA(APawn::StaticClass()) && (Role == ROLE_SimulatedProxy) 
-			&& !Velocity.IsNearlyZero() && ((Location - SavedLocation).SizeSquared() < 10000) )
-		{
-			// smooth out movement of other players to account for frame rate induced jitter
-			// look at whether location is a reasonable approximation already (<100 error)
-			// if so only partially correct
-			
-			FLOAT StartError = (Location - SavedLocation).SizeSquared();
-			if ( StartError > 1600 )
-			{
-				// if error > 40 try moving smoothly closer
-				moveSmooth(0.35 * (SavedLocation - Location));
-				// if error not reduced enough, set to new loc
-				if ( (Location - SavedLocation).SizeSquared() > 0.75 * StartError )
-					GetLevel()->FarMoveActor( this, Location + 0.5 * (SavedLocation - Location), 0, 1 );
-			}
-			else
-				GetLevel()->FarMoveActor( this, Location + 0.15 * (SavedLocation - Location), 0, 1 );
-		}
-		else
-			GetLevel()->FarMoveActor( this, SavedLocation, 0, 1 );
+		GetLevel()->FarMoveActor( this, SavedLocation, 0, 1 );
 	}
 	if( Rotation!=SavedRotation )
 	{
@@ -207,17 +187,6 @@ void AActor::PostNetReceive()
 		SetBase( SavedBase );
 	}
 	bJustTeleported = 0;
-	if (IsA(APlayerReplicationInfo::StaticClass()) && Level->NetMode == NM_Client)
-	{
-		APlayerReplicationInfo* PRI = Cast<APlayerReplicationInfo>( this );
-		if( GetLevel()->NetDriver &&
-			GetLevel()->Engine->Client->Viewports(0)->Actor &&
-			GetLevel()->Engine->Client->Viewports(0)->Actor->PlayerReplicationInfo == this
-		)
-			PRI->Ping -= (INT) ((GetLevel()->NetDriver->ServerConnection->AverageFrameTime * 1000) / 2);
-		if( PRI->Ping < 0 )
-			PRI->Ping = 0;
-	}
 	unguard;
 }
 
