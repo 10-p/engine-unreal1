@@ -220,6 +220,7 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 ,	Client( InClient )
 {
 	guard(UNSDLViewport::UNSDLViewport);
+	appMemset( KeyHeld, 0, sizeof(KeyHeld) );
 
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 	SoftFB = NULL;
@@ -1124,6 +1125,9 @@ UBOOL UNSDLViewport::CauseInputEvent( INT iKey, EInputAction Action, FLOAT Delta
 {
 	guard(UWindowsViewport::CauseInputEvent);
 
+	if( iKey > 0 && iKey < ARRAY_COUNT(KeyHeld) && ( Action == IST_Press || Action == IST_Release ) )
+		KeyHeld[iKey] = Action == IST_Press;
+
 	// Route to engine if a valid key
 	if( iKey > 0 )
 		return Client->Engine->InputEvent( this, (EInputKey)iKey, Action, Delta );
@@ -1488,6 +1492,12 @@ UBOOL UNSDLViewport::TickInput()
 				break;
 		}
 	}
+
+	// The console keeps the release of a key that comes while it has the keyboard. The bindings take such a key for held, and
+	// its next press for no news: it is released until they have heard it.
+	for( INT i=1; i<ARRAY_COUNT(KeyHeld); i++ )
+		if( !KeyHeld[i] && Input->KeyDown( i ) )
+			CauseInputEvent( i, IST_Release );
 
 	// The sticks and triggers come from the pad's state every tick, not from SDL_CONTROLLERAXISMOTION. A joystick
 	// driver that reports no axis values when a pad opens (SDL's Emscripten one) makes SDL take the first value an

@@ -88,6 +88,7 @@ private:
 	INT DisplayIndex;
 	SDL_Rect DisplaySize;
 	SWORD JoyAxis[SDL_CONTROLLER_AXIS_MAX];
+	BYTE KeyHeld[256]; // EInputKey: whether the last thing heard of the key is that it went down
 	SWORD MoveStick[2];	// the left stick's X and Y before any dead zone: the move stick (TickMoveStick)
 	void UpdatePadAxis( INT Axis, INT NewValue );	// one stick or trigger value, read from the pad's state
 	void TickMoveStick( FLOAT DeltaTime );
