@@ -1636,6 +1636,33 @@ void FObjectManager::SafeLoadError( DWORD LoadFlags, const char* Error, const ch
 }
 
 //
+// Why a package file cannot be loaded, NULL if it can: its header is read before anything believes the numbers in it.
+//
+static const char* GetPackageFault( const char* Filename )
+{
+	guard(GetPackageFault);
+	enum {HEADER_NewLayout=68};	// From this version on the header is another one.
+	INT Header[11];				// The tag, the version, the flags, then a count and an offset for each of four tables.
+	const INT Size = appFSize( Filename );
+	FILE* File = appFopen( Filename, "rb" );
+	if( !File )
+		return NULL;
+	const UBOOL Complete = appFread( Header, sizeof(Header), 1, File )==1;
+	appFclose( File );
+	if( !Complete )
+		return "is damaged";
+	if( (DWORD)Header[0]!=PACKAGE_FILE_TAG )
+		return NULL;
+	if( (Header[1] & 0xffff)>=HEADER_NewLayout )
+		return "was made for a newer version of the game";
+	for( INT i=3; i<11; i+=2 )
+		if( Header[i]<0 || Header[i+1]<0 || Header[i+1]>Size || Header[i]>Size-Header[i+1] )
+			return "is damaged";
+	return NULL;
+	unguard;
+}
+
+//
 // Find or create the linker for a package.
 //
 ULinkerLoad* FObjectManager::GetPackageLinker
@@ -1738,7 +1765,19 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 
 		// Create new linker.
 		if( !Result )
+		{
+			const char* Fault = GetPackageFault( NewFilename );
+			if( Fault )
+			{
+#ifdef __EMSCRIPTEN__
+				debugf( NAME_Warning, "The file %s %s", NewFilename, Fault );
+				return NULL; // a file that cannot be loaded: NULL (callers handle it), not an abort
+#else
+				appThrowf( "The file %s %s", NewFilename, Fault );
+#endif
+			}
 			Result = new( GetTransientPackage() )ULinkerLoad( InParent, NewFilename, LoadFlags );
+		}
 
 		// Verify compatibility.
 		if( CompatibleGuid )
