@@ -14,7 +14,7 @@
 #define ENGINE_VERSION 226
 
 // Base protocol version to negotiate in network play.
-#define ENGINE_NEGOTIATION_VERSION 226
+#define ENGINE_NEGOTIATION_VERSION 224
 
 // Prevents incorrect files from being loaded.
 #define PACKAGE_FILE_TAG 0x9E2A83C1
