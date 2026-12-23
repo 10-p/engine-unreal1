@@ -4,9 +4,9 @@
 #   UE_ASSETS_DIR=<game folder> tools/dev/mkrun.sh <build-dir> <run-dir>
 #   UE_ASSETS_DIR=~/games/Unreal tools/dev/mkrun.sh build-native /tmp/u1
 #
-# Symlinks the read-only asset trees from $UE_ASSETS_DIR (an Unreal v200 install: Maps, System, ...), gives the
-# run tree its own Save and Cache, copies the config files (the engine rewrites them) and installs the built
-# modules.
+# Symlinks the read-only asset trees from $UE_ASSETS_DIR (an Unreal v226 install: Maps, System, ...), gives the
+# run tree its own Save and Cache, copies the config files (the engine rewrites them), puts this repository's
+# default inis over the install's and installs the build: Unreal.bin, libopenal.so.1 and ucc-bin.
 #
 # Every copy into System uses --remove-destination: the System entries are symlinks into
 # $UE_ASSETS_DIR, and a plain `cp` follows a symlink and writes through into the asset tree.
@@ -40,14 +40,17 @@ for f in "$A"/System/*.ini "$A"/System/*.int; do
     [ -e "$f" ] && cp -f --remove-destination "$f" "$RUN/System/"
 done
 
-# Our build wins over whatever the asset tree happens to hold.
-find "$BUILD" -name '*.so' -not -path '*_deps*' -exec \
-    cp -f --remove-destination {} "$RUN/System/" \;
+# The port's default inis, from which the engine makes Unreal.ini and User.ini when they are missing.
+cp -f --remove-destination "$(dirname "$0")"/../../Engine/Config/{Default,DefUser}.ini "$RUN/System/"
+
+# The build wins over whatever the asset tree happens to hold.
 cp -f --remove-destination "$BUILD/Unreal/Unreal.bin" "$RUN/System/"
 # The bundled openal-soft, which the binary finds beside itself ($ORIGIN).
 if [ -e "$BUILD/Unreal/libopenal.so.1" ]; then
     cp -f --remove-destination "$BUILD/Unreal/libopenal.so.1" "$RUN/System/"
 fi
-chmod +x "$RUN/System/Unreal.bin"
+if [ -e "$BUILD/UCC/ucc-bin" ]; then
+    cp -f --remove-destination "$BUILD/UCC/ucc-bin" "$RUN/System/"
+fi
 
-echo "$RUN ready: $(ls "$RUN"/System/*.so | wc -l) modules from $BUILD"
+echo "$RUN ready: Unreal.bin from $BUILD"

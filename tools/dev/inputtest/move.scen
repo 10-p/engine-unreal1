@@ -2,8 +2,8 @@
 # and at 0.4 tilt, the player's Walking button held at full tilt, and the stick after that button's release. Every
 # sample starts at one spot of DmDeck16 with 1,100 units free along yaw 32768, its view turned so that the stick's
 # direction runs along that yaw:
-#   tools/dev/inputtest/run.sh <run-tree> move.scen <out-dir> 'DmDeck16.unr?Game=UnrealI.DeathMatchGame' \
-#       -SOFTWARERENDERER '-ini:System:[UnrealI.DeathMatchGame]:InitialBots=0'
+#   tools/dev/inputtest/run.sh <run-tree> move.scen <out-dir> 'DmDeck16.unr?Game=UnrealShare.DeathMatchGame' \
+#       -SOFTWARERENDERER '-ini:System:[UnrealShare.DeathMatchGame]:InitialBots=0'
 #   tools/dev/inputtest/rate.py <out-dir>/game.log 0
 # The tags name the tilt and the stick's angle in degrees clockwise from straight ahead (speed-0.4: 0.4 ahead;
 # dir-0.4-30: 0.4 at 30 degrees, which rate.py's "move" should read as 30). The pad's Y button is Joy4, the Walking

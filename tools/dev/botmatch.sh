@@ -4,13 +4,12 @@
 #
 #   tools/dev/botmatch.sh <server-run-tree> <seconds> [<client-run-tree>] [<map>]
 #
-# Bots: a v200 server is bot-free unless the server tree's Unreal.ini sets the game's globalconfig
-# bMultiPlayerBots=True (and InitialBots=<n>) in the section of the class that declares them. The server port is
+# Bots: a server is bot-free unless the server tree's Unreal.ini sets the game's globalconfig
+# bMultiPlayerBots=True (and InitialBots=<n>) in [UnrealShare.DeathMatchGame]. The server port is
 # that ini's [URL] Port. The client may be another run tree, e.g. a 32-bit client joining a 64-bit server. Output
 # lands in <server-run-tree>/botmatch/.
 #
-# v200 writes its log only to a file (System/<exe>.log), so server and client from one tree would share it: each
-# gets its own with LOG=<file>. The timeout runs inside the wrappers (xvfb-run, script): `timeout xvfb-run ...`
+# Server and client from one tree would share its log file (System/Unreal.log): each gets its own with LOG=<file>. The timeout runs inside the wrappers (xvfb-run, script): `timeout xvfb-run ...`
 # kills the wrapper and leaves the game running. Console output is 4 KB block-buffered and stdbuf's preload
 # library is 64-bit only, so every game runs on a pty (`script -f`) and prints line by line at either width. A
 # game is stopped by its own command line, never by a regex over a map name (DM-Deck16][ is not a valid regex).
@@ -28,7 +27,7 @@ mkdir -p "$OUT/ini/srv" "$OUT/ini/cli"
 cp -p "$SRV"/System/*.ini "$OUT/ini/srv/"; cp -p "$CLI"/System/*.ini "$OUT/ini/cli/"
 cd "$SRV/System"
 rm -f botmatch-server.log
-script -qfc "timeout $((SECS+60)) ./Unreal.bin '$MAP?game=UnrealI.DeathMatchGame' -server LOG=botmatch-server.log" "$OUT/server.pty" > /dev/null 2>&1 &
+script -qfc "timeout $((SECS+60)) ./Unreal.bin '$MAP?game=UnrealShare.DeathMatchGame' -server LOG=botmatch-server.log" "$OUT/server.pty" > /dev/null 2>&1 &
 SPID=$!
 for _ in $(seq 1 90); do grep -qa "Game engine initialized" botmatch-server.log 2>/dev/null && break; sleep 1; done
 cd "$CLI/System"
@@ -41,8 +40,8 @@ pkill -TERM -f "^./Unreal.bin 127.0.0.1:$PORT " 2>/dev/null || true
 pkill -TERM -f "^./Unreal.bin .*-server LOG=botmatch-server.log$" 2>/dev/null || true
 wait 2>/dev/null || true
 cp -p "$OUT"/ini/srv/*.ini "$SRV/System/"; cp -p "$OUT"/ini/cli/*.ini "$CLI/System/"
-# v200 logs to a file only (unbuffered, so a killed game's log is complete); each process names its own.
+# The log files are unbuffered, so a killed game's log is complete.
 cp "$SRV/System/botmatch-server.log" "$OUT/server.log"; cp "$CLI/System/botmatch-client.log" "$OUT/client.log"
-BAD='SIGSEGV|Signal|Assertion failed|appError|Critical|General protection|Segmentation fault|\[layout\]'
+BAD='SIGSEGV|Assertion failed|appError|Critical|General protection|Segmentation fault|\[layout\]'
 echo "server=$(file -b "$SRV/System/Unreal.bin" | cut -d, -f1-2) client=$(file -b "$CLI/System/Unreal.bin" | cut -d, -f1-2)"
 echo "joined=$(grep -ac 'Join succeeded' "$OUT/server.log") maps=$(grep -ac 'LoadMap:' "$OUT/server.log") client_maps=$(grep -ac 'LoadMap:' "$OUT/client.log") accessed_none=$(grep -ac 'Accessed None' "$OUT/server.log") warnings=$(grep -aci 'warning' "$OUT/server.log") crash_markers=$(grep -acE "$BAD" "$OUT/server.log" "$OUT/client.log" "$OUT/server.pty" "$OUT/client.pty" | awk -F: '{s+=$2} END{print s}')"

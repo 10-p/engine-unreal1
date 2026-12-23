@@ -1,11 +1,11 @@
 //=============================================================================
-// U64Game -- the script VM checks for Unreal 1's 64-bit (LP64) port, run by a game type (v200 has no mutators).
+// U64Game -- the script VM checks for Unreal 1's 64-bit (LP64) port, run by a game type (it needs no mutator).
 //
 //     ./Unreal.bin "DmDeck16?game=U64Test.U64Game" -server        then read the log:
 //     U64 PASS <case> / U64 FAIL <case>, then U64 DONE passed=<n> failed=<n>.
 //     ... "?game=U64Test.U64Game?bench=9000000"                  also times the object-index cost (U64 BENCH).
 //
-// Compiled by the 32-bit `Unreal.bin -MAKE`; every case must pass on the 32-bit build first (the control), then
+// Compiled by `ucc make`; every case must pass on the 32-bit build first (the control), then
 // on 64-bit. The cases cover what the 64-bit VM relies on: script object references are 4-byte object indices;
 // a None context zero-fills with the compiler's (32-bit) size, which the VM must widen; a call lays parameters
 // out from the linked properties; and a function's result offset follows the running layout.
@@ -15,12 +15,12 @@ class U64Game expands GameInfo;
 var Actor           InstObj;
 var Actor           InstArr[4];
 var PointRegion     InstRegion;
-var string[32]      InstStr;
+var string      InstStr;
 var bool            bFlagA, bFlagB;
 var int             Passed, Failed, BenchN, BenchField;
 var U64StateActor   Stater;
 
-function Report( bool bOk, string[64] Case )
+function Report( bool bOk, string Case )
 {
 	if( bOk )	{ Passed++; Log( "U64 PASS "$Case ); }
 	else		{ Failed++; Log( "U64 FAIL "$Case ); }
@@ -38,7 +38,7 @@ function Actor AssignInsideThenSelf( Actor Nobody )
 }
 
 // CallFunction lays the parameters out; these mix every size and alignment.
-function int MixParms( byte B1, Actor A1, int I1, Actor A2, string[16] S1, vector V1, byte B2 )
+function int MixParms( byte B1, Actor A1, int I1, Actor A2, string S1, vector V1, byte B2 )
 {
 	if( B1==3 && A1==self && I1==77 && A2==Level && S1=="mix" && V1.X==1 && V1.Y==2 && V1.Z==3 && B2==9 )
 		return 1;
@@ -54,7 +54,7 @@ function OutByteThenInt( out byte OB, int X )	{ OB = X; }
 function Actor RetAfterObjs( Actor A1, Actor A2, int I )	{ return A2; }
 function int RetIntAfterObjs( Actor A1, Actor A2, int I )	{ return I; }
 
-event InitGame( string[120] Options, out string[80] Error )
+event InitGame( string Options, out string Error )
 {
 	Super.InitGame( Options, Error );
 	BenchN = int( ParseOption( Options, "bench" ) );
@@ -95,7 +95,7 @@ function RunTests()
 	local U64Game NoGame;
 	local class<Actor> C;
 	local PointRegion R, R2;
-	local string[32] S;
+	local string S;
 	local name NameVal;
 	local byte B, TB, N1, N2, N3, OutB;
 	local int i, n, OutI;
@@ -121,7 +121,7 @@ function RunTests()
 	A = self;			A = Echo( Nobody.Owner );	Report( A == None, "none_ctx_nested_argument" );
 	A = self;			A = ReturnNone( Nobody );	Report( A == None, "none_ctx_return_value" );
 	InstObj = self;		InstObj = AssignInsideThenSelf( Nobody ); Report( InstObj == self, "none_ctx_callee_does_not_clear_caller" );
-	S = "abc";			S = NoGame.InstStr;			Report( S == "", "none_ctx_string_clears" );	// a fixed string is zero-filled too
+	S = "abc";			S = NoGame.InstStr;			Report( S == "abc", "none_ctx_string_keeps" );	// a dynamic string has no size to zero-fill
 	A = self;			A = Pawn(Nobody.Owner);		Report( A == None, "none_ctx_under_cast" );
 	A = Spawn( class'U64StateActor' ); A.SetOwner( self ); A.SetOwner( Nobody.Owner );
 	Report( A.Owner == None, "none_ctx_native_object_parameter" );

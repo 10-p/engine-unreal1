@@ -21,8 +21,8 @@
 #     checked=<n> shifted=1                        (the client host: shifted=0; it has no editor)
 #     structs=<n> checked=<n> shifted=0     <- script structs vs same-named C++ F<Name>
 # A property may point at a same-named member of a nested struct rather than the class's own member
-# (UTGLR registers DCV.SinglePassFog and keeps a runtime copy SinglePassFog beside it): one level of
-# nested members is accepted as a match.
+# (a driver that registers an option inside a struct and keeps a runtime copy beside it): one level of nested members
+# is accepted as a match.
 # Needs a build with debug info (the native preset is RelWithDebInfo).
 set pagination off
 set debuginfod enabled off

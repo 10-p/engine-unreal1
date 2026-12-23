@@ -1,16 +1,16 @@
 # Engine/Config/web — the web build's boot config
 
-`Default.ini` here is the web build's boot config: the Emscripten link preloads it as `/System/Default.ini`
-(`Source/Unreal/CMakeLists.txt`, which also relinks when it changes), and `appInit` derives `Unreal.ini` from it at
-boot. It carries the web's settings, among them the `[WebRTCDrv.WebRTCNetDriver]` section a native install's
+`Default.ini` and `DefUser.ini` here are the web build's boot config: the Emscripten link preloads them into `/System`
+(`Source/Unreal/CMakeLists.txt`, which also relinks when they change), and `appInit` derives `Unreal.ini` and `User.ini`
+from them at boot. `Default.ini` carries the web's settings, among them the `[WebRTCDrv.WebRTCNetDriver]` section a native install's
 inis do not have, the web's client and HUD defaults, and no save-slot names. Its render device is NOpenGLESDrv, as
 in the native and Android inis; the launcher's Software and Null entries pass their `-*RENDERER` switch.
 
-`../Default.ini` is the native default ini, which the native release archives ship in `System/` and from which
-`tools/dev/sync-android-ini.py` writes `../android/Default.ini`; the web does not ship either. `../Unreal.ini` is a
-saved player config (window positions, save-slot names), the reference for `UNSDLClient`'s compiled defaults, and
-ships nowhere. The frontend's asset manifest leaves `System/Unreal.ini` out, so a game install's copy cannot shadow
-the one derived from this file. Change the web config here, not in an asset tree.
+`../Default.ini` and `../DefUser.ini` are the native pair, which `tools/dev/sync-native-ini.py` writes from this one with
+the differences the script lists and the native release archives ship in `System/`; `tools/dev/sync-android-ini.py`
+writes the Android pair, `../android/`, from the native one. The web ships neither. The frontend's asset manifest leaves
+`System/Unreal.ini` and `System/User.ini` out, so a game install's copies cannot shadow the ones derived from these
+files. Change a default here and run both scripts (CI runs them with `--check`); the web config is not in an asset tree.
 
 ## Config version
 
@@ -29,8 +29,8 @@ save writes it (comment lines left out), logging `Config: <file> has no [ConfigV
 then comes last in the file, and a `Version` that is there is never changed. That marker is the only thing the engine
 writes into a player's ini for the config version: nothing reads the number to change anything, and a player's ini is
 never migrated. No class owns the section, so no `SaveConfig` or `ResetConfig` touches it and the config cache writes it
-back as it is. `Default.ini` here, `../Default.ini` and the generated `../android/Default.ini` (the generator keeps the
-section first) carry the same number; `../Unreal.ini` ships nowhere and has none.
+back as it is. The files here and the generated `../` and `../android/` pairs (the generators keep the
+section first) carry the same number.
 
 The rule: a commit that adds a default, changes a default value or removes a key in one of these inis, or adds or
 changes a compiled or script default of a setting the engine saves to the ini, bumps `Version` by one in all of them
