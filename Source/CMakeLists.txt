@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 
-project(UT99 CXX)
+project(UE1 CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS ON)
@@ -15,12 +15,12 @@ endif()
 # Options
 
 # Web build mode (Emscripten only; the three modes are listed further down). UE_WEB_PERF is read by
-# UnrealTournament/CMakeLists.txt for the link flags; UE_WEB_DEBUG selects -O0 over the -O2 dev default.
+# Unreal/CMakeLists.txt for the link flags; UE_WEB_DEBUG selects -O0 over the -O2 dev default.
 option(UE_WEB_PERF "Emscripten: shipping build — link at -O3 -g0, assertions off" OFF)
 option(UE_WEB_DEBUG "Emscripten: -O0 instead of the -O2 dev default (nothing inlined, every local live)" OFF)
 option(USE_SDL "Use the SDL2 client (NSDLDrv); off only for the Dreamcast client (KOSDrv)" ON)
 option(LOW_MEMORY "Conserve memory as much as possible" OFF)
-option(BUILD_UNREALTOURNAMENT "Build the launcher" ON)
+option(BUILD_LAUNCHER "Build the launcher" ON)
 # BUILD_EDITOR is a runtime dependency of a playable game: maps and meshes reference classes of the Editor
 # package (without its natives a map fails with "Can't find Class Editor.TransBuffer" and falls back to the
 # default map). This is the stripped, no-GUI Editor (NullEdHook) that links only Engine and Core.
@@ -31,7 +31,7 @@ option(BUILD_NULLSOUNDDRV "Build SoundDrv (Null driver)" ON)
 option(BUILD_NOPENALDRV "Build NOpenALDrv (OpenAL Soft sound + libxmp .umx music)" OFF)
 option(UE_BUNDLED_OPENAL "Native Linux: build the openal-soft fork and ship libopenal.so.1 beside the binary instead of linking the system libopenal" ON)
 option(BUILD_AICADRV "Build AICADrv (Dreamcast AICA sound driver)" OFF)
-option(BUILD_DCUTIL "Build DCUtil" ON)
+option(BUILD_DCUTIL "Build DCUtil" OFF)
 option(BUILD_STATIC "Link everything into a single binary" OFF)
 # A 64-bit (LP64) build. OFF demotes an x86_64 compiler to -m32; ON builds x86_64 as x86_64. An arm64 compiler
 # always builds 64-bit. The C++ side does not read this option: PLATFORM_64BITS comes from the compiler (Core.h).
@@ -348,7 +348,7 @@ else()
     #   wasm          OFF          OFF           -O2 -g    the dev default: named stacks, DWARF, assertions
     #   wasm-debug    OFF          ON            -O0 -g    last resort: every local live, nothing inlined
     #
-    # (*) The perf build differs from the dev build at link only (UnrealTournament/CMakeLists.txt).
+    # (*) The perf build differs from the dev build at link only (Unreal/CMakeLists.txt).
     #
     # -O0 is for when the optimiser is the suspect: a bug that shows at one -O level and not another is almost
     # always undefined behaviour.
@@ -460,8 +460,7 @@ endif()
 
 # Subprojects
 
-# UWeb's natives are built because the game ships UWeb.u, and binding it without them is a fatal error.
-set(INSTALL_TARGETS Core Engine Render IpDrv UWeb Fire)
+set(INSTALL_TARGETS Core Engine Render IpDrv Fire)
 
 set(CMAKE_SHARED_LIBRARY_PREFIX "")
 
@@ -470,7 +469,6 @@ add_subdirectory(Core)
 add_subdirectory(Engine)
 add_subdirectory(Render)
 add_subdirectory(IpDrv)
-add_subdirectory(UWeb)
 add_subdirectory(Fire)
 # ucc (dedicated server, make, commandlets): native only; the Android app has the android-*-ucc presets.
 if(NOT EMSCRIPTEN AND NOT UE_ANDROID_CLIENT)
@@ -605,9 +603,9 @@ if(BUILD_EDITOR)
 endif()
 
 
-if(BUILD_UNREALTOURNAMENT)
-  add_subdirectory(UnrealTournament)
-  list(APPEND INSTALL_TARGETS UnrealTournament)
+if(BUILD_LAUNCHER)
+  add_subdirectory(Unreal)
+  list(APPEND INSTALL_TARGETS Unreal)
 endif()
 
 # The Android bridge: a library of its own that GameActivity loads first to set the game folder, HOME and the
@@ -651,50 +649,3 @@ if(INSTALL_FILES)
   install(FILES ${INSTALL_FILES} DESTINATION "${CMAKE_BINARY_DIR}/${CMAKE_BUILD_TYPE}")
 endif()
 
-# Dreamcast CDI image generation
-if(TARGET_IS_DREAMCAST AND DREAMCAST_BUILD_CDI)
-  find_program(MKDCDISC mkdcdisc)
-  if(NOT MKDCDISC)
-    message(FATAL_ERROR "mkdcdisc not found in PATH but DREAMCAST_BUILD_CDI=ON")
-  endif()
-  if(NOT DREAMCAST_GAME_DATA OR NOT EXISTS "${DREAMCAST_GAME_DATA}")
-    message(FATAL_ERROR "DREAMCAST_GAME_DATA must point to the Unreal data directory when DREAMCAST_BUILD_CDI=ON")
-  endif()
-  if(NOT DREAMCAST_IP_TXT OR NOT EXISTS "${DREAMCAST_IP_TXT}")
-    message(FATAL_ERROR "DREAMCAST_IP_TXT must point to ip.txt when DREAMCAST_BUILD_CDI=ON")
-  endif()
-  if(NOT DREAMCAST_IP_BIN)
-    message(FATAL_ERROR "DREAMCAST_IP_BIN must not be empty when DREAMCAST_BUILD_CDI=ON")
-  endif()
-
-  if(NOT KOS_BASE)
-    message(FATAL_ERROR "KOS_BASE is not set; required to locate makeip")
-  endif()
-  set(MAKEIP_EXE "${KOS_BASE}/utils/makeip/makeip")
-  if(NOT EXISTS "${MAKEIP_EXE}")
-    message(FATAL_ERROR "makeip not found at ${MAKEIP_EXE}")
-  endif()
-
-  get_filename_component(DREAMCAST_IP_BIN_DIR "${DREAMCAST_IP_BIN}" DIRECTORY)
-
-  add_custom_command(OUTPUT "${DREAMCAST_IP_BIN}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${DREAMCAST_IP_BIN_DIR}"
-    COMMAND ${CMAKE_COMMAND} -E rm -f "${DREAMCAST_IP_BIN}"
-    COMMAND ${MAKEIP_EXE} "${DREAMCAST_IP_TXT}" "${DREAMCAST_IP_BIN}"
-    DEPENDS "${DREAMCAST_IP_TXT}"
-    COMMENT "Generating IP.BIN..."
-    VERBATIM
-  )
-
-  add_custom_target(ip_bin ALL
-    DEPENDS "${DREAMCAST_IP_BIN}"
-  )
-
-  add_custom_target(cdi
-    COMMAND ${CMAKE_COMMAND} -E echo "Creating CDI image..."
-    COMMAND ${MKDCDISC} -e "${DREAMCAST_ELF_FILE}" -D "${DREAMCAST_GAME_DATA}" -p "${DREAMCAST_IP_BIN}" -N -o "${DREAMCAST_CDI_OUTPUT}"
-    DEPENDS UnrealTournament ip_bin
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    VERBATIM
-  )
-endif()

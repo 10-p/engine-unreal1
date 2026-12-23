@@ -21,7 +21,7 @@ Revision history:
 #include <sys/system_properties.h>
 #include <unistd.h>
 
-// stdout and stderr on logcat (tag UT99-stdio): both are a pipe that a thread reads line by line. GLog's own
+// stdout and stderr on logcat (tag Unreal-stdio): both are a pipe that a thread reads line by line. GLog's own
 // lines go to logcat directly (FOutputDeviceFile); this catches printf output, appThrowf's among it.
 static void* AndroidStdioReader( void* Arg )
 {
@@ -40,14 +40,14 @@ static void* AndroidStdioReader( void* Arg )
 		{
 			*End = 0;
 			if( End > Start )
-				__android_log_write( ANDROID_LOG_INFO, "UT99-stdio", Start );
+				__android_log_write( ANDROID_LOG_INFO, "Unreal-stdio", Start );
 			Start = End + 1;
 		}
 		Len = strlen( Start );
 		memmove( Buf, Start, Len + 1 );
 		if( Len == sizeof(Buf) - 1 )
 		{
-			__android_log_write( ANDROID_LOG_INFO, "UT99-stdio", Buf );
+			__android_log_write( ANDROID_LOG_INFO, "Unreal-stdio", Buf );
 			Len = 0;
 		}
 	}
@@ -594,7 +594,7 @@ static UEngine* InitEngine()
 	);
 	UEngine* Engine = ConstructObject<UEngine>( EngineClass );
 #ifdef __EMSCRIPTEN__
-	// Drop the game ini's ServerActors (UdpBeacon, UdpServerQuery, the master-server uplinks, UWeb.WebServer):
+	// Drop the game ini's ServerActors (UdpBeacon, UdpServerQuery, the master-server uplinks):
 	// UDP and web-admin actors a browser listen server cannot run. After ConstructObject, because the array is
 	// copied from the class default object, and before Init(), which starts the listen path.
 	if( Engine->IsA(UGameEngine::StaticClass()) )
@@ -789,7 +789,7 @@ int CleanUpOnExit(int ErrorLevel)
 // Entry point. On Android SDL_main (below) runs this on a thread of its own.
 //
 #if defined(__ANDROID__)
-static int UT99Main( int argc, char* argv[] )
+static int UnrealMain( int argc, char* argv[] )
 #else
 int main( int argc, char* argv[] )
 #endif
@@ -826,10 +826,10 @@ int main( int argc, char* argv[] )
 #if defined(__ANDROID__)
 	// argv[0] is the host process's name (app_process), not the game's: the log file and appPackage() take
 	// the game's own.
-	appStrcpy( GModule, "UnrealTournament" );
+	appStrcpy( GModule, "Unreal" );
 #elif !defined(PLATFORM_DREAMCAST)
 	// Set module name: the file name of argv[0] without ".exe", bounded (GModule holds 32 characters), so the log is
-	// UnrealTournament.log however the game is started, by a relative, an absolute or a Windows path.
+	// Unreal.log however the game is started, by a relative, an absolute or a Windows path.
 	{
 		const char* Base = argv[0];
 		for( const char* P=argv[0]; *P; P++ )
@@ -889,7 +889,7 @@ int main( int argc, char* argv[] )
 	// (../System, ../Maps, ...) resolve from appBaseDir(), which appInit() takes from getcwd().
 	chdir( "/System" );
 #endif
-	appInit( TEXT("UnrealTournament"), CmdLine, &Malloc, &Log, &Error, &Warn, &FileManager, FConfigCacheIni::Factory, 1 );
+	appInit( TEXT("Unreal"), CmdLine, &Malloc, &Log, &Error, &Warn, &FileManager, FConfigCacheIni::Factory, 1 );
 	if( CmdLineCut )
 		debugf( NAME_Warning, TEXT("The command line is longer than %i characters: the arguments after '%s' were dropped"), ARRAY_COUNT(CmdLine), CmdLine + Max(0, appStrlen(CmdLine) - 40) );
 
@@ -951,29 +951,29 @@ int main( int argc, char* argv[] )
 
 #if defined(__ANDROID__)
 //
-// Android: SDLActivity loads libUT99.so and calls SDL_main on its SDL thread, whose stack is Android's default
+// Android: SDLActivity loads libUnreal.so and calls SDL_main on its SDL thread, whose stack is Android's default
 // 1 MB. The engine runs on a thread of its own with the 8 MB a Linux main thread has (the script VM and the
 // level code recurse deeply); SDL_main waits for it. SDL's Android calls attach whichever thread makes them.
 //
-struct FUT99MainArgs { int argc; char** argv; int Result; };
-static void* UT99MainThread( void* Arg )
+struct FUnrealMainArgs { int argc; char** argv; int Result; };
+static void* UnrealMainThread( void* Arg )
 {
-	FUT99MainArgs* Args = (FUT99MainArgs*)Arg;
-	Args->Result = UT99Main( Args->argc, Args->argv );
+	FUnrealMainArgs* Args = (FUnrealMainArgs*)Arg;
+	Args->Result = UnrealMain( Args->argc, Args->argv );
 	return NULL;
 }
 extern "C" __attribute__((visibility("default"))) int SDL_main( int argc, char** argv )
 {
 	AndroidRedirectStdio();
-	FUT99MainArgs Args = { argc, argv, 1 };
+	FUnrealMainArgs Args = { argc, argv, 1 };
 	pthread_attr_t Attr;
 	pthread_attr_init( &Attr );
 	pthread_attr_setstacksize( &Attr, 8 * 1024 * 1024 );
 	pthread_t Thread;
-	if( pthread_create( &Thread, &Attr, UT99MainThread, &Args ) != 0 )
+	if( pthread_create( &Thread, &Attr, UnrealMainThread, &Args ) != 0 )
 	{
-		__android_log_write( ANDROID_LOG_ERROR, "UT99", "could not start the engine thread: running it on the SDL thread" );
-		Args.Result = UT99Main( argc, argv );
+		__android_log_write( ANDROID_LOG_ERROR, "Unreal", "could not start the engine thread: running it on the SDL thread" );
+		Args.Result = UnrealMain( argc, argv );
 	}
 	else
 		pthread_join( Thread, NULL );

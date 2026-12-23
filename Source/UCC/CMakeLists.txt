@@ -28,10 +28,9 @@ if(BUILD_STATIC)
   # registrants are kept), minus what a headless tool never opens: the viewport, render devices and audio.
   #   Render  -- the software scene renderer; no external libraries, kept so client-flagged commandlets can load it.
   #   IpDrv   -- TcpNetDriver (the server's listen socket), UdpLink/TcpLink, the master/update commandlets.
-  #   UWeb    -- the game ships UWeb.u, whose natives must bind when a server actor loads it.
   #   Fire    -- procedural textures referenced by the stock maps.
   #   Editor  -- UT99 content references Editor classes (bot meshes/skins), and it carries `ucc make`.
-  set(UCC_LINK_PACKAGES Core Engine Render IpDrv UWeb Fire)
+  set(UCC_LINK_PACKAGES Core Engine Render IpDrv Fire)
   if(BUILD_EDITOR)
     list(APPEND UCC_LINK_PACKAGES Editor)
   endif()

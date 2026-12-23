@@ -1,4 +1,4 @@
-project(UnrealTournament CXX)
+project(Unreal CXX)
 
 set(SRC_FILES "Src/Launch.cpp")
 
@@ -6,18 +6,18 @@ if(TARGET_IS_DREAMCAST AND DREAMCAST_NO_WHOLE_ARCHIVE)
   list(APPEND SRC_FILES "Src/ForceLink.cpp")
 endif()
 
-# Android: the game is a shared library, libUT99.so, that SDLActivity loads (GameActivity.getLibraries names
+# Android: the game is a shared library, libUnreal.so, that SDLActivity loads (GameActivity.getLibraries names
 # it) and whose SDL_main it calls; everywhere else an executable.
 if(UE_ANDROID_CLIENT)
   add_library(${PROJECT_NAME} SHARED ${SRC_FILES})
-  set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME UT99 PREFIX "lib" SUFFIX ".so")
+  set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME Unreal PREFIX "lib" SUFFIX ".so")
   target_link_libraries(${PROJECT_NAME} log android)
 else()
   add_executable(${PROJECT_NAME} ${SRC_FILES})
 endif()
 
-# Windows: a Windows-subsystem program like Epic's UnrealTournament.exe (no console window; the log is
-# System/UnrealTournament.log, and stdout still carries it when the program inherits one).
+# Windows: a Windows-subsystem program like Epic's Unreal.exe (no console window; the log is
+# System/Unreal.log, and stdout still carries it when the program inherits one).
 if(MINGW)
   set_target_properties(${PROJECT_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
@@ -172,19 +172,19 @@ if(EMSCRIPTEN)
   else()
     target_link_options(${PROJECT_NAME} PRIVATE -g -sASSERTIONS=1)
   endif()
-  # Preload the web inis (Config/System/web) into /System: appInit derives UnrealTournament.ini and User.ini
+  # Preload the web inis (Engine/Config/web) into /System: appInit derives Unreal.ini and User.ini
   # from Default.ini and DefUser.ini, so both exist at boot. The frontend's asset manifest leaves out the
   # derived inis, so an install's copies never shadow them.
   foreach(_ini Default.ini DefUser.ini)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/../Config/System/web/${_ini}")
+    if(EXISTS "${CMAKE_SOURCE_DIR}/../Engine/Config/web/${_ini}")
       set_property(TARGET ${PROJECT_NAME} APPEND_STRING PROPERTY LINK_FLAGS
-        " --preload-file ${CMAKE_SOURCE_DIR}/../Config/System/web/${_ini}@/System/${_ini}")
+        " --preload-file ${CMAKE_SOURCE_DIR}/../Engine/Config/web/${_ini}@/System/${_ini}")
     endif()
   endforeach()
   # The preloaded inis are link inputs: LINK_DEPENDS relinks when they change.
   set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
-    "${CMAKE_SOURCE_DIR}/../Config/System/web/Default.ini"
-    "${CMAKE_SOURCE_DIR}/../Config/System/web/DefUser.ini")
+    "${CMAKE_SOURCE_DIR}/../Engine/Config/web/Default.ini"
+    "${CMAKE_SOURCE_DIR}/../Engine/Config/web/DefUser.ini")
   # The --js-library shims are link inputs too, which CMake does not infer from a link option.
   set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_SOURCE_DIR}/../vendor/glue/net-shim.js"
@@ -238,7 +238,7 @@ if(EMSCRIPTEN)
   add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/emit-artifact-meta.mjs
       --out=$<TARGET_FILE_DIR:${PROJECT_NAME}>
-      --target=ut99 --abi=${UE_ABI_VERSION}
+      --target=unreal1-226 --abi=${UE_ABI_VERSION}
       --gitSha=${META_GIT_SHA} --builtAt=${META_BUILT_AT} --emcc=${META_EMCC}
       ${META_DEPS}
     COMMENT "Emitting artifact meta.json (docs/05 §4)"
