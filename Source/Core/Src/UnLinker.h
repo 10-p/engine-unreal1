@@ -572,7 +572,7 @@ class ULinkerLoad : public ULinker, public FArchive
 					TmpPkg = CreatePackage( NULL, TEXT("UnrealShare") );
 					goto SharewareKludge;
 				}
-				appThrowf( Error );
+				appThrowf( TEXT("%s"), Error );
 			}
 		}
 		else
