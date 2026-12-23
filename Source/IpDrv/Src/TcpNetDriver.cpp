@@ -356,11 +356,6 @@ class DLL_EXPORT_CLASS UTcpNetDriver : public UNetDriver
 			return 0;
 		}
 #endif
-#ifndef PLATFORM_DREAMCAST
-		UBOOL Yes=1;
-		if( setsockopt( Socket, SOL_SOCKET, SO_REUSEADDR, (char*)&Yes, sizeof(Yes) ) )
-			debugf(TEXT("setsockopt with SO_REUSEADDR failed"));
-#endif
 		// Increase socket queue size, because we are polling rather than threading
 		// and thus we rely on Windows Sockets to buffer a lot of data on the server.
 		INT RecvSize = Connect ? 0x8000 : 0x20000, SizeSize=sizeof(RecvSize);
@@ -383,7 +378,7 @@ class DLL_EXPORT_CLASS UTcpNetDriver : public UNetDriver
 			LocalAddr.sin_port = htons(URL.Port);
 		}
 		INT AttemptPort = ntohs(LocalAddr.sin_port);
-		INT boundport   = bindnextport( Socket, &LocalAddr, HardcodedPort ? 1 : 20, 1 );
+		INT boundport   = bindnextport( Socket, &LocalAddr, HardcodedPort ? 1 : 20, 20 );
 		if( boundport==0 )
 		{
 			Error = FString::Printf( TEXT("%s: binding to port %i failed (%i)"), SOCKET_API, AttemptPort, SocketError() );

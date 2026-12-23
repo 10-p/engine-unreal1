@@ -62,7 +62,7 @@ void AUdpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 		const INT Bound = InPort ? InPort : GNextSyntheticPort++;
 		Port = Bound;
 		WebRTCLan_Bind( this, Bound );
-		*(INT*)Result = Bound;
+		*(DWORD*)Result = 1;
 		return;
 	}
 #endif
@@ -99,7 +99,7 @@ void AUdpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 						#endif
 						{
 							// Success.
-							*(INT*)Result = boundport;
+							*(DWORD*)Result = 1;
 							Port = ntohs( Addr.sin_port );
 							return;
 						}
@@ -117,7 +117,7 @@ void AUdpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 		else Stack.Logf( TEXT("BindPort: already bound") );
 	}
 	else Stack.Logf( TEXT("BindPort: winsock failed") );
-	*(INT*)Result = 0;
+	*(DWORD*)Result = 0;
 	unguard;
 }
 

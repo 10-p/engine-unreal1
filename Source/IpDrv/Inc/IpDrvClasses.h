@@ -141,11 +141,7 @@ enum ELinkState
     STATE_Listening         =2,
     STATE_Connecting        =3,
     STATE_Connected         =4,
-    STATE_ListenClosePending=5,
-    STATE_ConnectClosePending=6,
-    STATE_ListenClosing     =7,
-    STATE_ConnectClosing    =8,
-    STATE_MAX               =9,
+    STATE_MAX               =5,
 };
 
 struct ATcpLink_eventReceivedBinary_Parms
@@ -175,8 +171,6 @@ class IPDRV_API ATcpLink : public AInternetLink
 public:
     BYTE LinkState;
     FIpAddr RemoteAddr;
-    class UClass* AcceptClass;
-    TArray<BYTE> SendFIFO;
     DECLARE_FUNCTION(execReadBinary);
     DECLARE_FUNCTION(execReadText);
     DECLARE_FUNCTION(execSendBinary);

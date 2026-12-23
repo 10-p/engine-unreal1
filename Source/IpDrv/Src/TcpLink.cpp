@@ -94,7 +94,7 @@ void ATcpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 							// Successfully bound the port.
 							Port = ntohs( Addr.sin_port );
 							LinkState = STATE_Ready;
-							*(INT*)Result = boundport;
+							*(DWORD*)Result = 1;
 							return;
 						}
 						else Stack.Logf( TEXT("BindPort: ioctlsocket or fcntl failed") );
@@ -111,7 +111,7 @@ void ATcpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 		else Stack.Logf( TEXT("BindPort: already bound") );
 	}
 	else Stack.Logf( TEXT("BindPort: winsock failed") );
-	*(INT*)Result = 0;
+	*(DWORD*)Result = 0;
 	unguardexec;
 }
 
@@ -165,22 +165,18 @@ void ATcpLink::execListen( FFrame& Stack, RESULT_DECL )
 	INT Error;
 	if ( GInitialized && HasSocket() )
 	{
-		if( LinkState != STATE_ListenClosing )
+		if ( LinkState != STATE_Ready ) {
+			*(DWORD*)Result = 0;
+			return;
+		}
+		Error = listen(Socket, 1);
+		if (Error == SOCKET_ERROR)
 		{
-			if ( LinkState != STATE_Ready ) {
-				*(DWORD*)Result = 0;
-				return;
-			}
-			Error = listen(Socket, 1);
-			if (Error == SOCKET_ERROR)
-			{
-				Stack.Logf( TEXT("Listen: listen failed") );
-				*(DWORD*)Result = 0;
-				return;
-			}
+			Stack.Logf( TEXT("Listen: listen failed") );
+			*(DWORD*)Result = 0;
+			return;
 		}
 		LinkState = STATE_Listening;
-		SendFIFO.Empty();
 		*(DWORD*)Result = 1;
 		return;
 	}
@@ -211,7 +207,6 @@ UBOOL ATcpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
 				CheckConnectionQueue();
 				// Then we poll each connection for queued input.
 				PollConnections();
-				FlushSendBuffer();
 				break;
 			case STATE_Connecting:
 				// We are trying to connect, so find out if the connection
@@ -220,15 +215,8 @@ UBOOL ATcpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
 				PollConnections();
 				break;
 			case STATE_Connected:
-				PollConnections();				
-				FlushSendBuffer();
-				break;
-			case STATE_ConnectClosePending:
-			case STATE_ListenClosePending:
 				PollConnections();
-				if(!FlushSendBuffer())
-					ShutdownConnection();
-				break;				
+				break;
 		}
 	}
 
@@ -237,13 +225,9 @@ UBOOL ATcpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
 	{
 		case STATE_Connecting:
 			return Result;
-		case STATE_ConnectClosing:
-		case STATE_ConnectClosePending:
 		case STATE_Connected:
 			CheckSocket = &Socket;
 			break;
-		case STATE_ListenClosing:
-		case STATE_ListenClosePending:
 		case STATE_Listening:
 			CheckSocket = &RemoteSocket;
 			break;
@@ -316,36 +300,15 @@ ATcpLink::CheckConnectionQueue()
 		return;
 	}
 
-	if ( !AcceptClass && RemoteSocket != INVALID_SOCKET ) {
+	if ( RemoteSocket != INVALID_SOCKET ) {
 		debugf( NAME_Log, TEXT("Discarding redundant connection attempt.") );
 		debugf( NAME_Log, TEXT("Current socket handle is %i"), RemoteSocket);
+		closesocket( NewSocket );
 		return;
 	}
 
 	SetNonBlocking(NewSocket);
 	
-	if( AcceptClass )
-	{
-		if( AcceptClass->IsChildOf(ATcpLink::StaticClass()) )
-		{
-			ATcpLink *Child = Cast<ATcpLink>( GetLevel()->SpawnActor( AcceptClass, NAME_None, this, Instigator, Location, Rotation ) );
-			if( !Child )
-				debugf( NAME_Log, TEXT("Could not spawn AcceptClass!") );
-
-			Child->LinkState = STATE_Connected;
-			Child->LinkMode = LinkMode;
-			Child->Socket = NewSocket;
-			IpGetInt( ForeignHost.sin_addr, Child->RemoteAddr.Addr );
-			Child->RemoteAddr.Addr = htonl( Child->RemoteAddr.Addr );
-			Child->RemoteAddr.Port = ForeignHost.sin_port;
-			Child->eventAccepted();
-		}
-		else
-			debugf( NAME_Log, TEXT("AcceptClass is not a TcpLink!") );
-
-		return;
-	}
-
 	RemoteSocket = NewSocket;
 	IpGetInt( ForeignHost.sin_addr, RemoteAddr.Addr );
 	RemoteAddr.Addr = htonl( RemoteAddr.Addr );
@@ -382,53 +345,17 @@ ATcpLink::PollConnections()
 			DataPending = 1;
 		}
 	} else if ( ReceiveMode == RMODE_Event ) {
-		if ( LinkMode == MODE_Text ) {
-			char Str[1000];
-			INT BytesReceived;
-
-			for ( INT i=0; i<1000; i++ )
-				Str[i] = 0;
-
-			if ( RemoteSocket != INVALID_SOCKET )
-				BytesReceived = recv( (SOCKET) RemoteSocket, Str, sizeof(Str) - 1, 0 );
-			else
-				BytesReceived = recv( (SOCKET) Socket, Str, sizeof(Str) - 1, 0 );
-
-			if( BytesReceived != SOCKET_ERROR )
-			{
-				Str[BytesReceived]=0;
-				eventReceivedText( appFromAnsi(Str) );
-			}
-		} else if ( LinkMode == MODE_Line ) {
-			char Str[1000];
-			INT BytesReceived;
-
-			for ( INT i=0; i<1000; i++ )
-				Str[i] = 0;
-
-			if ( RemoteSocket != INVALID_SOCKET )
-				BytesReceived = recv( (SOCKET) RemoteSocket, Str, sizeof(Str) - 1, 0 );
-			else
-				BytesReceived = recv( (SOCKET) Socket, Str, sizeof(Str) - 1, 0 );
-
-			if( BytesReceived != SOCKET_ERROR )
-			{
-				Str[BytesReceived]=0;
-				eventReceivedLine( appFromAnsi(Str) );
-			}
-		} else if ( LinkMode == MODE_Binary ) {
-			BYTE Str[1000];
-			INT BytesReceived;
-
-			for ( INT i=0; i<1000; i++ )
-				Str[i] = 0;
-
-			if ( RemoteSocket != INVALID_SOCKET )
-				BytesReceived = recv( (SOCKET) RemoteSocket, (char*) Str, sizeof(Str) - 1, 0 );
-			else
-				BytesReceived = recv( (SOCKET) Socket, (char*) Str, sizeof(Str) - 1, 0 );
-
-			if( BytesReceived != SOCKET_ERROR )
+		// One read a tick. MODE_Line hands over what arrived, as MODE_Text does: lines are not put together here.
+		BYTE Str[256];
+		appMemzero( Str, sizeof(Str) );
+		INT BytesReceived = recv( GetDataSocket(), (char*)Str, 240, 0 );
+		if( BytesReceived != SOCKET_ERROR )
+		{
+			if( LinkMode == MODE_Text )
+				eventReceivedText( appFromAnsi((ANSICHAR*)Str) );
+			else if( LinkMode == MODE_Line )
+				eventReceivedLine( appFromAnsi((ANSICHAR*)Str) );
+			else if( LinkMode == MODE_Binary )
 				eventReceivedBinary( BytesReceived, Str );
 		}
 	}
@@ -470,7 +397,6 @@ void ATcpLink::execOpen( FFrame& Stack, RESULT_DECL )
 		}
 				
 		LinkState = STATE_Connecting;
-		SendFIFO.Empty();
 	}
 
 	*(DWORD*) Result = 1;
@@ -512,8 +438,8 @@ ATcpLink::CheckConnectionAttempt()
 }
 
 //
-// Close: Closes the specified connection.  If no connection
-// is specified, closes the "main" connection..
+// Close: Closes the link's connection. A listening link loses its client and is ready to Listen again; without a
+// client there is nothing to close, and it fails.
 //
 void ATcpLink::execClose( FFrame& Stack, RESULT_DECL )
 {
@@ -522,53 +448,30 @@ void ATcpLink::execClose( FFrame& Stack, RESULT_DECL )
 
 	if ( GInitialized && HasSocket() )
 	{
-		if ( LinkState == STATE_Listening )
+		INT Error;
+		if( LinkState == STATE_Listening )
 		{
-			// if we're listening and not connected, just go into the ListenClosing state
-			// to stop performing accept()'s.  If we're listening and connected, we stay in
-			// the Listening state to accept further connections.
-			if( RemoteSocket != INVALID_SOCKET )
-				LinkState = STATE_ListenClosePending;
-			else
-				LinkState = STATE_ListenClosing;
+			Error        = closesocket( (SOCKET)RemoteSocket );
+			RemoteSocket = INVALID_SOCKET;
 		}
 		else
-			LinkState = STATE_ConnectClosePending;
-	}
-	*(DWORD*) Result = 1;
-	unguardexec;
-}
-
-//
-// Gracefully shutdown a connection
-//
-void ATcpLink::ShutdownConnection()
-{
-	guard(ATcpLink::ShutdownConnection);
-	if ( GInitialized && HasSocket() )
-	{
-		INT Error = 0;
-		if( LinkState == STATE_ListenClosePending )
 		{
-			Error = shutdown( (SOCKET) RemoteSocket, 2 );
-			if( Error != SOCKET_ERROR )
-				LinkState = STATE_ListenClosing;
-		}
-		else
-		if( LinkState == STATE_ConnectClosePending )
-		{
-			Error = shutdown( (SOCKET) Socket, 2 );
-			if( Error != SOCKET_ERROR )
-				LinkState = STATE_ConnectClosing;
+			Error  = closesocket( GetSocket() );
+			Socket = INVALID_SOCKET;
 		}
 		if( Error == SOCKET_ERROR )
 		{
 			debugf( NAME_Log, TEXT("Close: Error while attempting to close socket.") );
 			if ( WSAGetLastError() == WSAENOTSOCK )
 				debugf( NAME_Log, TEXT("Close: Tried to close an invalid socket.") );
+			*(DWORD*) Result = 0;
+			return;
 		}
+		LinkState = LinkState==STATE_Listening ? STATE_Ready : STATE_Initialized;
 	}
-	unguard;
+	eventClosed();
+	*(DWORD*) Result = 1;
+	unguardexec;
 }
 
 //
@@ -609,35 +512,6 @@ void ATcpLink::execReadText( FFrame& Stack, RESULT_DECL )
 }
 
 //
-// Send buffered data
-//
-UBOOL ATcpLink::FlushSendBuffer()
-{
-	guard(ATcpLink::FlushSendBuffer);
-	if ( (LinkState == STATE_Listening) || 
-		 (LinkState == STATE_Connected) ||
-		 (LinkState == STATE_ConnectClosePending) ||
-		 (LinkState == STATE_ListenClosePending))
-	{
-		INT Count = Min<INT>(SendFIFO.Num(), 512);
-		INT BytesSent;
-		while(Count > 0)
-		{
-			if ( RemoteSocket != INVALID_SOCKET )
-				BytesSent = send( (SOCKET) RemoteSocket, (char*)&SendFIFO(0), Count, 0 );
-			else
-				BytesSent = send( (SOCKET) Socket, (char*)&SendFIFO(0), Count, 0 );
-			if ( BytesSent == SOCKET_ERROR )
-				return 1;
-			SendFIFO.Remove(0, BytesSent);
-			Count = Min<INT>(SendFIFO.Num(), 512);
-		}
-	}
-	return 0;
-	unguard;
-}
-
-//
 // Send raw binary data.
 //
 void ATcpLink::execSendBinary( FFrame& Stack, RESULT_DECL )
@@ -649,13 +523,16 @@ void ATcpLink::execSendBinary( FFrame& Stack, RESULT_DECL )
 
 	if ( GInitialized && HasSocket() )
 	{
-		INT Index = SendFIFO.Add( Count );
-		for(INT i=0; i < Count; i++)
-			SendFIFO(i+Index) = B[i];	
-
-		*(DWORD*)Result = Count;
-		FlushSendBuffer();
-		return;
+		if( LinkState==STATE_Listening || LinkState==STATE_Connected )
+		{
+			INT BytesSent = send( GetDataSocket(), (char*)B, Count, 0 );
+			if( BytesSent != SOCKET_ERROR )
+			{
+				*(INT*)Result = BytesSent;
+				return;
+			}
+			debugf( NAME_Log, TEXT("SendBinary: Error sending bytes: %i"), WSAGetLastError() );
+		}
 	}
 	*(DWORD*)Result = 0;
 	unguardexec;
@@ -672,21 +549,17 @@ void ATcpLink::execSendText( FFrame& Stack, RESULT_DECL )
 	P_GET_STR( Str );
 	P_FINISH;
 
-	*(DWORD*)Result = 0;
-	if( GInitialized && HasSocket() )
+	if( GInitialized && HasSocket() && (LinkState==STATE_Listening || LinkState==STATE_Connected) )
 	{
 		if( LinkMode == MODE_Line )
 			Str += TEXT("\r\n");
-	
-		const char* p = appToAnsi(*Str);
-		INT Count = Str.Len();
-		INT Index = SendFIFO.Add( Count );
-		for(INT i=0; i < Count; i++)
-			SendFIFO(i+Index) = p[i];
-	
-		*(DWORD*)Result = Count;
-		FlushSendBuffer();
-		return;
+		INT BytesSent = send( GetDataSocket(), appToAnsi(*Str), Str.Len(), 0 );
+		if( BytesSent != SOCKET_ERROR )
+		{
+			*(INT*)Result = BytesSent;
+			return;
+		}
+		debugf( NAME_Log, TEXT("SendText: Error sending text: %i"), WSAGetLastError() );
 	}
 	*(DWORD*)Result = 0;
 	unguardexec;

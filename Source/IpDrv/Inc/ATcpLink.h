@@ -10,8 +10,12 @@
 	void CheckConnectionAttempt();
 	void CheckConnectionQueue();
 	void PollConnections();
-	UBOOL FlushSendBuffer();
-	void ShutdownConnection();
+
+	// The socket that data goes over: the accepted client's when there is one.
+	SOCKET GetDataSocket()
+	{
+		return RemoteSocket!=INVALID_SOCKET ? (SOCKET)RemoteSocket : GetSocket();
+	}
 
 /*-----------------------------------------------------------------------------
 	The End.
