@@ -285,6 +285,12 @@ public:
 		Ar << AR_INDEX(N.iCollisionBound) << AR_INDEX(N.iRenderBound);
 		Ar << N.iZone[0] << N.iZone[1];
 		Ar << N.NumVertices;
+		if( Ar.IsLoading() && N.NumVertices>MAX_NODE_VERTICES )
+		{
+			// The renderer has room for so many and those that clipping adds.
+			debugf( NAME_Warning, "A BSP node with %i vertices, the limit is %i", (INT)N.NumVertices, (INT)MAX_NODE_VERTICES );
+			N.NumVertices = MAX_NODE_VERTICES;
+		}
 		Ar << N.iLeaf[0] << N.iLeaf[1];
 		return Ar;
 		unguard;
@@ -614,8 +620,17 @@ public:
 		guard(FPoly<<);
 		Ar << AR_INDEX(Poly.NumVertices);
 		Ar << Poly.Base << Poly.Normal << Poly.TextureU << Poly.TextureV;
-		for( int i=0; i<Poly.NumVertices; i++ )
-			Ar << Poly.Vertex[i];
+		// The number comes from the file: more than fit in are read and dropped, as far as a file can be meant.
+		for( int i=0; i<Min<INT>(Poly.NumVertices,255); i++ )
+		{
+			FVector Extra(0,0,0);
+			Ar << (i<MAX_VERTICES ? Poly.Vertex[i] : Extra);
+		}
+		if( Ar.IsLoading() && (Poly.NumVertices<0 || Poly.NumVertices>MAX_VERTICES) )
+		{
+			debugf( NAME_Warning, "A polygon with %i vertices, the limit is %i", (INT)Poly.NumVertices, (INT)MAX_VERTICES );
+			Poly.NumVertices = Poly.NumVertices<0 ? 0 : (INT)MAX_VERTICES;
+		}
 		Ar << Poly.PolyFlags;
 		Ar << *(UObject**)&Poly.Actor << Poly.Texture << Poly.ItemName;
 		Ar << AR_INDEX(Poly.iLink) << AR_INDEX(Poly.iBrushPoly) << Poly.PanU << Poly.PanV;
