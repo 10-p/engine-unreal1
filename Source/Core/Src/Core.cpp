@@ -32,7 +32,7 @@ CORE_API DWORD GProcessorCount=1;
 CORE_API DWORD GPhysicalMemory=16384*1024;
 CORE_API UBOOL GIsEditor=0;
 CORE_API UBOOL GIsClient=0;
-CORE_API UBOOL GIsRemoteClient=0;	// Whether the level played is a remote server's: its script may not start programs here.
+CORE_API UBOOL GIsRemoteClient=0;	// Whether the level played is a remote server's: see appServerScript.
 CORE_API UBOOL GIsServer=0;
 CORE_API UBOOL GIsCriticalError=0;
 CORE_API UBOOL GIsStarted=0;
@@ -53,6 +53,35 @@ CORE_API UBOOL GIsKatmai=0;
 CORE_API UBOOL GIsK6=0;
 CORE_API UBOOL GIsK63D=0;
 #endif
+
+/*-----------------------------------------------------------------------------
+	Script of a remote server.
+-----------------------------------------------------------------------------*/
+
+// Whether this run has opened a package a server sent. Stays on until the program exits: an object of the package may
+// outlive the visit.
+static UBOOL GServerPackageOpened=0;
+
+//
+// Whether script of a remote server may be running on this client. Such script starts no program,
+// changes no setting that names folders to write and clean, and saves no level of the server.
+//
+CORE_API UBOOL appServerScript()
+{
+	return GIsRemoteClient || (GServerPackageOpened && GIsClient);
+}
+
+//
+// Whether a package file about to be opened came from a server. A download keeps one of these two file types, by
+// whatever path or setting it is reached.
+//
+CORE_API UBOOL appServerPackage( const char* Filename )
+{
+	for( ; *Filename; Filename++ )
+		if( !appStrnicmp(Filename,".uxx",4) || !appStrnicmp(Filename,".tmp",4) )
+			return GServerPackageOpened = 1;
+	return 0;
+}
 
 /*-----------------------------------------------------------------------------
 	Explicit instantiation.

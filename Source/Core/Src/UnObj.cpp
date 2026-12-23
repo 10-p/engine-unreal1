@@ -817,6 +817,11 @@ void UObject::LoadConfig( FName Type, UClass* Class, const char* Filename )
 // Save configuration.
 //warning: Must be safe on class-default metaobjects.
 //
+// The settings that name folders to write and clean keep their values while script of a server may be running.
+static UBOOL IsKeptSection( const char* Section )
+{
+	return appServerScript() && !appStricmp(Section,"Core.System");
+}
 void UObject::SaveConfig( DWORD Flags, const char* Filename )
 {
 	guard(UObject::SaveConfig);
@@ -835,7 +840,8 @@ void UObject::SaveConfig( DWORD Flags, const char* Filename )
 				}
 				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 1 );
 				UClass* SaveClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : GetClass();
-				SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
+				if( !IsKeptSection(SaveClass->GetPathName()) )
+					SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
 			}
 		}
 	}
@@ -1053,6 +1059,8 @@ void FObjectManager::InitProperties( UClass* Class, BYTE* Data, INT DataCount, U
 void FObjectManager::GlobalSetProperty( const char* Value, UClass* Class, UProperty* Property, INT Offset, UBOOL Immediate )
 {
 	guard(FObjectManager::GlobalSetProperty);
+	if( IsKeptSection(Class->GetPathName()) )
+		return;
 
 	// Apply to existing objects of the class, with notification.
 	if( Immediate )
@@ -2256,6 +2264,14 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 	check(InParent);
 	check(Filename);
 	DWORD Time=0; uclock(Time);
+
+	// The level of a server is not kept: its script would come back with it in a later game.
+	UPackage* Package = Cast<UPackage>( InParent );
+	if( !GIsEditor && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
+	{
+		debugf( NAME_Log, "A server's level is not saved" );
+		return 0;
+	}
 
 	// Tag parent flags.
 	if( Cast<UPackage>( InParent ) )

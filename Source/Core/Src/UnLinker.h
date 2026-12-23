@@ -445,6 +445,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 	{
 		guard(ULinkerLoad::ULinkerLoad);
 		debugf( "Loading: %s", InParent->GetFullName() );
+		UBOOL ServerSent = appServerPackage( InFilename );
 
 		// Error if linker already loaded.
 		for( INT i=0; i<GObj.Loaders.Num(); i++ )
@@ -471,7 +472,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		*this << Summary;
 		ArVer = Summary.FileVersion;
 		if( Cast<UPackage>(LinkerRoot) )
-			Cast<UPackage>(LinkerRoot)->PackageFlags = Summary.PackageFlags;
+			Cast<UPackage>(LinkerRoot)->PackageFlags = Summary.PackageFlags | (ServerSent ? PKG_Unsecure : 0);
 		unguard;
 		//if( Summary.FileVersion < 61 )
 		//	debugf("!!!!!!!!!!!!!!!!!!!!!%s %i",Filename,Summary.FileVersion);

@@ -34,6 +34,7 @@ enum EPackageFlags
 {
 	PKG_AllowDownload	= 0x0001,	// Allow downloading package.
 	PKG_Optional        = 0x0002,	// Purely optional for clients.
+	PKG_Unsecure        = 0x0010,	// Not trusted: a server sent it.
 	PKG_Need			= 0x8000,	// Client needs to download this package.
 };
 

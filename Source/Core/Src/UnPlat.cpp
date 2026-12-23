@@ -234,9 +234,9 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
-		if( GIsRemoteClient )
+		if( appServerScript() )
 		{
-			Out->Logf( "RELAUNCH is not available while playing on a server." );
+			Out->Logf( "RELAUNCH is not available while playing on a server, or after one has sent a package." );
 			return 1;
 		}
 		Out->Logf( "Relaunch: %s", Cmd );
