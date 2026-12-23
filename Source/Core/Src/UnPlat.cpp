@@ -1217,7 +1217,7 @@ CORE_API void appCreateTempFilename( const char* Path, char* Result256 )
 	guard(appCreateTempFilename);
 	int i=rand();
 	do
-		appSprintf( Result256, "%s%04X.tmp", Path, i );
+		appSprintf( Result256, "%s%04X.tmp", Path, i++ );
 	while( appFSize(Result256)>0 );
 	unguard;
 }
