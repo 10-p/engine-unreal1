@@ -344,6 +344,25 @@ static void BrowseCommand( UGameEngine* Engine, const FURL& URL, const TCHAR* Te
 }
 
 //
+// The same on a server without a player of its own: at the end of the tick, and the clients come along.
+//
+static ETravelType GServerTravelType = TRAVEL_Relative;	// How the next URL of the level is read.
+static UBOOL ServerBrowseCommand( UGameEngine* Engine, const TCHAR* Text, ETravelType Type )
+{
+	guard(ServerBrowseCommand);
+	if( !Engine->GLevel || (Engine->Client && Engine->Client->Viewports.Num()) )
+		return 0;
+	if( Engine->GLevel->GetLevelInfo()->NextURL==TEXT("") )
+	{
+		GServerTravelType = Type;
+		Engine->GLevel->GetLevelInfo()->NextSwitchCountdown = 0.f;
+		Engine->GLevel->GetLevelInfo()->eventServerTravel( Text, 0 );
+	}
+	return 1;
+	unguard;
+}
+
+//
 // This always going to be the last exec handler in the chain. It
 // handles passing the command to all other global handlers.
 //
@@ -366,12 +385,14 @@ UBOOL UGameEngine::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	Str = Cmd;
 	if( ParseCommand( &Str, TEXT("OPEN") ) )
 	{
-		BrowseCommand( this, FURL(&LastURL,Str,TRAVEL_Partial), Str, TRAVEL_Partial, TEXT("Open failed: %s"), Ar );
+		if( !ServerBrowseCommand( this, Str, TRAVEL_Partial ) )
+			BrowseCommand( this, FURL(&LastURL,Str,TRAVEL_Partial), Str, TRAVEL_Partial, TEXT("Open failed: %s"), Ar );
 		return 1;
 	}
 	else if( ParseCommand( &Str, TEXT("START") ) )
 	{
-		BrowseCommand( this, FURL(&LastURL,Str,TRAVEL_Absolute), Str, TRAVEL_Absolute, TEXT("Start failed: %s"), Ar );
+		if( !ServerBrowseCommand( this, Str, TRAVEL_Absolute ) )
+			BrowseCommand( this, FURL(&LastURL,Str,TRAVEL_Absolute), Str, TRAVEL_Absolute, TEXT("Start failed: %s"), Ar );
 		return 1;
 	}
 	else if( ParseCommand( &Str, TEXT("SERVERTRAVEL") ) && (GIsServer && !GIsClient) )
@@ -1716,7 +1737,9 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 			}
 			debugf( TEXT("Server switch level: %s"), *GLevel->GetLevelInfo()->NextURL );
 			FString Error;
-			Browse( FURL(&LastURL,*GLevel->GetLevelInfo()->NextURL,TRAVEL_Relative), &TravelInfo, Error );
+			const ETravelType TravelType = GServerTravelType;
+			GServerTravelType = TRAVEL_Relative;
+			Browse( FURL(&LastURL,*GLevel->GetLevelInfo()->NextURL,TravelType), &TravelInfo, Error );
 			GLevel->GetLevelInfo()->NextURL = TEXT("");
 			return;
 		}
