@@ -687,7 +687,7 @@ void appLaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
 	debugf( NAME_Log, TEXT("LaunchURL %s"), URL );
 	UBOOL Launched = 0;
 #if defined(PLATFORM_WIN32)
-	Launched = (PTRINT)ShellExecuteA( NULL, "open", URL, Parms ? Parms : "", "", SW_SHOWNORMAL ) > 32;
+	Launched = appIsBrowserURL( URL ) && (PTRINT)ShellExecuteA( NULL, "open", URL, Parms ? Parms : "", "", SW_SHOWNORMAL ) > 32;
 #elif !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(PLATFORM_DREAMCAST)
 	// The desktop's opener takes web addresses to the browser. It runs as nobody's child (two forks), and tells
 	// through a pipe that closes itself when the program could not be started. Nothing but system calls run in
