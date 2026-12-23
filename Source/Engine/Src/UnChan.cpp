@@ -1204,8 +1204,8 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			{
 				// Open temporary file initially.
 				debugf( NAME_DevNet, "Receiving package '%s'", Info.Parent->GetName() );
-				appMkdir( GSys->CachePath );
-				appCreateTempFilename( GSys->CachePath, Filename );
+				appMkdir( PATH(GSys->CachePath) );
+				appCreateTempFilename( PATH(GSys->CachePath), Filename );
 				File = appFopen( Filename, "wb" );
 			}
 
