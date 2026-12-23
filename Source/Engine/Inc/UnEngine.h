@@ -31,7 +31,7 @@ class ENGINE_API UEngine : public USubsystem
 	INT						TickCycles, GameCycles, ClientCycles;
 	INT						CacheSizeMegs;
 	BITFIELD				UseSound;
-	FLOAT					CurrentTickRate;
+	static FLOAT			CurrentTickRate;	// frames in the last second; static, as the script class has no such member
 
 	// Constructors.
 	UEngine();

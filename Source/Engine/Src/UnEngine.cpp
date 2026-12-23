@@ -25,6 +25,7 @@ IMPLEMENT_CLASS(URenderIterator);
 //
 // Construct the engine.
 //
+FLOAT UEngine::CurrentTickRate = 0.f;
 UEngine::UEngine()
 {
 	guard(UEngine::UEngine);
@@ -40,7 +41,6 @@ void UEngine::StaticConstructor()
 
 	new(GetClass(),TEXT("CacheSizeMegs"),      RF_Public)UIntProperty (CPP_PROPERTY(CacheSizeMegs      ), TEXT("Settings"), CPF_Config );
 	new(GetClass(),TEXT("UseSound"),           RF_Public)UBoolProperty(CPP_PROPERTY(UseSound           ), TEXT("Settings"), CPF_Config );
-	CurrentTickRate = 0.f;
 
 	unguard;
 }

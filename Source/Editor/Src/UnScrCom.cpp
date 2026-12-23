@@ -185,7 +185,7 @@ FString FScriptCompiler::GetContext()
 		Path = Path.LeftChop( 1 );
 	return FString::Printf
 	(
-		TEXT("%s%s\\Classes\\%s.uc(%i)"),
+		TEXT("%s%s") PATH_SEPARATOR TEXT("Classes") PATH_SEPARATOR TEXT("%s.uc(%i)"),
 		*Path, 
 		Class->GetOuter()->GetName(), 
 		Class->GetName(), 
@@ -807,7 +807,7 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		c = GetChar(1);
 		while( (c!='"') && !IsEOL(c) )
 		{
-			if( c==PATH_SEPARATOR[0] )
+			if( c=='\\' )
 			{
 				c = GetChar(1);
 				if( IsEOL(c) )

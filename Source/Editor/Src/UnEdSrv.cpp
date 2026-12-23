@@ -96,7 +96,7 @@ UBOOL UEditorEngine::SafeExec( const TCHAR* InStr, FOutputDevice& Ar )
 			ObjectName = FileName;
 			for( ; ; )
 			{
-				INT i=ObjectName.InStr(PATH_SEPARATOR);
+				INT i=ObjectName.InStr(TEXT("\\"));
 				if( i==-1 )
 					i=ObjectName.InStr(TEXT("/"));
 				if( i==-1 )
@@ -172,7 +172,7 @@ UBOOL UEditorEngine::SafeExec( const TCHAR* InStr, FOutputDevice& Ar )
 				{
 					// Deduce package name from filename.
 					TCHAR* End = TempFname + appStrlen(TempFname);
-					while( End>TempFname && End[-1]!=PATH_SEPARATOR[0] && End[-1]!='/' )
+					while( End>TempFname && End[-1]!='\\' && End[-1]!='/' )
 						End--;
 					appStrncpy( TempName, End, NAME_SIZE );
 					if( appStrchr(TempName,'.') )
