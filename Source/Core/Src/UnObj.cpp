@@ -2173,7 +2173,11 @@ UBOOL UObject::ResolveName( UObject*& InPackage, const TCHAR*& InName, UBOOL Cre
 
 		// Look up name.
 		TCHAR* Temp = appStaticString1024();
-		if( !GConfig->GetString( Section, Key, Temp, 1024, SystemIni?TEXT("System"):TEXT("User") ) )
+		const TCHAR* IniFile
+		=	GSafeMode
+		?	(SystemIni ? TEXT("Default.ini") : TEXT("DefUser.ini"))
+		:	(SystemIni ? TEXT("System")      : TEXT("User"));
+		if( !GConfig->GetString( Section, Key, Temp, 1024, IniFile ) )
 		{
 			if( Throw )
 				appThrowf( LocalizeError("ConfigNotFound"), InName );
