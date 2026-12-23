@@ -9,12 +9,6 @@
 #include "EnginePrivate.h"
 #include "UnRender.h"
 
-#ifdef WIN32
-#include "UnDDraw.h"
-#include "Palette.h"
-#include "S3tc.h"
-#endif
-
 /*-----------------------------------------------------------------------------
 	UBitmap.
 -----------------------------------------------------------------------------*/
@@ -113,14 +107,18 @@ void UTexture::LockForDraw( FTextureInfo& TextureInfo, DOUBLE CurrentTime, INT L
 }
 
 //
-// Lock the S3TC copy (UseComp) or the stored mips.
+// Lock the S3TC copy (UseComp) or the stored mips. Stored S3TC mips are given to a renderer that cannot use them
+// in its DecompFormat.
 //
 void UTexture::LockMips( FTextureInfo& TextureInfo, DOUBLE CurrentTime, INT LOD, URenderDevice* RenDev, UBOOL UseComp )
 {
 	guard(UTexture::LockMips);
 
 	// See if format needs translating.
-	TArray<FMipmap>& WhichMips = UseComp ? CompMips : Mips;
+	UBOOL Decomp = !UseComp && Format==TEXF_DXT1 && !GIsEditor && !(RenDev && RenDev->SupportsTC);
+	if( Decomp )
+		Decompress( (ETextureFormat)(RenDev ? RenDev->DecompFormat : TEXF_P8) );
+	TArray<FMipmap>& WhichMips = (UseComp || Decomp) ? CompMips : Mips;
 
 	// Adjust LOD.
 	if( LOD==-1 )
@@ -146,7 +144,7 @@ void UTexture::LockMips( FTextureInfo& TextureInfo, DOUBLE CurrentTime, INT LOD,
 	TextureInfo.USize			= TextureInfo.UClamp			= WhichMips(LOD).USize;
 	TextureInfo.VSize			= TextureInfo.VClamp			= WhichMips(LOD).VSize;
 	TextureInfo.NumMips			= WhichMips.Num() - LOD;
-	TextureInfo.Format          = (ETextureFormat)(UseComp ? CompFormat : Format);
+	TextureInfo.Format          = (ETextureFormat)((UseComp || Decomp) ? CompFormat : Format);
 	if( !bParametric && (!RenDev || !RenDev->PrefersDeferredLoad) )
 		for( INT i=LOD; i<WhichMips.Num(); i++ )
 			WhichMips(i).DataArray.Load();
@@ -494,9 +492,8 @@ void UTexture::CreateMips( UBOOL FullMips, UBOOL Downsample )
 	// Allocate mipmaps.
 	if( Format == TEXF_RGBA8 )
 	{
-		// Decompress the texture to create the decompressed mip set.
+		// The stored mips become S3TC; CompMips hold them as P8.
 		Compress( TEXF_DXT1, FullMips );
-		bHasComp = 1;
 		Decompress( TEXF_P8 );
 	}
 	else if( FullMips )
@@ -784,231 +781,315 @@ UPalette* UPalette::ReplaceWithExisting()
 	DXT functions.
 -----------------------------------------------------------------------------*/
 
-typedef	struct {BYTE rgba[4];} COLOR;
-
-// MSVC only: these call Epic's S3TC encoder and Heckbert quantiser (Engine/Lib/s3tc.lib, which no CMake
-// target links). Every GCC/Clang build, MinGW included, takes the #else stub below.
-#if _MSC_VER
+// Size in bytes of a DXT1 image.
+static INT SizeDXT1( INT USize, INT VSize )
+{
+	return ((USize+3)/4) * ((VSize+3)/4) * 8;
+}
 
 //
-// Compress the texture, with mip-levels if required
+// Decode a DXT1 image. Transparent texels, and those the data does not reach, come out as all zeroes.
+//
+static void DecodeDXT1( TArray<BYTE>& Src, INT USize, INT VSize, FColor* Dest )
+{
+	guard(DecodeDXT1);
+	INT Pos=0;
+	for( INT V=0; V<VSize; V+=4 )
+	{
+		for( INT U=0; U<USize; U+=4, Pos+=8 )
+		{
+			FColor Colors[4];
+			DWORD  Bits = 0xffffffff;
+			for( INT i=0; i<4; i++ )
+				Colors[i] = FColor(0,0,0,0);
+			if( Pos+8<=Src.Num() )
+			{
+				INT C[2], RGB[2][3];
+				for( INT i=0; i<2; i++ )
+				{
+					C[i]      = Src(Pos+i*2) + Src(Pos+i*2+1)*256;
+					RGB[i][0] = ((C[i]>>11)&31)*255/31;
+					RGB[i][1] = ((C[i]>> 5)&63)*255/63;
+					RGB[i][2] = ((C[i]    )&31)*255/31;
+					Colors[i] = FColor( RGB[i][0], RGB[i][1], RGB[i][2], 255 );
+				}
+				if( C[0]>C[1] )
+				{
+					Colors[2] = FColor( (2*RGB[0][0]+RGB[1][0])/3, (2*RGB[0][1]+RGB[1][1])/3, (2*RGB[0][2]+RGB[1][2])/3, 255 );
+					Colors[3] = FColor( (RGB[0][0]+2*RGB[1][0])/3, (RGB[0][1]+2*RGB[1][1])/3, (RGB[0][2]+2*RGB[1][2])/3, 255 );
+				}
+				else Colors[2] = FColor( (RGB[0][0]+RGB[1][0])/2, (RGB[0][1]+RGB[1][1])/2, (RGB[0][2]+RGB[1][2])/2, 255 );
+				Bits = Src(Pos+4) + (Src(Pos+5)<<8) + (Src(Pos+6)<<16) + ((DWORD)Src(Pos+7)<<24);
+			}
+			for( INT y=0; y<4; y++ )
+				for( INT x=0; x<4; x++, Bits>>=2 )
+					if( U+x<USize && V+y<VSize )
+						Dest[(V+y)*USize+U+x] = Colors[Bits&3];
+		}
+	}
+	unguard;
+}
+
+//
+// Encode an opaque DXT1 image: each block's end points are the corners of its color range.
+//
+static void EncodeDXT1( const FColor* Src, INT USize, INT VSize, TArray<BYTE>& Dest )
+{
+	guard(EncodeDXT1);
+	INT Pos=0;
+	for( INT V=0; V<VSize; V+=4 )
+	{
+		for( INT U=0; U<USize; U+=4, Pos+=8 )
+		{
+			// Get the block, repeating the last column and row of an image that is smaller.
+			INT Texels[16][3], Lo[3]={255,255,255}, Hi[3]={0,0,0};
+			for( INT i=0; i<16; i++ )
+			{
+				const FColor& Texel = Src[ Min(V+i/4,VSize-1)*USize + Min(U+(i&3),USize-1) ];
+				Texels[i][0]=Texel.R; Texels[i][1]=Texel.G; Texels[i][2]=Texel.B;
+				for( INT j=0; j<3; j++ )
+				{
+					Lo[j] = Min( Lo[j], Texels[i][j] );
+					Hi[j] = Max( Hi[j], Texels[i][j] );
+				}
+			}
+
+			// The upper end point has the larger value, which selects the opaque four color mode.
+			INT   C0   = ((Hi[0]*31+127)/255<<11) + ((Hi[1]*63+127)/255<<5) + (Hi[2]*31+127)/255;
+			INT   C1   = ((Lo[0]*31+127)/255<<11) + ((Lo[1]*63+127)/255<<5) + (Lo[2]*31+127)/255;
+			DWORD Bits = 0;
+			if( C0!=C1 )
+			{
+				static const INT Weights[4]={3,0,2,1};
+				for( INT i=0; i<16; i++ )
+				{
+					INT Best=0, BestDelta=MAXINT;
+					for( INT k=0; k<4; k++ )
+					{
+						INT Delta=0;
+						for( INT j=0; j<3; j++ )
+							Delta += Square( (Hi[j]*Weights[k]+Lo[j]*(3-Weights[k]))/3 - Texels[i][j] );
+						if( Delta<BestDelta )
+						{
+							BestDelta = Delta;
+							Best      = k;
+						}
+					}
+					Bits |= (DWORD)Best << (i*2);
+				}
+			}
+			Dest(Pos+0) = C0; Dest(Pos+1) = C0>>8;
+			Dest(Pos+2) = C1; Dest(Pos+3) = C1>>8;
+			for( INT i=0; i<4; i++ )
+				Dest(Pos+4+i) = (BYTE)(Bits>>(i*8));
+		}
+	}
+	unguard;
+}
+
+// A set of texels, and the color component that varies most in it.
+struct FColorBox
+{
+	INT First, Num, Part, Lo, Range;
+	static BYTE Get( const FColor& C, INT Part )
+	{
+		return Part==0 ? C.R : Part==1 ? C.G : C.B;
+	}
+	void Set( TArray<FColor>& Texels, INT InFirst, INT InNum )
+	{
+		First=InFirst; Num=InNum; Part=0; Lo=0; Range=-1;
+		for( INT k=0; k<3; k++ )
+		{
+			INT Min=255, Max=0;
+			for( INT i=First; i<First+Num; i++ )
+			{
+				INT V = Get( Texels(i), k );
+				if( V<Min ) Min = V;
+				if( V>Max ) Max = V;
+			}
+			if( Max-Min>Range )
+			{
+				Part=k; Lo=Min; Range=Max-Min;
+			}
+		}
+	}
+};
+
+//
+// Fill a palette's entries 1-255 with colors that represent the image, by median cut. Entry 0 is left for
+// transparent texels.
+//
+static void MakePalette( UPalette* Palette, const TArray<FColor>& Image )
+{
+	guard(MakePalette);
+	FColorBox Boxes[NUM_PAL_COLORS-1];
+	INT NumBoxes=0;
+
+	Palette->Colors.Empty( NUM_PAL_COLORS );
+	for( INT i=0; i<NUM_PAL_COLORS; i++ )
+		new(Palette->Colors)FColor( 0, 0, 0, i ? 255 : 0 );
+
+	TArray<FColor> Texels;
+	for( INT i=0; i<Image.Num(); i++ )
+		if( Image(i).A )
+			Texels.AddItem( Image(i) );
+	if( !Texels.Num() )
+		return;
+
+	Boxes[NumBoxes++].Set( Texels, 0, Texels.Num() );
+	while( NumBoxes<ARRAY_COUNT(Boxes) )
+	{
+		INT Widest=0;
+		for( INT i=1; i<NumBoxes; i++ )
+			if( Boxes[i].Range>Boxes[Widest].Range )
+				Widest = i;
+		FColorBox Box = Boxes[Widest];
+		if( Box.Range==0 )
+			break;
+
+		// Split it at the median, with a texel at least on either side.
+		INT Counts[256];
+		appMemzero( Counts, sizeof(Counts) );
+		for( INT i=Box.First; i<Box.First+Box.Num; i++ )
+			Counts[FColorBox::Get(Texels(i),Box.Part)]++;
+		INT Split=Box.Lo, Below=Counts[Split];
+		while( Split<Box.Lo+Box.Range-1 && Below<Box.Num/2 )
+			Below += Counts[++Split];
+		INT Next=Box.First;
+		for( INT i=Box.First; i<Box.First+Box.Num; i++ )
+			if( FColorBox::Get(Texels(i),Box.Part)<=Split )
+				Exchange( Texels(Next++), Texels(i) );
+		Boxes[Widest    ].Set( Texels, Box.First, Next-Box.First );
+		Boxes[NumBoxes++].Set( Texels, Next, Box.First+Box.Num-Next );
+	}
+
+	// Each box gives its average color.
+	for( INT i=0; i<NumBoxes; i++ )
+	{
+		DOUBLE R=0, G=0, B=0;
+		for( INT j=Boxes[i].First; j<Boxes[i].First+Boxes[i].Num; j++ )
+		{
+			R += Texels(j).R;
+			G += Texels(j).G;
+			B += Texels(j).B;
+		}
+		Palette->Colors(i+1) = FColor( (BYTE)(R/Boxes[i].Num), (BYTE)(G/Boxes[i].Num), (BYTE)(B/Boxes[i].Num), 255 );
+	}
+	unguard;
+}
+
+//
+// Compress the texture, with mip-levels if required. RGBA8 mips are replaced by the S3TC ones; P8 mips stay and
+// CompMips get the S3TC copy.
 //
 UBOOL UTexture::Compress( ETextureFormat InFormat, UBOOL Mipmap )
 {
 	guard(UTexture::Compress);
+	if( InFormat!=TEXF_DXT1 || (Format!=TEXF_RGBA8 && Format!=TEXF_P8) )
+		return 0;
 
-	INT i;
-	FLOAT weight[3]={309,609,82}, inputweight[3];
-	for( i=0; i<3; i++ )
-		inputweight[i] = weight[i]/1000;
-
-	DDSURFACEDESC descIn;
-	descIn.dwSize=sizeof(descIn);
-	descIn.dwFlags=DDSD_WIDTH|DDSD_HEIGHT|DDSD_LPSURFACE|DDSD_PITCH|DDSD_PIXELFORMAT;
-	descIn.ddpfPixelFormat.dwFlags=DDPF_RGB;
-	descIn.ddpfPixelFormat.dwRGBBitCount=32;
-	descIn.ddpfPixelFormat.dwRBitMask=0xff0000;
-	descIn.ddpfPixelFormat.dwGBitMask=0x00ff00;
-	descIn.ddpfPixelFormat.dwBBitMask=0x0000ff;
-
-	// Make 32-bit RGBA.
-	DDSURFACEDESC descOut;
-	descOut.dwSize=sizeof(descOut);
-	TArray<COLOR> Buffer(USize*VSize);
-	descIn.lpSurface = &Buffer(0);
-	guard(CopyData);
+	// Get the top mipmap.
+	TArray<FColor> Buffer( USize*VSize );
 	if( Format==TEXF_RGBA8 )
-		appMemcpy( &Buffer(0), &Mips(0).DataArray(0), USize*VSize*4 );
-	else
-		for( INT i=0; i<USize*VSize; i++ )
-			*(DWORD*)&Buffer(i) = Palette->Colors(Mips(0).DataArray(i)).TrueColor();
-	unguard;
-
-	// Copy to compressed mips.
-	descIn.dwWidth=USize;
-	descIn.dwHeight=VSize;
-	descIn.lPitch=USize*4;
-	DWORD dwSize = S3TCgetEncodeSize(&descIn, S3TC_ENCODE_RGB_FULL|S3TC_ENCODE_ALPHA_NONE);
-	CompMips.Empty();
-	new(CompMips)FMipmap( UBits, VBits, dwSize );
-
-	guard(S3TCencode1);
-	S3TCencode( &descIn, NULL, &descOut, &CompMips(0).DataArray(0), S3TC_ENCODE_RGB_FULL|S3TC_ENCODE_ALPHA_NONE, inputweight );
-	unguard;
-
-	// Now filter down image if possible for mipmap levels. We are reducing size in place.
-	guard(DoMips);
-	INT Width = USize;
-	INT Height = VSize;
-	if( Mipmap )
 	{
-		while( Width>1 || Height>1 )
+		GWarn->Logf( TEXT("Texture %s is compressed 24-bit S3TC (is this desired?)"), GetFullName() );
+		check(Mips(0).DataArray.Num()>=USize*VSize*4);
+		for( INT i=0; i<USize*VSize; i++ )
 		{
-			COLOR* pDst = &Buffer(0);
-			for( INT y=0; y<Height; y+=2 )
-			{
-				COLOR* pSrc = &Buffer(y*Width),
-				*pSrc2 = (y+1==Height)?pSrc:pSrc+Width;
-				for( INT x=0; x<Width; x+=2,pSrc+=2,pSrc2+=2 )
-				{
-					COLOR c1, c2, c3, c4;
-					c1 = *pSrc;
-					c2 = (x+1==Width)?*pSrc:pSrc[1];
-					c3 = *pSrc2;
-					c4 = (x+1==Width)?*pSrc2:pSrc2[1];
-					for( INT i=0;i<4;i++ )
-						c1.rgba[i]=(c1.rgba[i]+c2.rgba[i]+c3.rgba[i]+c4.rgba[i]+2)/4;
-					*pDst++= c1;
-				}
-			}
-
-			Width  = (Width+1)/2;
-			Height = (Height+1)/2;
-
-			descIn.dwWidth  = Width;
-			descIn.dwHeight = Height;
-			descIn.lPitch   = Width*4;
-
-			guard(S3TCgetEncodeSize);
-			dwSize = S3TCgetEncodeSize( &descIn, S3TC_ENCODE_RGB_FULL|S3TC_ENCODE_ALPHA_NONE );
-			unguard;
-
-			INT Num = CompMips.Num();
-			new(CompMips)FMipmap( Max(UBits-Num,0), Max(VBits-Num,0), dwSize );
-
-			// Compress.
-			guard(S3TCencode2);
-			S3TCencode( &descIn, NULL, &descOut, &CompMips(Num).DataArray(0), S3TC_ENCODE_RGB_FULL|S3TC_ENCODE_ALPHA_NONE, inputweight );
-			unguard;
+			BYTE* Src = &Mips(0).DataArray(i*4);
+			Buffer(i) = FColor( Src[2], Src[1], Src[0], 255 );
 		}
 	}
-	unguard;
-	CompFormat = TEXF_DXT1;
+	else for( INT i=0; i<USize*VSize; i++ )
+		Buffer(i) = Palette->Colors( Mips(0).DataArray(i) );
+
+	// Encode it and the images filtered down from it.
+	TArray<FMipmap>& Dest = Format==TEXF_RGBA8 ? Mips : CompMips;
+	Dest.Empty();
+	for( INT Width=USize, Height=VSize; ; )
+	{
+		INT Num = Dest.Num();
+		new(Dest)FMipmap( Max(UBits-Num,0), Max(VBits-Num,0), SizeDXT1(Width,Height) );
+		EncodeDXT1( &Buffer(0), Width, Height, Dest(Num).DataArray );
+		if( !Mipmap || (Width<=1 && Height<=1) )
+			break;
+		INT Out=0;
+		for( INT y=0; y<Height; y+=2 )
+		{
+			for( INT x=0; x<Width; x+=2 )
+			{
+				INT x1=Min(x+1,Width-1), y1=Min(y+1,Height-1);
+				FColor A=Buffer(y*Width+x), B=Buffer(y*Width+x1), C=Buffer(y1*Width+x), D=Buffer(y1*Width+x1);
+				Buffer(Out++) = FColor( (A.R+B.R+C.R+D.R+2)/4, (A.G+B.G+C.G+D.G+2)/4, (A.B+B.B+C.B+D.B+2)/4, 255 );
+			}
+		}
+		Width  = (Width +1)/2;
+		Height = (Height+1)/2;
+	}
+	if( Format==TEXF_RGBA8 )
+		Format = TEXF_DXT1;
+	else
+		CompFormat = TEXF_DXT1;
 	return 1;
 	unguardobj;
 }
 
 //
-// Decompress the texture, creating mip-levels if required
+// Make CompMips hold the stored S3TC mips in another format.
 //
 UBOOL UTexture::Decompress( ETextureFormat InFormat )
 {
 	guard(UTexture::Decompress);
-	if( CompFormat==TEXF_DXT1 )
+	if( CompMips.Num() && CompFormat==InFormat )
+		return 1;
+	if( Format!=TEXF_DXT1 || (InFormat!=TEXF_P8 && InFormat!=TEXF_RGBA8) )
+		return 0;
+
+	// The palette made from the top mipmap serves them all. Its index for a color, by the color's upper bits:
+	TArray<INT> Indices;
+	if( InFormat==TEXF_P8 )
 	{
-		// Make sure decompressed format is supported.
-		if( InFormat!=TEXF_P8 && InFormat!=TEXF_RGBA8 )
-			return 0;
-
-		// Get top mipmap.
-		FMemMark Mark(GMem);
-		CompMips(0).DataArray.Load();
-
-		// Create decompressed mipmaps.
-		INT DecompColorBytes = InFormat==TEXF_P8 ? 1 : 4;
-		Mips.Empty();
-		for( INT i=0; i<CompMips.Num(); i++ )
-			new(Mips)FMipmap( CompMips(i).UBits, CompMips(i).VBits, CompMips(i).USize*CompMips(i).VSize*DecompColorBytes );
-
-		// Create outgoing descriptor.
-		DDSURFACEDESC descOut;
-		descOut.dwSize=sizeof(descOut);
-		appMemzero( &descOut, sizeof(descOut) );
-
-		// Create incoming descriptor.
-		DDSURFACEDESC descIn;
-		appMemzero( &descIn, sizeof(descIn) );
-		descIn.dwSize                        = sizeof(descIn);
-		descIn.dwFlags                       = DDSD_WIDTH|DDSD_HEIGHT|DDSD_LPSURFACE|DDSD_PIXELFORMAT;
-		descIn.dwWidth                       = USize;
-		descIn.dwHeight                      = VSize;
-		descIn.ddpfPixelFormat.dwFlags       = DDPF_FOURCC;
-		descIn.ddpfPixelFormat.dwRGBBitCount = 4;
-		descIn.lpSurface                     = &CompMips(0).DataArray(0);
-		INT   OutSize                        = S3TCgetDecodeSize( &descIn );
-		BYTE* Decoded32                      = InFormat==TEXF_P8 ? NewZeroed<BYTE>(GMem,OutSize) : &Mips(0).DataArray(0);
-
-		// Decode top S3TC mipmap.
-		S3TCdecode( &descIn, &descOut, Decoded32 );
-
-		// Convert to desired format and mipmap.
+		Indices.Add( 65536 );
+		for( INT i=0; i<Indices.Num(); i++ )
+			Indices(i) = INDEX_NONE;
+	}
+	CompMips.Empty();
+	for( INT i=0; i<Mips.Num(); i++ )
+	{
+		Mips(i).DataArray.Load();
+		INT Num = Mips(i).USize * Mips(i).VSize;
+		TArray<FColor> Image( Num );
+		DecodeDXT1( Mips(i).DataArray, Mips(i).USize, Mips(i).VSize, &Image(0) );
+		new(CompMips)FMipmap( Mips(i).UBits, Mips(i).VBits, InFormat==TEXF_P8 ? Num : Num*4 );
+		TArray<BYTE>& Dest = CompMips(i).DataArray;
 		if( InFormat==TEXF_P8 )
 		{
-			// And now palettise it.
-			_WORD* PaletteData = New<_WORD>(GMem,256);
-			INT PalCount = 0;
-			if( CompMips.Num() != 1 )
+			if( i==0 )
 			{
-				// Rather than decompress each level of mipmap, decompress the top level
-				// and create news mips from that. This gets around the fact the each mip
-				// level must share the same palette.
-				BYTE* pMipmaps = New<BYTE>(GMem,(USize*VSize * 22)/16);
-				PalCount       = HeckbertQuantize( Decoded32, pMipmaps, PaletteData, XRGB_8888, 256, USize, VSize, 0, 0, 1 );
-				INT   XSize    = USize;
-				INT   YSize    = VSize;
-				BYTE* pCurrMip = pMipmaps;
-				for( INT i=0; i<CompMips.Num(); i++ )
-				{
-					appMemcpy( &Mips(i).DataArray(0), pCurrMip, XSize*YSize );
-					pCurrMip += XSize * YSize;
-					XSize /= 2;
-					YSize /= 2;
-				}
-			}
-			else
-			{
-				// No mip levels. Just palettize the texture.
-				PalCount = HeckbertQuantize( Decoded32, &Mips(0).DataArray(0), PaletteData, XRGB_8888, 256, USize, VSize, 0, 0xff0000, 0 );
-			}
-
-			// Create palette.
-			if( !Palette )
 				Palette = new(GetOuter())UPalette;
-			Palette->Colors.Empty( NUM_PAL_COLORS );
-			Palette->Colors.Add  ( NUM_PAL_COLORS );
-			for( INT i=0; i<PalCount; i++ )
-				Palette->Colors(i) = FColor
-				(
-					(PaletteData[i] & EHiColor565_R) >> 8,
-					(PaletteData[i] & EHiColor565_G) >> 3,
-					(PaletteData[i] & EHiColor565_B) << 3,
-					255
-				);
-			for( ; i<256; i++ )
-				Palette->Colors(i) = FColor(0,0,0,255);
-		}
-		else
-		{
-			// Generate mips.
-			for( INT i=1; i<Mips.Num(); i++ )
+				MakePalette( Palette, Image );
+			}
+			for( INT j=0; j<Num; j++ )
 			{
-				FMipmap& This = Mips(i);
-				FMipmap& Prev = Mips(i-1);
-				for( INT j=0; j<This.VSize; j++ )
-					for( INT k=0; k<This.USize; k++ )
-						This.DataArray(k + j*This.USize) = Prev.DataArray(k*2 + j*2*Prev.USize);
+				const FColor& C = Image(j);
+				INT& Index = Indices( ((C.R>>3)<<11) + ((C.G>>2)<<5) + (C.B>>3) );
+				if( C.A && Index==INDEX_NONE )
+					Index = Palette->BestMatch( C, 1 );
+				Dest(j) = C.A ? Index : 0;
 			}
 		}
-		Mark.Pop();
-		Format = InFormat;
-		return 1;
+		else for( INT j=0; j<Num; j++ )
+		{
+			Dest(j*4+0) = Image(j).B;
+			Dest(j*4+1) = Image(j).G;
+			Dest(j*4+2) = Image(j).R;
+			Dest(j*4+3) = Image(j).A;
+		}
 	}
-	else return 0;
+	CompFormat = InFormat;
+	return 1;
 	unguardobj;
 }
-
-#else
-
-UBOOL UTexture::Compress( ETextureFormat InFormat, UBOOL Mipmap )
-{
-	return 0;
-}
-UBOOL UTexture::Decompress( ETextureFormat InFormat )
-{
-	return 0;
-}
-
-#endif
 
 /*-----------------------------------------------------------------------------
 	FTextureInfo.
