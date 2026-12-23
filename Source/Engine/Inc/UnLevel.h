@@ -327,5 +327,17 @@ protected:
 };
 
 /*-----------------------------------------------------------------------------
+	Sight lines.
+-----------------------------------------------------------------------------*/
+
+// Whether neither the level nor a mover blocks the line; Source and what it owns never do.
+inline UBOOL SightLineClear( ULevel* Level, AActor* Source, const FVector& End, const FVector& Start )
+{
+	FCheckResult Hit(1.0);
+	Level->SingleLineCheck( Hit, Source, End, Start, TRACE_VisBlocking );
+	return Hit.Time==1.0;
+}
+
+/*-----------------------------------------------------------------------------
 	The End.
 -----------------------------------------------------------------------------*/
