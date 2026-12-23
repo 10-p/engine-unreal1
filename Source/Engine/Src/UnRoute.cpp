@@ -111,7 +111,7 @@ int FSortedPathList::findEndPoint(APawn *Searcher, INT &startanchor)
 
 	while (numPoints > 0)
 	{
-		if ( MyLevel->Model->FastLineCheck(Path[0]->Location, ViewPoint)
+		if ( SightLineClear(MyLevel, Searcher, Path[0]->Location, ViewPoint)
 			&& Searcher->pointReachable(Path[0]->Location, 1) )
 		{
 			Dist[0] = (INT) appSqrt(Dist[0]);
@@ -142,7 +142,7 @@ int FSortedPathList::checkAnchorPath(APawn *Searcher, FVector Dest)
 
 	if ( (Dest - Path[0]->Location).SizeSquared() < 640000.f ) 
 	{	
-		if( MyLevel->Model->FastLineCheck(Path[0]->Location, Dest)
+		if( SightLineClear(MyLevel, Searcher, Path[0]->Location, Dest)
 			&& MyLevel->FarMoveActor(Searcher, Path[0]->Location, 1) )
 		{
 			if ( Searcher->pointReachable(Dest) ) //NOTE- reachable needs to do its own trace here always - to guarantee no error
@@ -273,7 +273,7 @@ void FSortedPathList::findAltEndPoint(APawn *Searcher, AActor *&bestPath)
 
 	for ( INT j=0; j<AltEndPoints.numPoints; j++ )
 	{
-		if ( MyLevel->Model->FastLineCheck(AltEndPoints.Path[j]->Location, ViewPoint)
+		if ( SightLineClear(MyLevel, Searcher, AltEndPoints.Path[j]->Location, ViewPoint)
 			&& Searcher->pointReachable(AltEndPoints.Path[j]->Location, 1) )
 		{
 			bestPath = AltEndPoints.Path[j];
@@ -366,7 +366,7 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 		INT j = 0;
 		while (j<DestPoints.numPoints)
 		{
-			if ( GetLevel()->Model->FastLineCheck(goal->Location, DestPoints.Path[j]->Location)
+			if ( SightLineClear(GetLevel(), this, goal->Location, DestPoints.Path[j]->Location)
 				&& GetLevel()->FarMoveActor(this, DestPoints.Path[j]->Location, 1) )
 			{
 				if ( actorReachable(goal, 1) )
@@ -537,7 +537,7 @@ int APawn::findPathTo(FVector Dest, INT bSinglePath, AActor *&bestPath, INT bCle
 		INT j = 0;
 		while (j<DestPoints.numPoints)
 		{
-			if ( GetLevel()->Model->FastLineCheck(Dest, DestPoints.Path[j]->Location)
+			if ( SightLineClear(GetLevel(), this, Dest, DestPoints.Path[j]->Location)
 				&& GetLevel()->FarMoveActor(this, DestPoints.Path[j]->Location, 1)
 				&& pointReachable(Dest, 1))
 				{
@@ -588,7 +588,7 @@ int APawn::findRandomDest(AActor *&bestPath)
 	guard(APawn::findRandomDest);
 	int result = 0;
 	ULevel *MyLevel = GetLevel();
-	if ( MyLevel->GetLevelInfo()->NavigationPointList || !GetLevel()->ReachSpecs.Num() )
+	if ( !MyLevel->GetLevelInfo()->NavigationPointList || !GetLevel()->ReachSpecs.Num() )
 	{
 		//debugf("No Paths Defined for findrandomdest for %s in state %s",GetName(), GetMainStack()->Describe() );
 		return 0;
@@ -605,7 +605,7 @@ int APawn::findRandomDest(AActor *&bestPath)
 	{
 		if ( (Location - Actor->Location).SizeSquared() < 250000 )
 		{
-			if ( MyLevel->Model->FastLineCheck(Actor->Location, ViewPoint) )
+			if ( SightLineClear(MyLevel, this, Actor->Location, ViewPoint) )
 			{ 	
 				FVector dir = Actor->Location - Location;
 				FLOAT dist = dir.Size();
