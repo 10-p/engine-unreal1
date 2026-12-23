@@ -740,22 +740,8 @@ void AActor::CheckHearSound(APawn* Hearer, INT Id, USound* Sound, FVector Parame
 	else
 		HearSource = Hearer->Location;
 
-	FLOAT NewRadiusSquared = RadiusSquared/1.3f;
-	FLOAT DistSq = (HearSource-Location).SizeSquared();
-	if( DistSq < NewRadiusSquared )
-	{
-		if ( !GetLevel()->Model->FastLineCheck(HearSource,Location) )
-		{
-			// if no line of sight, reduce radius and volume
-			if ( Instigator != Hearer )
-				NewRadiusSquared *= 0.6f;
-
-			Parameters.X *= 0.35f;
-			if ( DistSq > NewRadiusSquared )
-				return;
-		}
+	if( (HearSource-Location).SizeSquared() < RadiusSquared/1.3f )
 		Hearer->eventClientHearSound( this, Id, Sound, Location, Parameters );
-	}
 
 	unguardexecSlow;
 }
@@ -811,10 +797,9 @@ void AActor::execPlaySound( FFrame& Stack, RESULT_DECL )
 	if( !Sound )
 		return;
 
-	// Server-side demo needs a call to execDemoPlaySound for the DemoRecSpectator
+	// A demo being recorded needs a call to execDemoPlaySound for the DemoRecSpectator
 	if(		GetLevel() && GetLevel()->DemoRecDriver
-		&&	!GetLevel()->DemoRecDriver->ServerConnection
-		&&	GetLevel()->GetLevelInfo()->NetMode != NM_Client )
+		&&	!GetLevel()->DemoRecDriver->ServerConnection )
 		eventDemoPlaySound(Sound, Slot, Volume, bNoOverride, Radius, Pitch);
 
 	INT Id = GetIndex()*16 + Slot*2 + bNoOverride;
@@ -1270,7 +1255,7 @@ void AActor::execVisibleActors( FFrame& Stack, RESULT_DECL )
 			&& !TestActor->bHidden
 			&&	TestActor->IsA(BaseClass)
 			&&	(Radius==0.0 || (TestActor->Location-TraceLocation).SizeSquared() < Square(Radius))
-			&&	GetLevel()->Model->FastLineCheck(TestActor->Location, TraceLocation) )
+			&&	SightLineClear(GetLevel(), this, TestActor->Location, TraceLocation) )
 				*OutActor = TestActor;
 		}
 		if( *OutActor == NULL )
@@ -1309,7 +1294,7 @@ void AActor::execVisibleCollidingActors( FFrame& Stack, RESULT_DECL )
 			&&	(!Link->Actor
 			||	!Link->Actor->IsA(BaseClass) 
 			||  (bIgnoreHidden && Link->Actor->bHidden)
-			||	!GetLevel()->Model->FastLineCheck(Link->Actor->Location, TraceLocation)) )
+			||	!SightLineClear(GetLevel(), this, Link->Actor->Location, TraceLocation)) )
 				Link=Link->GetNext();
 
 			if ( Link )
