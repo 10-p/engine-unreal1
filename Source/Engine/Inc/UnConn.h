@@ -63,6 +63,7 @@ class ENGINE_API UNetConnection : public UPlayer
 	INT				PacketOverhead;			// Bytes overhead per packet sent.
 	UBOOL			InternalAck;			// Internally ack all packets, for 100% reliable connections.
 	INT				Challenge;				// Server-generated challenge.
+	INT				CurrentNetSpeed;		// Maximum bytes per second.
 	INT				NegotiatedVer;			// Negotiated version for new channels.
 	INT				UserFlags;				// User-specified flags.
 	FStringNoInit	RequestURL;				// URL requested by client

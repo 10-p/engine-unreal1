@@ -49,7 +49,7 @@ UNetConnection::UNetConnection( UNetDriver* InDriver, const FURL& InURL )
 #endif
 
 	// Other parameters.
-	CurrentNetSpeed = URL.HasOption(TEXT("LAN")) ? GetDefault<UPlayer>()->ConfiguredLanSpeed : GetDefault<UPlayer>()->ConfiguredInternetSpeed;
+	CurrentNetSpeed = URL.HasOption(TEXT("LAN")) ? GetDefault<APlayerPawn>()->LanSpeed : GetDefault<APlayerPawn>()->NetSpeed;
 
 	// Create package map.
 	PackageMap = new(this)UPackageMapLevel(this);
@@ -858,7 +858,6 @@ void UNetConnection::HandleClientPlayer( APlayerPawn *Pawn )
 	check(Pawn->GetLevel()->Engine->Client->Viewports.Num());
 	Viewport = Pawn->GetLevel()->Engine->Client->Viewports(0);
 	Viewport->Actor->Player = NULL;
-	Viewport->CurrentNetSpeed = CurrentNetSpeed;
 
 	// Init the new playerpawn.
 	guard(InitialPlayerPawn);

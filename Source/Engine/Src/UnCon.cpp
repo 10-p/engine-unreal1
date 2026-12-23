@@ -75,16 +75,6 @@ void UConsole::execConsoleCommand( FFrame& Stack, RESULT_DECL )
 }
 IMPLEMENT_FUNCTION( UConsole, INDEX_NONE, execConsoleCommand );
 
-void UConsole::execSaveTimeDemo( FFrame& Stack, RESULT_DECL )
-{
-	guard(UConsole::execSaveTimeDemo);
-	P_GET_STR(S);
-	P_FINISH;
-	appSaveStringToFile( S, TEXT("fps.txt"), GFileManager );
-	unguardexec;
-}
-IMPLEMENT_FUNCTION( UConsole, INDEX_NONE, execSaveTimeDemo );
-
 /*------------------------------------------------------------------------------
 	Rendering.
 ------------------------------------------------------------------------------*/

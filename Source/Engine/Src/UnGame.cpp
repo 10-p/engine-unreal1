@@ -1290,7 +1290,7 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
 
 	// Precaching message.
 	BYTE SavedAction = ViewActor->Level->LevelAction;
-	if( Viewport->RenDev->PrecacheOnFlip && !Viewport->bSuspendPrecaching )
+	if( Viewport->RenDev->PrecacheOnFlip )
 		ViewActor->Level->LevelAction = LEVACT_Precaching;
 
 	// See if viewer is inside world.
@@ -1435,7 +1435,7 @@ void UGameEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* Hit
 	ViewActor->Level->LevelAction = SavedAction;
 
 	// Precache now if desired.
-	if( Viewport->RenDev->PrecacheOnFlip && !Viewport->bSuspendPrecaching )
+	if( Viewport->RenDev->PrecacheOnFlip )
 	{
 		Viewport->RenDev->PrecacheOnFlip = 0;
 		Render->Precache( Viewport );

@@ -16,6 +16,11 @@ else()
   add_executable(${PROJECT_NAME} ${SRC_FILES})
 endif()
 
+# Linux: Unreal.bin, the name the release archives and the run-tree tools use.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT EMSCRIPTEN AND NOT ANDROID)
+  set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".bin")
+endif()
+
 # Windows: a Windows-subsystem program like Epic's Unreal.exe (no console window; the log is
 # System/Unreal.log, and stdout still carries it when the program inherits one).
 if(MINGW)

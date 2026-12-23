@@ -628,32 +628,20 @@ UBOOL UViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand(&Cmd,TEXT("NETSPEED")) )
 	{
+		// Sets the speed of the connection in use, LAN or internet; the internet speed when there is none.
 		INT Rate = appAtoi(Cmd);
-		UNetDriver* Driver = Actor->GetLevel()->NetDriver;
-		GetDefault<UPlayer>()->ConfiguredInternetSpeed = Rate;
-		GetDefault<UPlayer>()->SaveConfig();
-		if( Rate>=500 && Driver && Driver->ServerConnection )
+		if( Rate>=500 )
 		{
-			if( !Driver->ServerConnection->URL.HasOption(TEXT("LAN")) )
+			UNetDriver* Driver = Actor->GetLevel()->NetDriver;
+			UNetConnection* Server = Driver ? Driver->ServerConnection : NULL;
+			UBOOL Lan = Server && Server->URL.HasOption(TEXT("LAN"));
+			Actor->NetSpeed = Rate;
+			(Lan ? GetDefault<APlayerPawn>()->LanSpeed : GetDefault<APlayerPawn>()->NetSpeed) = Rate;
+			GConfig->SetInt( TEXT("Engine.PlayerPawn"), Lan ? TEXT("LanSpeed") : TEXT("NetSpeed"), Rate, *APlayerPawn::StaticClass()->ClassConfigName );
+			if( Server )
 			{
-				CurrentNetSpeed = Driver->ServerConnection->CurrentNetSpeed = Clamp<INT>( Rate, 500, Driver->MaxClientRate );
-				Driver->ServerConnection->Logf( TEXT("NETSPEED %i"), Rate );
-			}
-		}
-		return 1;
-	}
-	else if( ParseCommand(&Cmd,TEXT("LANSPEED")) )
-	{
-		INT Rate = appAtoi(Cmd);
-		UNetDriver* Driver = Actor->GetLevel()->NetDriver;
-		GetDefault<UPlayer>()->ConfiguredInternetSpeed = Rate;
-		GetDefault<UPlayer>()->SaveConfig();
-		if( Rate>=500 && Driver && Driver->ServerConnection )
-		{
-			if( Driver->ServerConnection->URL.HasOption(TEXT("LAN")) )
-			{
-				CurrentNetSpeed = Driver->ServerConnection->CurrentNetSpeed = Clamp<INT>( Rate, 500, Driver->MaxClientRate );
-				Driver->ServerConnection->Logf( TEXT("NETSPEED %i"), Rate );
+				Server->CurrentNetSpeed = Min( Rate, Driver->MaxClientRate );
+				Server->Logf( TEXT("NETSPEED %i"), Rate );
 			}
 		}
 		return 1;

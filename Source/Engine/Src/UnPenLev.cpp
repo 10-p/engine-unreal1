@@ -110,22 +110,6 @@ void UNetPendingLevel::NotifyReceivedText( UNetConnection* Connection, const TCH
 		// Report problem to user.
 		Engine->SetProgress( TEXT("Rejected By Server"), Text, 10.0 );
 	}
-	else if( ParseCommand(&Text,TEXT("FAILCODE")) )
-	{
-		// Notify console.
-		if( Engine->Client &&
-			Engine->Client->Viewports(0) &&
-			Engine->Client->Viewports(0)->Console )
-		{
-			FURL NewURL(URL);
-
-			for( INT i=NewURL.Op.Num()-1; i>=0; i-- )
-				if( NewURL.Op(i).Left(9).Caps() ==TEXT("PASSWORD=") )
-					NewURL.Op.Remove( i );
-
-			Engine->Client->Viewports(0)->Console->eventConnectFailure( Text, *NewURL.String() );
-		}
-	}
 	else if( ParseCommand( &Text, TEXT("USES") ) )
 	{
 		// Dependency information.
@@ -145,38 +129,12 @@ void UNetPendingLevel::NotifyReceivedText( UNetConnection* Connection, const TCH
 	else if( ParseCommand( &Text, TEXT("CHALLENGE") ) )
 	{
 		// Challenged by server.
-		INT RemoteStats = 0, i=0;
 		Parse( Text, TEXT("VER="), Connection->NegotiatedVer );
 		Parse( Text, TEXT("CHALLENGE="), Connection->Challenge );
 
-		Parse( Text, TEXT("STATS="), RemoteStats );
-		if (RemoteStats == 1)
-		{
-			// Get the Player Pawn.
-			APlayerPawn* PlayerPawn = Engine->Client->Viewports(0)->Actor;
-
-			// Calculate the player's checksum for ngWorldStats.
-			FString URLOption;
-			if (PlayerPawn->ngWorldSecret == TEXT(""))
-			{
-				URLOption += FString::Printf( TEXT("Checksum=NoChecksum") );
-			} else {
-				FMD5Context PContext;
-				appMD5Init( &PContext );
-				appMD5Update( &PContext, (BYTE*)*(PlayerPawn->PlayerReplicationInfo->PlayerName), PlayerPawn->PlayerReplicationInfo->PlayerName.Len()*sizeof(TCHAR) );
-				appMD5Update( &PContext, (BYTE*)*(PlayerPawn->ngWorldSecret), PlayerPawn->ngWorldSecret.Len()*sizeof(TCHAR) );
-				BYTE Digest[16];
-				appMD5Final( Digest, &PContext );
-				URLOption += FString::Printf( TEXT("Checksum=") );
-				for (i=0; i<16; i++)
-					URLOption += FString::Printf(TEXT("%02x"), Digest[i]);
-			}
-			URL.AddOption( *URLOption );
-		}
-
 		FURL PartialURL(URL);
 		PartialURL.Host = TEXT("");
-		for( i=URL.Op.Num()-1; i>=0; i-- )
+		for( INT i=URL.Op.Num()-1; i>=0; i-- )
 			if( URL.Op(i).Left(5)==TEXT("game=") )
 				URL.Op.Remove( i );
 		NetDriver->ServerConnection->Logf( TEXT("NETSPEED %i"), Connection->CurrentNetSpeed );
