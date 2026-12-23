@@ -47,10 +47,30 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "ANDROID_ABI": "arm64-v8a",
-        "ANDROID_PLATFORM": "android-30",
+        "ANDROID_PLATFORM": "android-24",
         "ANDROID_STL": "c++_shared",
         "BUILD_STATIC": "ON",
         "USE_SDL": "ON"
+      }
+    },
+    {
+      "name": "android-x86_64",
+      "inherits": "android-arm64",
+      "displayName": "Android x86_64 -- the game as libUnreal.so",
+      "description": "android-arm64 for x86_64: Chromebooks and the emulator. Builds in build-android-x86_64-client/.",
+      "binaryDir": "${sourceDir}/../build-android-x86_64-client",
+      "cacheVariables": {
+        "ANDROID_ABI": "x86_64"
+      }
+    },
+    {
+      "name": "android-armv7",
+      "inherits": "android-arm64",
+      "displayName": "Android armv7 -- the game as libUnreal.so",
+      "description": "android-arm64 for armeabi-v7a, the 32-bit engine. Builds in build-android-armv7-client/.",
+      "binaryDir": "${sourceDir}/../build-android-armv7-client",
+      "cacheVariables": {
+        "ANDROID_ABI": "armeabi-v7a"
       }
     },
     {
@@ -163,6 +183,14 @@
     {
       "name": "android-arm64",
       "configurePreset": "android-arm64"
+    },
+    {
+      "name": "android-x86_64",
+      "configurePreset": "android-x86_64"
+    },
+    {
+      "name": "android-armv7",
+      "configurePreset": "android-armv7"
     },
     {
       "name": "android-arm64-ucc",

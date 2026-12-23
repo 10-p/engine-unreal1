@@ -763,7 +763,7 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             @Override public void run() {
                 // The ini the engine writes and the saved games.
-                String[] rels = { "System/Unreal.ini", "Save" };
+                String[] rels = { "System/Unreal.ini", "System/User.ini", "Save" };
                 StringBuilder err = new StringBuilder();
                 int files = 0;
                 if (tree != null) {

@@ -70,8 +70,8 @@ final class GameFolder {
     }
 
     /**
-     * Installs the APK's System files (assets/system: the Android Default.ini) into the folder's System,
-     * each only where it differs, so the folder's Unreal.ini is derived from it when it
+     * Installs the APK's System files (assets/system: the Android Default.ini and DefUser.ini) into the folder's System,
+     * each only where it differs, so the folder's Unreal.ini and User.ini are derived from them when it
      * does not exist yet. Returns how many files were written.
      */
     static int installSystemFiles(Context ctx, File root) {

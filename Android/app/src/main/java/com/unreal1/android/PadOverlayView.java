@@ -13,8 +13,8 @@ import java.util.ArrayList;
 /**
  * The on-screen pad: an Xbox pad drawn over the game, whose buttons and sticks go to the engine's
  * virtual SDL controller (GameActivity's native calls; NSDLDrv/Src/NSDLAndroid.cpp), so the game reads it
- * as it reads any pad: the menus by their pad map, a game by the Joy bindings. The mouse plays no part (the
- * client ignores it on Android).
+ * as it reads any pad: the menus by their pad map, a game by the Joy bindings. While a menu with a mouse cursor is up
+ * (UWindow's: the server browser), a touch off the pad's keys goes on to SDL's surface, where it is the mouse.
  *
  * Two layouts, chosen by the engine's state: in the menus a large D-pad, A B X Y, Start and Back, the
  * shoulders and triggers; in a game a move stick on the left half and a look stick on the right half
@@ -33,7 +33,7 @@ final class PadOverlayView extends View {
     // SDL_GameControllerAxis values.
     private static final int AX_LEFTX = 0, AX_LEFTY = 1, AX_RIGHTX = 2, AX_RIGHTY = 3, AX_LT = 4, AX_RT = 5;
     // nativeTouchPadState bits.
-    private static final int ST_ATTACHED = 1, ST_IN_USE = 2, ST_MENU = 4;
+    private static final int ST_ATTACHED = 1, ST_IN_USE = 2, ST_MENU = 4, ST_POINTER = 8;
     // The client's stick dead zone (Unreal.ini DeadZoneXYZ, DeadZoneRUV): a stick's first movement starts past it.
     private static final float BINDING_DEAD_ZONE = 0.1f;
     private static final long POLL_MS = 100L;
@@ -257,6 +257,7 @@ final class PadOverlayView extends View {
             releaseAll();
             return false;
         }
+        if (action == MotionEvent.ACTION_DOWN && (state & ST_POINTER) != 0 && !onKey(ev.getX(), ev.getY())) return false;
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -275,6 +276,13 @@ final class PadOverlayView extends View {
         }
         invalidate();
         return true;
+    }
+
+    /** Whether a key that is shown is under the touch. */
+    private boolean onKey(float x, float y) {
+        if (toggle.hit(x, y)) return true;
+        if (!hidden) for (Key k : keys()) if (k.hit(x, y)) return true;
+        return false;
     }
 
     private void press(int id, float x, float y) {

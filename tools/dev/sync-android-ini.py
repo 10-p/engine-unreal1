@@ -1,27 +1,24 @@
 #!/usr/bin/env python3
-"""Regenerate Engine/Config/android/Default.ini from the native file.
+"""Regenerate Engine/Config/android/{Default,DefUser}.ini from the native files.
 
-  tools/dev/sync-android-ini.py            rewrite the Android file
-  tools/dev/sync-android-ini.py --check    exit 1 if it is not what this script would write
+  tools/dev/sync-android-ini.py            rewrite the Android files
+  tools/dev/sync-android-ini.py --check    exit 1 if they are not what this script would write
 
-The Android app carries Engine/Config/android/Default.ini in its APK and installs it into the game folder's System/
+The Android app carries Engine/Config/android's inis in its APK and installs them into the game folder's System/
 before the game starts (Android/app/build.gradle, GameFolder.installSystemFiles), as the native run copies
-Engine/Config's inis into a run tree. It is the native file with the differences listed in DELTAS below and nothing
-else, so a change of the native defaults reaches the device without anybody copying it. Bytes are kept as they are
-(Latin-1) and the file is LF: a CR in the native file stops the script.
+Engine/Config's inis into a run tree. They are the native files with the differences listed in DELTAS below and
+nothing else, so a change of the native defaults reaches the device without anybody copying it. Bytes are kept as
+they are (Latin-1) and the files are LF: a CR in a native file stops the script.
 """
 import os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 cfg = os.path.join(here, '..', '..', 'Engine', 'Config')
 out_dir = os.path.join(cfg, 'android')
 
-# (file, section, key, native value expected, Android value)
+# (file, section, key, native value expected, Android value or None to leave the key out)
 DELTAS = [
-    # The window is the whole screen anyway (the client makes it so on Android).
-    ('Default.ini', 'NSDLDrv.NSDLClient', 'StartupFullscreen', 'False', 'True'),
-    # A phone is played with its pads and the on-screen pad: the mouse is left out (also the compiled default on
-    # Android).
-    ('Default.ini', 'NSDLDrv.NSDLClient', 'UseMouse', 'True', 'False'),
+    # The window is the whole screen: the client does not read this key on Android.
+    ('Default.ini', 'NSDLDrv.NSDLClient', 'BorderlessFullscreen', 'True', None),
 ]
 
 def build(name):
@@ -40,7 +37,10 @@ def build(name):
             if cur == section and line.startswith(key + '='):
                 if line != key + '=' + native:
                     sys.exit('%s [%s] %s: the native file has %r, this script expects %r: update DELTAS' % (name, section, key, line, key + '=' + native))
-                lines[i] = key + '=' + android
+                if android is None:
+                    del lines[i]
+                else:
+                    lines[i] = key + '=' + android
                 done = True
                 break
         if not done:
@@ -52,7 +52,7 @@ def main():
     bad = 0
     if not check:
         os.makedirs(out_dir, exist_ok=True)
-    for name in ('Default.ini',):
+    for name in ('Default.ini', 'DefUser.ini'):
         want = build(name)
         path = os.path.join(out_dir, name)
         have = open(path, 'rb').read() if os.path.exists(path) else b''
