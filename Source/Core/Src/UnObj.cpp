@@ -787,7 +787,7 @@ void UObject::LoadConfig( UBOOL Propagate, UClass* Class, const TCHAR* InFilenam
 					Array->DestroyValue( Ptr );
 					Ptr->AddZeroed( Size, List.Num() );
 					for( INT i=List.Num()-1,c=0; i>=0; i--,c++ )
-						Array->Inner->ImportText( *List(i), (BYTE*)Ptr->GetData() + c*Size, 0 );
+						Array->Inner->ImportText( *List(i), (BYTE*)Ptr->GetData() + c*Size, PPF_Config );
 				}
 			}
 			else if( Map )
@@ -802,7 +802,7 @@ void UObject::LoadConfig( UBOOL Propagate, UClass* Class, const TCHAR* InFilenam
 					//Map->DestroyValue( Ptr );//!!won't do dction
 					//Ptr->AddZeroed( Size, List.Num() );
 					//for( INT i=List.Num()-1,c=0; i>=0; i--,c++ )
-					//	Array->Inner->ImportText( *List(i), (BYTE*)Ptr->GetData() + c*Size, 0 );
+					//	Array->Inner->ImportText( *List(i), (BYTE*)Ptr->GetData() + c*Size, PPF_Config );
 				}
 			}
 			else for( INT i=0; i<It->ArrayDim; i++ )
@@ -810,7 +810,7 @@ void UObject::LoadConfig( UBOOL Propagate, UClass* Class, const TCHAR* InFilenam
 				if( It->ArrayDim!=1 )
 					appSprintf( TempKey, TEXT("%s[%i]"), It->GetName(), i );
 				if( GConfig->GetString( Section, Key, Value, ARRAY_COUNT(Value), Filename ) )
-					It->ImportText( Value, (BYTE*)this + It->Offset + i*It->ElementSize, 0 );
+					It->ImportText( Value, (BYTE*)this + It->Offset + i*It->ElementSize, PPF_Config );
 			}
 		}
 	}
@@ -850,7 +850,7 @@ void UObject::LoadLocalized( UBOOL Propagate, UClass* Class )
 				}
 				const TCHAR* Text = Localize( Section, Key, PackageName, NULL, 1 );
 				if( *Text )
-					It->ImportText( Text, (BYTE*)this + It->Offset + i*It->ElementSize, 0 );
+					It->ImportText( Text, (BYTE*)this + It->Offset + i*It->ElementSize, PPF_Config );
 			}
 		}
 	}
@@ -892,7 +892,7 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 				{
 					TCHAR Buffer[1024]=TEXT("");
 					BYTE* Dest = (BYTE*)Ptr->GetData() + i*Size;
-					Array->Inner->ExportTextItem( Buffer, Dest, Dest, 0 );
+					Array->Inner->ExportTextItem( Buffer, Dest, Dest, PPF_Config );
 					Sec->Add( Key, Buffer );
 				}
 			}
@@ -907,7 +907,7 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 				//{
 				//	TCHAR Buffer[1024]="";
 				//	BYTE* Dest = (BYTE*)Ptr->GetData() + i*Size;
-				//	Array->Inner->ExportTextItem( Buffer, Dest, Dest, 0 );
+				//	Array->Inner->ExportTextItem( Buffer, Dest, Dest, PPF_Config );
 				//	Sec->Add( Key, Buffer );
 				//}
 			}
@@ -918,7 +918,7 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 					appSprintf( TempKey, TEXT("%s[%i]"), It->GetName(), Index );
 					Key = TempKey;
 				}
-				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 0 );
+				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, PPF_Config );
 				GConfig->SetString( Section, Key, Value, Filename );
 			}
 		}
@@ -2173,7 +2173,11 @@ UBOOL UObject::ResolveName( UObject*& InPackage, const TCHAR*& InName, UBOOL Cre
 
 		// Look up name.
 		TCHAR* Temp = appStaticString1024();
-		if( !GConfig->GetString( Section, Key, Temp, 1024, SystemIni?TEXT("System"):TEXT("User") ) )
+		const TCHAR* IniFile
+		=	GSafeMode
+		?	(SystemIni ? TEXT("Default.ini") : TEXT("DefUser.ini"))
+		:	(SystemIni ? TEXT("System")      : TEXT("User"));
+		if( !GConfig->GetString( Section, Key, Temp, 1024, IniFile ) )
 		{
 			if( Throw )
 				appThrowf( LocalizeError("ConfigNotFound"), InName );

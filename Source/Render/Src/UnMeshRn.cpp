@@ -397,14 +397,6 @@ void URender::DrawMesh
 		UTexture* Tex = Owner->Texture->Get( Frame->Viewport->CurrentTime );
 		FTransform** SortedPts = New<FTransform*>(GMem,Mesh->FrameVerts);
 		INT Count=0;
-		FPlane Color = GUnlitColor;
-		if( Owner->ScaleGlow!=1.0 )
-		{
-			Color *= Owner->ScaleGlow;
-			if( Color.X>1.0 ) Color.X=1.0;
-			if( Color.Y>1.0 ) Color.Y=1.0;
-			if( Color.Z>1.0 ) Color.Z=1.0;
-		}
 		for( INT i=0; i<Mesh->FrameVerts; i++ )
 		{
 			if( !Samples[i].Flags && Samples[i].Point.Z>1.0 )
@@ -422,47 +414,32 @@ void URender::DrawMesh
 		{
 			if( !SortedPts[i]->Flags )
 			{
-				UTexture* SavedNext = NULL;
-				UTexture* SavedCur = NULL;
-				if ( Owner->bRandomFrame )
-				{	
-					// pick texture from multiskins
-					Tex = Owner->MultiSkins[appCeil((SortedPts[i] - (FTransform*)Samples)/3.f)%8];
-					if ( Tex )
-					{
-						INT Count=1;
-						for( UTexture* Test=Tex->AnimNext; Test && Test!=Tex; Test=Test->AnimNext )
-							Count++;
-						INT Num = Clamp<INT>( appFloor(Owner->LifeFraction()*Count), 0, Count-1 );
-						while( Num-- > 0 )
-							Tex = Tex->AnimNext;
-						SavedNext         = Tex->AnimNext;//sort of a hack!!
-						SavedCur          = Tex->AnimCur;
-						Tex->AnimNext = NULL;
-						Tex->AnimCur  = NULL;
-					}
-				}
-				if ( Tex )
+				if( Owner->bRandomFrame )
 				{
-					FLOAT XSize = SortedPts[i]->RZ * Tex->USize * Owner->DrawScale;
-					FLOAT YSize = SortedPts[i]->RZ * Tex->VSize * Owner->DrawScale;
-
-					Frame->Viewport->Canvas->DrawIcon
-					(
-						Tex,
-						SortedPts[i]->ScreenX - XSize/2,
-						SortedPts[i]->ScreenY - XSize/2,
-						XSize,
-						YSize,
-						SpanBuffer,
-						Samples[i].Point.Z,
-						Color,
-						FPlane(0,0,0,0),
-						ExtraFlags | PF_TwoSided | Tex->PolyFlags
-					);
+					// The first particle keeps the actor's texture, the others cycle through the multiskins.
+					if( i>0 )
+						Tex = Owner->MultiSkins[i%8];
+					if( !Tex )
+						Tex = Owner->Texture;
+					else if( i<8 )
+						Tex = Tex->Get( Frame->Viewport->CurrentTime );
 				}
-				Tex->AnimNext = SavedNext;
-				Tex->AnimCur  = SavedCur;
+				FLOAT XSize = SortedPts[i]->RZ * Tex->USize * Owner->DrawScale;
+				FLOAT YSize = SortedPts[i]->RZ * Tex->VSize * Owner->DrawScale;
+
+				Frame->Viewport->Canvas->DrawIcon
+				(
+					Tex,
+					SortedPts[i]->ScreenX - XSize/2,
+					SortedPts[i]->ScreenY - XSize/2,
+					XSize,
+					YSize,
+					SpanBuffer,
+					Samples[i].Point.Z,
+					GUnlitColor,
+					FPlane(0,0,0,0),
+					ExtraFlags | PF_TwoSided | Tex->PolyFlags
+				);
 			}
 		}
 		Mark.Pop();

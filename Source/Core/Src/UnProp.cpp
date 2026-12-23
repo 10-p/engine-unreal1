@@ -767,7 +767,7 @@ const TCHAR* UClassProperty::ImportText( const TCHAR* Buffer, BYTE* Data, INT Po
 	{
 		// Validate metaclass.
 		UClass*& C = *(UClass**)Data;
-		if( C && C->GetClass()!=UClass::StaticClass() || !C->IsChildOf(MetaClass) )
+		if( C && (C->GetClass()!=UClass::StaticClass() || !C->IsChildOf(MetaClass)) )
 			C = NULL;
 	}
 	return Result;
@@ -882,7 +882,7 @@ void UStrProperty::ExportCppItem( FOutputDevice& Out ) const
 void UStrProperty::ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const
 {
 	guard(UStrProperty::ExportTextItem);
-	if( !(PortFlags & PPF_Delimited) )
+	if( PortFlags != PPF_Delimited )
 		appStrcpy( ValueStr, **(FString*)PropertyValue );
 	else
 		appSprintf( ValueStr, TEXT("\"%s\""), **(FString*)PropertyValue );
@@ -891,7 +891,7 @@ void UStrProperty::ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* D
 const TCHAR* UStrProperty::ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const
 {
 	guard(UStrProperty::ImportText);
-	if( !(PortFlags & PPF_Delimited) )
+	if( PortFlags != PPF_Delimited )
 	{
 		*(FString*)Data = Buffer;
 	}
@@ -987,7 +987,7 @@ void UFixedArrayProperty::ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, 
 	{
 		if( i>0 )
 			*ValueStr++ = ',';
-		Inner->ExportTextItem( ValueStr, PropertyValue + i*Inner->ElementSize, DefaultValue ? (DefaultValue + i*Inner->ElementSize) : NULL, PortFlags|PPF_Delimited );
+		Inner->ExportTextItem( ValueStr, PropertyValue + i*Inner->ElementSize, DefaultValue ? (DefaultValue + i*Inner->ElementSize) : NULL, PortFlags );
 		ValueStr += appStrlen(ValueStr);
 	}
 	*ValueStr++ = ')';
@@ -1003,7 +1003,7 @@ const TCHAR* UFixedArrayProperty::ImportText( const TCHAR* Buffer, BYTE* Data, I
 	appMemzero( Data, ElementSize );
 	for( INT i=0; i<Count; i++ )
 	{
-		Buffer = Inner->ImportText( Buffer, Data + i*Inner->ElementSize, PortFlags|PPF_Delimited );
+		Buffer = Inner->ImportText( Buffer, Data + i*Inner->ElementSize, PortFlags );
 		if( !Buffer )
 			return NULL;
 		if( *Buffer!=',' && i!=Count-1 )
@@ -1136,7 +1136,7 @@ void UArrayProperty::ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE*
 	{
 		if( i>0 )
 			*ValueStr++ = ',';
-		Inner->ExportTextItem( ValueStr, (BYTE*)Array->GetData() + i*ElementSize, Default ? (BYTE*)Default->GetData() + i*ElementSize : 0, PortFlags|PPF_Delimited );
+		Inner->ExportTextItem( ValueStr, (BYTE*)Array->GetData() + i*ElementSize, Default ? (BYTE*)Default->GetData() + i*ElementSize : 0, PortFlags );
 		ValueStr += appStrlen(ValueStr);
 	}
 	*ValueStr++ = ')';
@@ -1156,7 +1156,7 @@ const TCHAR* UArrayProperty::ImportText( const TCHAR* Buffer, BYTE* Data, INT Po
 	{
 		INT Index = Array->Add( 1, ElementSize );
 		appMemzero( (BYTE*)Array->GetData() + Index*ElementSize, ElementSize );
-		Buffer = Inner->ImportText( Buffer, (BYTE*)Array->GetData() + Index*ElementSize, PortFlags|PPF_Delimited );
+		Buffer = Inner->ImportText( Buffer, (BYTE*)Array->GetData() + Index*ElementSize, PortFlags );
 		if( !Buffer )
 			return NULL;
 		if( *Buffer!=',' )
@@ -1325,7 +1325,7 @@ void UMapProperty::ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* D
 	{
 		if( i>0 )
 			*ValueStr++ = ',';
-		Inner->ExportTextItem( ValueStr, (BYTE*)Array->GetData() + i*ElementSize, Default ? (BYTE*)Default->GetData() + i*ElementSize : 0, PortFlags|PPF_Delimited );
+		Inner->ExportTextItem( ValueStr, (BYTE*)Array->GetData() + i*ElementSize, Default ? (BYTE*)Default->GetData() + i*ElementSize : 0, PortFlags );
 		ValueStr += appStrlen(ValueStr);
 	}
 	*ValueStr++ = ')';
@@ -1348,7 +1348,7 @@ const TCHAR* UMapProperty::ImportText( const TCHAR* Buffer, BYTE* Data, INT Port
 	{
 		INT Index = Array->Add( 1, ElementSize );
 		appMemzero( (BYTE*)Array->GetData() + Index*ElementSize, ElementSize );
-		Buffer = Inner->ImportText( Buffer, (BYTE*)Array->GetData() + Index*ElementSize, PortFlags|PPF_Delimited );
+		Buffer = Inner->ImportText( Buffer, (BYTE*)Array->GetData() + Index*ElementSize, PortFlags );
 		if( !Buffer )
 			return NULL;
 		if( *Buffer!=',' )
@@ -1599,7 +1599,7 @@ const TCHAR* UStructProperty::ImportText( const TCHAR* Buffer, BYTE* Data, INT P
 					&&	Property->Port() )
 					{
 						// Import this property.
-						Buffer = Property->ImportText( Buffer, Data + Property->Offset + Element*Property->ElementSize, PortFlags|PPF_Delimited );
+						Buffer = Property->ImportText( Buffer, Data + Property->Offset + Element*Property->ElementSize, PPF_Delimited );
 						if( Buffer == NULL )
 							return NULL;
 

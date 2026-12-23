@@ -70,7 +70,7 @@ public:
 			GIsCriticalError = 1;
 			GLogHook         = NULL;
 			UObject::StaticShutdownAfterError();
-			GErrorHist[ErrorType==NAME_FriendlyError ? ErrorPos : ARRAY_COUNT(GErrorHist)-1]=0;
+			GErrorHist[ErrorType==NAME_ExpectedError ? ErrorPos : ARRAY_COUNT(GErrorHist)-1]=0;
 			if( GIsClient || GIsEditor || !GIsStarted )
 				MessageBox( NULL, GErrorHist, GConfig ? LocalizeError(TEXT("Critical"),TEXT("Window")) : TEXT("Critical Error At Startup"), MB_OK|MB_ICONERROR|MB_TASKMODAL );
 		}

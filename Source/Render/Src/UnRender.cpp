@@ -274,9 +274,7 @@ void URender::DrawStats( FSceneNode* Frame )
 	if( NetStats )
 	{
 		UNetConnection* Conn;
-		if( ( Frame->Level->NetDriver && (Conn=Frame->Level->NetDriver->ServerConnection)!=NULL ) ||
-			( Frame->Level->DemoRecDriver && (Conn=Frame->Level->DemoRecDriver->ServerConnection)!=NULL )
-		)
+		if( Frame->Level->NetDriver && (Conn=Frame->Level->NetDriver->ServerConnection)!=NULL )
 		{
 			INT ChCount=0;
 			for( INT i=0; i<UNetConnection::MAX_CHANNELS; i++ )
@@ -289,7 +287,7 @@ void URender::DrawStats( FSceneNode* Frame )
 			ShowStat( Frame, TEXT("% 6i  % 6i  Packets/Sec"),       (INT)Conn->InPackets, (INT)Conn->OutPackets );
 			ShowStat( Frame, TEXT("% 6i  % 6i  Bunches/Sec"),       (INT)Conn->InBunches, (INT)Conn->OutBunches );
 			ShowStat( Frame, TEXT("% 6i%s % 6i%s Bytes/Sec"),       (INT)Conn->InRate,  Conn->InRate *0.95>Conn->CurrentNetSpeed ? "*" : " ", (INT)Conn->OutRate, Conn->OutRate*0.95>Conn->CurrentNetSpeed ? "*" : " " );
-			ShowStat( Frame, TEXT("% 6i  % 6i  %sSpeed"),           (INT)Conn->CurrentNetSpeed, (INT)Conn->CurrentNetSpeed, (Frame->Level->NetDriver && Frame->Level->NetDriver->ServerConnection->URL.HasOption(TEXT("LAN"))) ? TEXT("Lan") : TEXT("Net") );
+			ShowStat( Frame, TEXT("% 6i  % 6i  NetSpeed"),          (INT)Conn->CurrentNetSpeed, (INT)Conn->CurrentNetSpeed );
 			ShowStat( Frame, TEXT(" ") );
 			static DOUBLE SavedTime=0.0;
 			if( SavedTime!=Conn->StatUpdateTime )
@@ -3030,7 +3028,6 @@ void URender::DrawWorld( FSceneNode* Frame )
 	&&	Actor
 	&&	(Frame->Viewport->Actor->ShowFlags & SHOW_Actors) )
 	{
-		GUglyHackFlags|=1;
 		// Script sees the base FOV while it places the viewmodel: Inventory.uc computes
 		//     DrawOffset = (0.9/PawnOwner.FOVAngle * PlayerViewOffset) >> ViewRotation
 		// with PlayerViewOffset's X forward, so a wider FOV would pull the weapon towards the camera. The
@@ -3049,7 +3046,6 @@ void URender::DrawWorld( FSceneNode* Frame )
 			FovActor->FovAngle = SavedFov;
 			Frame->ComputeRenderSize();   // leave the frame agreeing with the restored angle
 		}
-		GUglyHackFlags&=~1;
 	}
 
 	}

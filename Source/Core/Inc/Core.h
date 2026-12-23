@@ -330,6 +330,7 @@ CORE_API extern DWORD					GPageSize;
 CORE_API extern DWORD					GProcessorCount;
 CORE_API extern DWORD					GPhysicalMemory;
 CORE_API extern DWORD                   GUglyHackFlags;
+CORE_API extern UBOOL                   GSafeMode;
 CORE_API extern UBOOL					GIsScriptable;
 CORE_API extern UBOOL					GIsEditor;
 CORE_API extern UBOOL					GIsClient;
