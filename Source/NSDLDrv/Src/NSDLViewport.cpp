@@ -1261,6 +1261,26 @@ void UNSDLViewport::TickMoveStick( FLOAT DeltaTime )
 	unguard;
 }
 
+//
+// Characters that a key or an input method gave.
+//
+void UNSDLViewport::TypeText( const char* Text )
+{
+	guard(UNSDLViewport::TypeText);
+	for( const char *p = Text; *p && p < Text + SDL_TEXTINPUTEVENT_TEXT_SIZE; ++p )
+	{
+		if( *p < 0 )
+			break;
+		if( isprint( *p ) || *p == '\r' )
+			Client->Engine->Key( this, (EInputKey)*p );
+	}
+	unguard;
+}
+
+#if defined(__ANDROID__)
+static char GWaitingText[SDL_TEXTINPUTEVENT_TEXT_SIZE];
+#endif
+
 UBOOL UNSDLViewport::TickInput()
 {
 	guard(UNSDLViewport::TickInput);
@@ -1306,6 +1326,9 @@ UBOOL UNSDLViewport::TickInput()
 		ReleasePad();
 	Client->FeedTouchPad();
 
+#if defined(__ANDROID__)
+	UBOOL WaitingTextIsNew = 0;
+#endif
 	while( SDL_PollEvent( &Ev ) )
 	{
 		switch( Ev.type )
@@ -1315,13 +1338,16 @@ UBOOL UNSDLViewport::TickInput()
 				QuitRequested = true;
 				return true;
 			case SDL_TEXTINPUT:
-				for( const char *p = Ev.text.text; *p && p < Ev.text.text + sizeof( Ev.text.text ); ++p )
-				{
-					if( *p < 0 )
-						break;
-					if( isprint( *p ) || *p == '\r' )
-						Client->Engine->Key( this, (EInputKey)*p );
-				}
+#if defined(__ANDROID__)
+				// SDL's Android code sends the letter of a key before the key, and the scripts take the letter after the key
+				// that opened the line for that key's own: it waits for the key, or for the next tick if it came without one.
+				if( GWaitingText[0] )
+					TypeText( GWaitingText );
+				appMemcpy( GWaitingText, Ev.text.text, sizeof(GWaitingText) );
+				WaitingTextIsNew = 1;
+#else
+				TypeText( Ev.text.text );
+#endif
 				break;
 			case SDL_KEYDOWN:
 				if( Ev.key.keysym.sym == SDLK_RETURN && (Ev.key.keysym.mod & KMOD_ALT) )
@@ -1348,6 +1374,13 @@ UBOOL UNSDLViewport::TickInput()
 				}
 #endif
 				CauseInputEvent( KeyMap[Ev.key.keysym.scancode], ( Ev.type == SDL_KEYDOWN ) ? IST_Press : IST_Release );
+#if defined(__ANDROID__)
+				if( Ev.type == SDL_KEYDOWN && GWaitingText[0] )
+				{
+					TypeText( GWaitingText );
+					GWaitingText[0] = 0;
+				}
+#endif
 				break;
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
@@ -1492,6 +1525,14 @@ UBOOL UNSDLViewport::TickInput()
 				break;
 		}
 	}
+
+#if defined(__ANDROID__)
+	if( GWaitingText[0] && !WaitingTextIsNew )
+	{
+		TypeText( GWaitingText );
+		GWaitingText[0] = 0;
+	}
+#endif
 
 	// The console keeps the release of a key that comes while it has the keyboard. The bindings take such a key for held, and
 	// its next press for no news: it is released until they have heard it.

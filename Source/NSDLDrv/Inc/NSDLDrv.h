@@ -54,6 +54,7 @@ class NSDLDRV_API UNSDLViewport : public UViewport
 	void SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile );
 	void EndFullscreen();
 	UBOOL TickInput(); // returns true if the viewport has requested death
+	void TypeText( const char* Text );
 	UBOOL InMenu(); // the console is in its Menuing state (the pad's menu map applies)
 
 private:
