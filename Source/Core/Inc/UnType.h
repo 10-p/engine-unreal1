@@ -10,8 +10,9 @@
 // Property exporting flags.
 enum EPropertyPortFlags
 {
-	PPF_Localized = 1,
-	PPF_Delimited = 2,
+	PPF_Delimited = 0,	// Strings in quotes, bools as True and False.
+	PPF_Localized = 1,	// Strings as they are, bools in the current language's words.
+	PPF_Config    = 2,	// Strings as they are, bools as True and False.
 };
 
 //
