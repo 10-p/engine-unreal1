@@ -168,6 +168,8 @@ UBOOL UExporter::ExportToFile( UObject* Object, UExporter* InExporter, const TCH
 	{
 		FBufferArchive Buffer;
 		ExportToArchive( Object, Exporter, Buffer, FileType );
+		if( !Buffer.Num() )
+			return 0;	// Nothing to export.
 		if( NoReplaceIdentical )
 		{
 			TArray<BYTE> FileBytes;
