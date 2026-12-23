@@ -470,7 +470,7 @@ UBOOL ULevel::Listen( FString& Error )
 						if
 						(	appStricmp(It->GetName(),Str)==0
 						&&	(It->PropertyFlags & CPF_Config) )
-							It->ImportText( Value, (BYTE*)Actor + It->Offset, 0 );
+							It->ImportText( Value, (BYTE*)Actor + It->Offset, PPF_Localized );
 				}
 			}
 		}

@@ -60,7 +60,7 @@ void UEngine::InitAudio()
 {
 	guard(UEngine::InitAudio);
 	if
-	(	UseSound
+	(	UseSound && !GSafeMode
 	&&	GIsClient
 	&&	!ParseParam(appCmdLine(),TEXT("NOSOUND")) )
 	{

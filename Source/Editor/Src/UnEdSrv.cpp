@@ -2470,7 +2470,7 @@ UBOOL UEditorEngine::Exec( const TCHAR* Stream, FOutputDevice& Ar )
 						for( TFieldIterator<UProperty> ItP(Class); ItP; ++ItP )
 							if( ItP->PropertyFlags & CPF_Localized )
 								for( INT i=0; i<ItP->ArrayDim; i++ )
-									if( ItP->ExportText( i, Value=Temp, &Class->Defaults(0), ItP->GetOuter()!=Class ? &Class->GetSuperClass()->Defaults(0) : NULL, 0 ) )
+									if( ItP->ExportText( i, Value=Temp, &Class->Defaults(0), ItP->GetOuter()!=Class ? &Class->GetSuperClass()->Defaults(0) : NULL, PPF_Localized ) )
 									{
 										const TCHAR* Key = ItP->GetName();
 										if( ItP->ArrayDim!=1 )
@@ -2492,7 +2492,7 @@ UBOOL UEditorEngine::Exec( const TCHAR* Stream, FOutputDevice& Ar )
 						for( TFieldIterator<UProperty> ItP(It->GetClass()); ItP; ++ItP )
 							if( ItP->PropertyFlags & CPF_Localized )
 								for( INT i=0; i<ItP->ArrayDim; i++ )
-									if( ItP->ExportText( i, Value=Temp, (BYTE*)*It, &It->GetClass()->Defaults(0), 0 ) )
+									if( ItP->ExportText( i, Value=Temp, (BYTE*)*It, &It->GetClass()->Defaults(0), PPF_Localized ) )
 									{
 										const TCHAR* Key = ItP->GetName();
 										if( ItP->ArrayDim!=1 )
