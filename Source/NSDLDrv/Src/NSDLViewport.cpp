@@ -2018,6 +2018,8 @@ UBOOL UNSDLViewport::TickInput()
 				break;
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
+				if( Ev.button.button >= ARRAY_COUNT(MouseButtonMap) )
+					break;
 #if defined(__ANDROID__)
 				if( !SDL_GetRelativeMouseMode() && GAndroidClickNum < ARRAY_COUNT(GAndroidClick) - 1 )
 				{
