@@ -1,13 +1,17 @@
 /*=============================================================================
 	ATcpLink.h.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
-	// Constructors.
 	ATcpLink();
-
-	// UObject interface.
 	void Destroy();
+	UBOOL Tick( FLOAT DeltaTime, enum ELevelTick TickType );	
+
+	void CheckConnectionAttempt();
+	void CheckConnectionQueue();
+	void PollConnections();
+	UBOOL FlushSendBuffer();
+	void ShutdownConnection();
 
 /*-----------------------------------------------------------------------------
 	The End.

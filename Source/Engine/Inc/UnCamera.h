@@ -1,22 +1,58 @@
 /*=============================================================================
 	UnViewport.h: Unreal viewport object.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
-#pragma pack (push,4) /* 4-byte packing on every target: these classes mirror UnrealScript's layout */
+
+#pragma pack (push,4) /* script-mirrored classes keep the Win32 /Zp4 layout on every target */
 
 /*-----------------------------------------------------------------------------
 	UCanvas.
 -----------------------------------------------------------------------------*/
+
+// Constants.
+enum {MAX_COLOR_BYTES=9}; // Maximum expected frame buffer depth = 8 bytes = 64-bit.
+
+//
+// Flags for drawing text, not yet used.
+//
+enum ETextOut
+{
+	TEXTOUT_Center			= 0x01,	// Center horizontally.
+	TEXTOUT_CenterVertical	= 0x02,	// Center vertically.
+	TEXTOUT_Right			= 0x04, // Right justify.
+	TEXTOUT_Bottom			= 0x08, // Bottom justify.
+	TEXTOUT_Wrap			= 0x10,	// Word wrap.
+};
+
+//
+// Blitting types.
+//
+enum EViewportBlitFlags
+{
+	// Bitflags.
+	BLIT_Fullscreen     = 0x0001, // Fullscreen.
+	BLIT_Temporary      = 0x0002, // Temporary viewport.
+	BLIT_DibSection     = 0x0004, // Create a DibSection for windowed rendering.
+	BLIT_DirectDraw     = 0x0008, // Create Direct3D along with DirectDraw.
+	BLIT_Direct3D       = 0x0010, // Create Direct3D along with DirectDraw.
+	BLIT_NoWindowChange = 0x0020, // Don't resize existing window frame.
+	BLIT_NoWindowFrame  = 0x0040, // Turn off the window frame.
+	BLIT_OpenGL			= 0x0080, // OpenGL rendering.
+	BLIT_HardwarePaint  = 0x0100, // Window should be repainted in hardware when drawn.
+
+	// Special.
+	BLIT_ParameterFlags	= BLIT_NoWindowChange, // Only parameters to ResizeViewport, not permanent flags.
+};
 
 //
 // A drawing canvas.
 //
 class ENGINE_API UCanvas : public UObject
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UCanvas,UObject,CLASS_Transient)
+	DECLARE_CLASS(UCanvas,UObject,CLASS_Transient)
 	NO_DEFAULT_CONSTRUCTOR(UCanvas)
 
 	// Variables.
@@ -29,27 +65,42 @@ class ENGINE_API UCanvas : public UObject
 	BYTE			Style;
 	FLOAT			CurYL;
 	FColor			Color;
-	DWORD			bCenter:1;
-	DWORD			bNoSmooth:1;
+	BITFIELD		bCenter:1;
+	BITFIELD		bNoSmooth:1;
 	INT				X, Y;
 	UFont			*SmallFont, *MedFont, *BigFont, *LargeFont;
 	UViewport*		Viewport;
 	struct FSceneNode* Frame;
+	class URenderBase* Render; // Only valid during UGameEngine::Draw
 
 	// UCanvas interface.
 	virtual void Init( UViewport* InViewport );
 	virtual void Update( FSceneNode* Frame );
-	virtual void StrLen( UFont* Font, INT& XL, INT& YL, const char* Text, INT iStart=0, INT NumChars=MAXINT );
-	virtual void WrappedStrLen( UFont* Font, INT& XL, INT& YL, INT Width, const char* Text );
-	virtual void VARARGS Printf( UFont* Font, INT X, INT Y, const char* Fmt, ... );
-	virtual void VARARGS WrappedPrintf( UFont* Font, UBOOL Center, const char* Fmt, ... );
 	virtual void DrawTile( UTexture* Texture, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U, FLOAT V, FLOAT UL, FLOAT VL, class FSpanBuffer* SpanBuffer, FLOAT Z, FPlane Color, FPlane Fog, DWORD PolyFlags );
 	virtual void DrawIcon( UTexture* Texture, FLOAT ScreenX, FLOAT ScreenY, FLOAT XSize, FLOAT YSize, class FSpanBuffer* SpanBuffer, FLOAT Z, FPlane Color, FPlane Fog, DWORD PolyFlags );
 	virtual void DrawPattern( UTexture* Texture, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT Scale, FLOAT OrgX, FLOAT OrgY, class FSpanBuffer* SpanBuffer, FLOAT Z, FPlane Color, FPlane Fog, DWORD PolyFlags );
+	virtual void WrappedStrLenf( UFont* Font, INT& XL, INT& YL, const TCHAR* Fmt, ... );
+	virtual void VARARGS WrappedPrintf( UFont* Font, UBOOL Center, const TCHAR* Fmt, ... );
+	virtual void SetClip( INT X, INT Y, INT XL, INT YL );
 
-	// Intrinsics.
-	INTRINSIC(execDrawText)
-	INTRINSIC(execDrawTile)
+	// Natives.
+	DECLARE_FUNCTION(execStrLen)
+	DECLARE_FUNCTION(execDrawText)
+	DECLARE_FUNCTION(execDrawTile)
+	DECLARE_FUNCTION(execDrawActor)
+	DECLARE_FUNCTION(execDrawClippedActor)
+	DECLARE_FUNCTION(execDrawTileClipped)
+	DECLARE_FUNCTION(execDrawTextClipped)
+	DECLARE_FUNCTION(execTextSize)
+	DECLARE_FUNCTION(execDrawPortal)
+    void eventReset()
+    {
+        ProcessEvent(FindFunctionChecked(TEXT("Reset")),NULL);
+    }
+
+private:
+	// Internal functions.
+	void VARARGS WrappedPrint( ERenderStyle Style, INT& XL, INT& YL, UFont* Font, UBOOL Center, const TCHAR* Text );
 };
 
 /*-----------------------------------------------------------------------------
@@ -157,10 +208,9 @@ enum EMouseButtons
 class ENGINE_API UViewport : public UPlayer
 {
 	DECLARE_ABSTRACT_CLASS(UViewport,UPlayer,CLASS_Transient)
-	NO_DEFAULT_CONSTRUCTOR(UViewport)
+	DECLARE_WITHIN(UClient)
 
 	// Referenced objects.
-	class UClient*		 Client;	// Client that owns the viewport.
 	class UCanvas*		 Canvas;	// Viewport's painting canvas.
 	class UInput*		 Input;		// Input system.
 	class URenderDevice* RenDev;	// Render device.
@@ -173,7 +223,6 @@ class ENGINE_API UViewport : public UPlayer
 	INT				ColorBytes;		// 1=256-color, 4=32-bit color.
 	INT				FrameCount;		// Frame count, incremented when locked.
 	DWORD			Caps;			// Capabilities (CC_).
-	UBOOL			OnHold;			// 1=on hold, can't be resized.
 	UBOOL			Current;		// If this is the current input viewport.
 	UBOOL			Dragging;		// Dragging mouse.
 	DWORD			RenderFlags;	// Render locking flags (only when locked).
@@ -181,7 +230,8 @@ class ENGINE_API UViewport : public UPlayer
 
 	// Level traveling.
 	ETravelType		TravelType;
-	FString			TravelURL;
+	FStringNoInit	TravelURL;
+	UBOOL			bTravelItems;
 
 	// Frame buffer info; only valid when locked.
 	DOUBLE			CurrentTime;	// Time when initially locked.
@@ -199,42 +249,41 @@ class ENGINE_API UViewport : public UPlayer
 	INT SavedShowFlags, SavedRendMap, SavedMisc1, SavedMisc2;
 
 	// Constructor.
-	UViewport( ULevel* InLevel, UClient* InClient );
+	UViewport();
 
 	// UObject interface.
 	void Destroy();
 	void Serialize( FArchive& Ar );
 
-	// FOutputDevice interface.
-	void WriteBinary( const void* Data, int Length, EName MsgType=NAME_Log );
+	// FArchive interface.
+	void Serialize( const TCHAR* Data, EName MsgType );
 
 	// UPlayer interface.
 	void ReadInput( FLOAT DeltaSeconds );
 
 	// UViewport interface.
 	virtual UBOOL SetDrag( UBOOL NewDrag );
+	virtual UBOOL IsFullscreen()=0;
 	virtual UBOOL Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, DWORD RenderLockFlags, BYTE* HitData=NULL, INT* HitSize=NULL );
+	virtual UBOOL ResizeViewport( DWORD BlitType, INT X=INDEX_NONE, INT Y=INDEX_NONE, INT ColorBytes=INDEX_NONE )=0;
 	virtual void Unlock( UBOOL Blit=0 );
 	virtual void SetModeCursor()=0;
-	virtual void UpdateWindow()=0;
-	virtual void OpenWindow( void* ParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY )=0;
+	virtual void UpdateWindowFrame()=0;
+	virtual void OpenWindow( PTRINT ParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY )=0;
 	virtual void CloseWindow()=0;
 	virtual void UpdateInput( UBOOL Reset )=0;
-	virtual void MakeCurrent()=0;
 	virtual void* GetWindow()=0;
+	virtual void* GetServer();
 	virtual void SetMouseCapture( UBOOL Capture, UBOOL Clip, UBOOL FocusOnly=0 )=0;
-	virtual void Repaint()=0;
-	virtual void MakeFullscreen( INT NewX, INT NewY, UBOOL SaveConfig )=0;
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem );
+	virtual void Repaint( UBOOL Blit )=0;
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
 
 	// Functions.
 	void ExecuteHits( const FHitCause& Cause, BYTE* HitData, INT HitSize );
 	void PushHit( const struct HHitProxy& Hit, INT Size );
 	void PopHit( UBOOL bForce );
 	UBOOL IsWire();
-	void Hold();
-	void Unhold();
-	void ExecMacro( const char* Filename, FOutputDevice* Out=GSystem );
+	void ExecMacro( const TCHAR* Filename, FOutputDevice& Ar=*GLog );
 
 	// UViewport inlines.
 	BYTE* _Screen( INT X, INT Y )
@@ -257,7 +306,9 @@ class ENGINE_API UViewport : public UPlayer
 };
 
 // Viewport hit-testing macros.
-#define PUSH_HIT(frame,expr,...) if( (frame->Viewport)->HitTesting ) (frame->Viewport)->PushHit(expr(__VA_ARGS__),sizeof(expr));
+// sizeof(decltype(expr)): clang parses sizeof of a temporary hit-proxy (HMenuToggleButton()) as sizeof
+// of a function type.
+#define PUSH_HIT(frame,expr) if( (frame->Viewport)->HitTesting ) (frame->Viewport)->PushHit(expr,sizeof(decltype(expr)));
 #define POP_HIT(frame)       if( (frame->Viewport)->HitTesting ) (frame->Viewport)->PopHit(0);
 #define POP_HIT_FORCE(frame) if( (frame->Viewport)->HitTesting ) (frame->Viewport)->PopHit(1);
 
@@ -267,10 +318,10 @@ class ENGINE_API UViewport : public UPlayer
 
 // Hit proxy declaration macro.
 #define DECLARE_HIT_PROXY(cls,parent) \
-	const char* GetName() const \
-		{ return #cls; } \
-	UBOOL IsA( const char* Str ) const \
-		{ return appStricmp(#cls,Str)==0 || parent::IsA(Str); }
+	const TCHAR* GetName() const \
+		{ return TEXT(#cls); } \
+	UBOOL IsA( const TCHAR* Str ) const \
+		{ return appStricmp(TEXT(#cls),Str)==0 || parent::IsA(Str); }
 
 // Base class for detecting user-interface hits.
 struct ENGINE_API HHitProxy
@@ -280,13 +331,13 @@ struct ENGINE_API HHitProxy
 		mutable INT Size;
 		HHitProxy* Parent;
 	};
-	const char* GetName() const
+	const TCHAR* GetName() const
 	{
-		return "HHitProxy";
+		return TEXT("HHitProxy");
 	}
-	virtual UBOOL IsA( const char* Str ) const
+	virtual UBOOL IsA( const TCHAR* Str ) const
 	{
-		return appStricmp("HHitProxy",Str)==0;
+		return appStricmp(TEXT("HHitProxy"),Str)==0;
 	}
 	virtual void Click( const FHitCause& Cause )
 	{
@@ -308,23 +359,29 @@ class ENGINE_API UClient : public UObject
 	// Variables.
 	UEngine*			Engine;
 	TArray<UViewport*>	Viewports;
-	UViewport*			FullscreenViewport;
 	INT					DrawCycles;
 
 	// Configurable.
-	INT		ViewportX;
-	INT		ViewportY;
-	FLOAT	Brightness;
-	FLOAT	MipFactor;
-	UBOOL	CaptureMouse;
-	UBOOL	CurvedSurfaces;
-	UBOOL	LowDetailTextures;
-	UBOOL	ScreenFlashes;
-	UBOOL	NoLighting;
+	BITFIELD	CaptureMouse;
+	BITFIELD	CurvedSurfaces;
+	BITFIELD	ScreenFlashes;
+	BITFIELD	NoLighting;
+	BITFIELD	Decals;
+	BITFIELD	NoDynamicLights;
+	INT			WindowedViewportX;
+	INT			WindowedViewportY;
+	INT			WindowedColorBits;
+	INT			FullscreenViewportX;
+	INT			FullscreenViewportY;
+	INT			FullscreenColorBits;
+	FLOAT		Brightness;
+	FLOAT		MipFactor;
+	INT			TextureLODSet[LODSET_MAX];
+	FLOAT		MinDesiredFrameRate;
 
 	// Constructors.
 	UClient();
-	static void InternalClassInitializer( UClass* Class );
+	void StaticConstructor();
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
@@ -333,37 +390,33 @@ class ENGINE_API UClient : public UObject
 
 	// UClient interface.
 	virtual void Init( UEngine* InEngine )=0;
-	virtual void Flush();
+	virtual void Flush( UBOOL AllowPrecache );
 	virtual void ShowViewportWindows( DWORD ShowFlags, int DoShow )=0;
 	virtual void EnableViewportWindows( DWORD ShowFlags, int DoEnable )=0;
-	virtual void Poll()=0;
-	virtual UViewport* CurrentViewport()=0;
 	virtual void Tick()=0;
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem )=0;
-	virtual class UViewport* NewViewport( class ULevel* InLevel, const FName Name )=0;
-	virtual void EndFullscreen()=0;
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog )=0;
+	virtual class UViewport* NewViewport( const FName Name )=0;
+	virtual void MakeCurrent( UViewport* NewViewport )=0;
 };
 
 /*-----------------------------------------------------------------------------
-	AutoFOV: aspect-correct field of view.
+	AutoFOV — aspect-correct field of view.
 -----------------------------------------------------------------------------*/
 
 //
-// UE1 defines FovAngle as the horizontal field of view and derives the vertical one by dividing by the
-// viewport aspect, so widening the window buys width out of height: 90 deg at 4:3 shows 73.7 deg
-// vertically, 41.1 deg at 24:9. AutoFOV re-derives the horizontal FOV from the live aspect so the
-// vertical one stays put.
+// UE1 defines FovAngle as the horizontal field of view and derives the vertical one from the viewport
+// aspect, so a wider window shows less vertically (90 deg at 4:3 is 73.7 deg vertical, at 24:9 41.1 deg).
+// AutoFOV re-derives the horizontal FOV from the live aspect so the vertical one stays put.
 //
 //   Off      (0) — stock: FovAngle used verbatim.
 //   HorPlus  (1) — 2*atan( tan(Fov/2) * Aspect/Ref ). Vertical FOV pinned to its value at Ref.
-//   Adaptive (2) — max(Fov, HorPlus), the default. Identical to HorPlus at/above Ref, stock below it,
-//                  where pure Hor+ would narrow both axes (at 8:9, vertical 96.7->73.7, horizontal 90->67.4).
+//   Adaptive (2) — max(Fov, HorPlus), the default: HorPlus at or above Ref, stock below it (below Ref
+//                  pure Hor+ would cut both the vertical and the horizontal FOV).
 //
-// Applied as a scoped override around the frame draw (UGameEngine::Draw), never written back, so every
-// render device and the culling planes agree on one value while script keeps seeing the player's real FOV:
-// PlayerPawn.uc derives MouseScale from DesiredFOV, so writing the actor's FOV would change the player's aim.
-// The only setting is the [ufront.AutoFOV] section of the game ini (AutoFOV, ReferenceAspect, WeaponScale);
-// like any key, it can be set from the command line with -ini:.
+// Applied as a scoped override around the frame draw (UGameEngine::Draw), never written back: every render
+// device and the culling planes agree on one value, while script keeps the player's FOV (PlayerPawn.uc's
+// MouseScale depends on DesiredFOV). Configured only in the [ufront.AutoFOV] ini section (AutoFOV,
+// ReferenceAspect, WeaponScale, AutoFOVUI, UIScale); from outside, with -ini:.
 //
 enum EAutoFovMode
 {
@@ -373,24 +426,33 @@ enum EAutoFovMode
 };
 
 // Effective horizontal FOV for a viewport of SizeX x SizeY. Returns BaseFov unchanged when disabled or
-// when the size is degenerate. Cheap: config is parsed once, then it is pure arithmetic.
-// bLog: emit the one-line report. Only the primary view passes 1 (the scoped override in
-// UGameEngine::Draw): a frame draws several scene nodes with different FOVs -- world, viewmodel,
-// portals -- and logging from every call would repeat them every frame.
+// when the size is degenerate. Config is parsed once.
+// bLog: emit the one-line report; only the primary view passes 1 (the scoped override in
+// UGameEngine::Draw), since a frame draws several scene nodes with different FOVs.
 ENGINE_API FLOAT ufrontEffectiveFov( FLOAT BaseFov, INT SizeX, INT SizeY, UBOOL bLog = 0 );
 
-// FOV for the first-person viewmodel. WeaponScale blends in tan space between the stock FOV (0.0) and
-// the corrected world FOV (1.0, the default: the viewmodel keeps its Ref-aspect proportions).
-// Returns EffectiveFov when the blend is a no-op so callers can skip the extra pass entirely.
+// FOV for a script-drawn actor overlay (the first-person viewmodel). WeaponScale blends in tan space
+// between the stock FOV (0.0) and the corrected world FOV (1.0, the default: the viewmodel keeps its
+// Ref-aspect proportions). Returns EffectiveFov when the blend is a no-op, so callers skip the extra pass.
 ENGINE_API FLOAT ufrontWeaponFov( FLOAT BaseFov, FLOAT EffectiveFov );
 
-// The uncorrected FovAngle for the frame currently being drawn, published by the scoped override in
-// UGameEngine::Draw. The viewmodel pass runs deep inside DrawWorld, where Actor->FovAngle already holds
-// the corrected value, so it needs this to know what "stock" was. Not DesiredFOV: during a zoom
-// transition FovAngle is still interpolating towards it, and the viewmodel must track the live view.
+// The uncorrected FovAngle for the frame being drawn, published by the scoped override in
+// UGameEngine::Draw. The overlay pass runs after Actor->FovAngle already holds the corrected value, so
+// it needs this to know what "stock" was. Not DesiredFOV: during a zoom transition FovAngle is still
+// interpolating towards it, and the viewmodel must track the live view.
 ENGINE_API extern FLOAT GAutoFovFrameBase;
 
-#pragma pack (pop)
+// AutoFOVUI — HUD auto-scale.
+//
+// The HUD sizes its widgets off the canvas width, so a wide window inflates every element. Multiplying the
+// HUD's own `HudScale` (found by reflection, so any HUD subclass is covered) by Ref/Aspect makes the size
+// follow the height; positions are untouched, so corner-anchored widgets stay in the corners. Clamped at 1:
+// at or below the reference aspect the HUD renders as stock. Applied as a scoped multiply around the HUD's
+// PostRender and restored at once, so the factor never reaches the player's config.
+ENGINE_API FLOAT ufrontHudScaleFactor( INT SizeX, INT SizeY );
+
 /*-----------------------------------------------------------------------------
 	The End.
 -----------------------------------------------------------------------------*/
+
+#pragma pack (pop)

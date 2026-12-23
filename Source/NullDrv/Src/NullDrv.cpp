@@ -1,6 +1,6 @@
 /*=============================================================================
 	NullDrv.cpp: Null (GPU-free) render device.
-	A no-op URenderDevice, selected via -NULLRENDERER for a headless run (no GL context).
+	A URenderDevice that draws nothing, selected with -NULLRENDERER for a headless run.
 =============================================================================*/
 
 #include "NullDrvPrivate.h"
@@ -16,39 +16,49 @@ IMPLEMENT_CLASS(UNullRenderDevice);
 	UNullRenderDevice implementation.
 -----------------------------------------------------------------------------*/
 
-void UNullRenderDevice::InternalClassInitializer( UClass* Class )
+void UNullRenderDevice::StaticConstructor()
 {
+	guard(UNullRenderDevice::StaticConstructor);
 	// The null device has nothing to configure (no options / no GL state).
+	unguard;
 }
 
-UBOOL UNullRenderDevice::Init( UViewport* InViewport )
+UBOOL UNullRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
 {
-	guardSlow(UNullRenderDevice::Init);
+	guard(UNullRenderDevice::Init);
 	Viewport            = InViewport;
 	SpanBased           = 0;
-	FrameBuffered       = 0;
+	FullscreenOnly      = 0;
 	SupportsFogMaps     = 0;
 	SupportsDistanceFog = 0;
-	// No GL context or surface setup here: the NSDL viewport (OpenWindow) opened no GL context because the
-	// device name lacks "OPENGL". We draw nothing.
-	return 1;
-	unguardSlow;
+	return SetRes( NewX, NewY, NewColorBytes, Fullscreen );
+	unguard;
+}
+
+UBOOL UNullRenderDevice::SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
+{
+	guard(UNullRenderDevice::SetRes);
+	if( NewColorBytes!=2 && NewColorBytes!=4 )
+		NewColorBytes = 4;
+	// Claim a software surface: the SDL viewport makes a GL context only for a device name containing "OPENGL".
+	// Nothing is ever written to it (every Draw* below is a no-op).
+	return Viewport->ResizeViewport( BLIT_DibSection, Align(NewX,2), NewY, NewColorBytes );
+	unguard;
 }
 
 void UNullRenderDevice::Exit() {}
-void UNullRenderDevice::Flush() {}
-UBOOL UNullRenderDevice::Exec( const char* /*Cmd*/, FOutputDevice* /*Out*/ ) { return 0; }
+void UNullRenderDevice::Flush( UBOOL /*AllowPrecache*/ ) {}
 void UNullRenderDevice::Lock( FPlane, FPlane, FPlane, DWORD, BYTE*, INT* ) {}
 void UNullRenderDevice::Unlock( UBOOL /*Blit*/ ) {}
 void UNullRenderDevice::DrawComplexSurface( FSceneNode*, FSurfaceInfo&, FSurfaceFacet& ) {}
-void UNullRenderDevice::DrawGouraudPolygon( FSceneNode*, FTextureInfo&, FTransTexture**, int, DWORD, FSpanBuffer* ) {}
+void UNullRenderDevice::DrawGouraudPolygon( FSceneNode*, FTextureInfo&, FTransTexture**, INT, DWORD, FSpanBuffer* ) {}
 void UNullRenderDevice::DrawTile( FSceneNode*, FTextureInfo&, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FSpanBuffer*, FLOAT, FPlane, FPlane, DWORD ) {}
 void UNullRenderDevice::Draw2DLine( FSceneNode*, FPlane, DWORD, FVector, FVector ) {}
-void UNullRenderDevice::Draw2DPoint( FSceneNode*, FPlane, DWORD, FLOAT, FLOAT, FLOAT, FLOAT ) {}
+void UNullRenderDevice::Draw2DPoint( FSceneNode*, FPlane, DWORD, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT ) {}
 void UNullRenderDevice::ClearZ( FSceneNode* ) {}
 void UNullRenderDevice::PushHit( const BYTE*, INT ) {}
 void UNullRenderDevice::PopHit( INT, UBOOL ) {}
-void UNullRenderDevice::GetStats( char* Result ) { if( Result ) Result[0] = 0; }
+void UNullRenderDevice::GetStats( TCHAR* Result ) { if( Result ) Result[0] = 0; }
 void UNullRenderDevice::ReadPixels( FColor* ) {}
 
 /*-----------------------------------------------------------------------------

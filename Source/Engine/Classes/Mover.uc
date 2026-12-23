@@ -2,8 +2,9 @@
 // The moving brush class.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Mover expands Brush
-	intrinsic;
+class Mover extends Brush
+	native
+	nativereplication;
 
 // How the mover should react when it encroaches an actor.
 var() enum EMoverEncroachType
@@ -59,6 +60,7 @@ var	  int		 numTriggerEvents;	// number of times triggered ( count down to untri
 var	  Mover		 Leader;			// for having multiple movers return together
 var	  Mover		 Follower;
 var() name		 ReturnGroup;		// if none, same as tag
+var() float		 DelayTime;			// delay before starting to open
 
 //-----------------------------------------------------------------------------
 // Audio.
@@ -80,9 +82,58 @@ var       NavigationPoint  myMarker;
 var		  Actor			TriggerActor;
 var		  Actor         TriggerActor2;
 var		  Pawn			WaitingPawn;
-var		  bool			bOpening;
+var		  bool			bOpening, bDelaying, bClientPause;
 var		  bool			bPlayerOnly;
+var		  Trigger		RecommendedTrigger;
 
+// for client side replication
+var		vector			SimOldPos;
+var		int				SimOldRotPitch, SimOldRotYaw, SimOldRotRoll;
+var		vector			SimInterpolate;
+var		vector			RealPosition;
+var     rotator			RealRotation;
+var		int				ClientUpdate;
+
+replication
+{
+	// Things the server should send to the client.
+	reliable if( Role==ROLE_Authority )
+		SimOldPos, SimOldRotPitch, SimOldRotYaw, SimOldRotRoll, SimInterpolate, RealPosition, RealRotation;
+}
+
+simulated function Timer()
+{
+	if ( Velocity != vect(0,0,0) )
+	{
+		bClientPause = false;
+		return;		
+	}
+	if ( Level.NetMode == NM_Client )
+	{
+		if ( ClientUpdate == 0 ) // not doing a move
+		{
+			if ( bClientPause )
+			{
+				if ( VSize(RealPosition - Location) > 3 )
+					SetLocation(RealPosition);
+				else
+					RealPosition = Location;
+				SetRotation(RealRotation);
+				bClientPause = false;
+			}
+			else if ( RealPosition != Location )
+				bClientPause = true;
+		}
+		else
+			bClientPause = false;
+	}
+	else 
+	{
+		RealPosition = Location;
+		RealRotation = Rotation;
+	}
+}
+		
 function FindTriggerActor()
 {
 	local Actor A;
@@ -90,7 +141,7 @@ function FindTriggerActor()
 	TriggerActor = None;
 	TriggerActor2 = None;
 	ForEach AllActors(class 'Actor', A)
-		if ( A.Event == Tag )
+		if ( (A.Event == Tag) && (A.IsA('Trigger') || A.IsA('Mover')) )
 		{
 			if ( A.IsA('Counter') || A.IsA('Pawn') )
 			{
@@ -99,11 +150,8 @@ function FindTriggerActor()
 			}
 			if (TriggerActor == None)
 				TriggerActor = A;
-			else
-			{
+			else if ( TriggerActor2 == None )
 				TriggerActor2 = A;
-				break;
-			}
 		}
 
 	if ( TriggerActor == None )
@@ -134,6 +182,105 @@ function bool HandleDoor(pawn Other)
 	return false;
 }
 
+function bool HandleTriggerDoor(pawn Other)
+{
+	local bool bOne, bTwo;
+	local float DP1, DP2, Dist1, Dist2;
+
+	if ( bOpening || bDelaying )
+	{
+		WaitingPawn = Other;
+		Other.SpecialPause = 2.5;
+		return true;
+	}
+	if ( bPlayerOnly && !Other.bIsPlayer )
+		return false;
+	if ( bUseTriggered )
+	{
+		WaitingPawn = Other;
+		Other.SpecialPause = 2.5;
+		Trigger(Other, Other);
+		return true;
+	}
+	if ( (BumpEvent == tag) || (Other.bIsPlayer && (PlayerBumpEvent == tag)) )
+	{
+		WaitingPawn = Other;
+		Other.SpecialPause = 2.5;
+		if ( Other.Base == Self )
+			Trigger(Other, Other);
+		return true;
+	}
+	if ( bDamageTriggered )
+	{
+		WaitingPawn = Other;
+		Other.SpecialGoal = self;
+		if ( !Other.bCanDoSpecial || (Other.Weapon == None) )
+			return false;
+
+		Other.Target = self;
+		Other.bShootSpecial = true;
+		Other.FireWeapon();
+		Trigger(Self, Other);
+		Other.bFire = 0;
+		Other.bAltFire = 0;
+		return true;
+	}
+
+	if ( RecommendedTrigger != None )
+	{
+		Other.SpecialGoal = RecommendedTrigger;
+		Other.MoveTarget = RecommendedTrigger;
+		return True;
+	}
+
+	bOne = ( (TriggerActor != None) 
+			&& (!TriggerActor.IsA('Trigger') || Trigger(TriggerActor).IsRelevant(Other)) );
+	bTwo = ( (TriggerActor2 != None) 
+			&& (!TriggerActor2.IsA('Trigger') || Trigger(TriggerActor2).IsRelevant(Other)) );
+	
+	if ( bOne && bTwo )
+	{
+		// Dotp, dist
+		Dist1 = VSize(TriggerActor.Location - Other.Location);
+		Dist2 = VSize(TriggerActor2.Location - Other.Location);
+		if ( Dist1 < Dist2 )
+		{
+			if ( (Dist1 < 500) && Other.ActorReachable(TriggerActor) )
+				bTwo = false;
+		}
+		else if ( (Dist2 < 500) && Other.ActorReachable(TriggerActor2) )
+			bOne = false;
+		
+		if ( bOne && bTwo )
+		{
+			DP1 = Normal(Location - Other.Location) Dot (TriggerActor.Location - Other.Location)/Dist1;
+			DP2 = Normal(Location - Other.Location) Dot (TriggerActor2.Location - Other.Location)/Dist2;
+			if ( (DP1 > 0) && (DP2 < 0) )
+				bOne = false;
+			else if ( (DP1 < 0) && (DP2 > 0) )
+				bTwo = false;
+			else if ( Dist1 < Dist2 )
+				bTwo = false;
+			else 
+				bOne = false;
+		}
+	}
+
+	if ( bOne )
+	{
+		Other.SpecialGoal = TriggerActor;
+		Other.MoveTarget = TriggerActor;
+		return True;
+	}
+	else if ( bTwo )
+	{
+		Other.SpecialGoal = TriggerActor2;
+		Other.MoveTarget = TriggerActor2;
+		return True;
+	}
+	return false;
+}
+
 function Actor SpecialHandling(Pawn Other)
 {
 	if ( bDamageTriggered )	
@@ -161,7 +308,7 @@ function Actor SpecialHandling(Pawn Other)
 // Interpolate to keyframe KeyNum in Seconds time.
 final function InterpolateTo( byte NewKeyNum, float Seconds )
 {
-	NewKeyNum = Clamp( NewKeyNum, 0, ArrayCount(KeyPos) );
+	NewKeyNum = Clamp( NewKeyNum, 0, ArrayCount(KeyPos)-1 );
 	if( NewKeyNum==PrevKeyNum && KeyNum!=PrevKeyNum )
 	{
 		// Reverse the movement smoothly.
@@ -182,13 +329,22 @@ final function InterpolateTo( byte NewKeyNum, float Seconds )
 	bInterpolating   = true;
 	PrevKeyNum       = KeyNum;
 	KeyNum			 = NewKeyNum;
-	PhysRate         = 1.0 / Seconds;
+	PhysRate         = 1.0 / FMax(Seconds, 0.005);
+
+	ClientUpdate++;
+	SimOldPos = OldPos;
+	SimOldRotYaw = OldRot.Yaw;
+	SimOldRotPitch = OldRot.Pitch;
+	SimOldRotRoll = OldRot.Roll;
+	SimInterpolate.X = 100 * PhysAlpha;
+	SimInterpolate.Y = 100 * FMax(0.01, PhysRate);
+	SimInterpolate.Z = 256 * PrevKeyNum + KeyNum;
 }
 
 // Set the specified keyframe.
 final function SetKeyframe( byte NewKeyNum, vector NewLocation, rotator NewRotation )
 {
-	KeyNum         = Clamp( NewKeyNum, 0, ArrayCount(KeyPos) );
+	KeyNum         = Clamp( NewKeyNum, 0, ArrayCount(KeyPos)-1 );
 	KeyPos[KeyNum] = NewLocation;
 	KeyRot[KeyNum] = NewRotation;
 }
@@ -201,6 +357,7 @@ function InterpolateEnd( actor Other )
 	OldKeyNum  = PrevKeyNum;
 	PrevKeyNum = KeyNum;
 	PhysAlpha  = 0;
+	ClientUpdate--;
 
 	// If more than two keyframes, chain them.
 	if( KeyNum>0 && KeyNum<OldKeyNum )
@@ -217,11 +374,41 @@ function InterpolateEnd( actor Other )
 	{
 		// Finished interpolating.
 		AmbientSound = None;
+		if ( (ClientUpdate == 0) && (Level.NetMode != NM_Client) )
+		{
+			RealPosition = Location;
+			RealRotation = Rotation;
+		}
 	}
 }
 
 //-----------------------------------------------------------------------------
 // Mover functions.
+
+// Notify AI that mover finished movement
+function FinishNotify()
+{
+	local Pawn P;
+
+	if ( StandingCount > 0 )
+		for ( P=Level.PawnList; P!=None; P=P.nextPawn )
+			if ( P.Base == self )
+			{
+				P.StopWaiting();
+				if ( (P.SpecialGoal == self) || (P.SpecialGoal == myMarker) )
+					P.SpecialGoal = None; 
+				if ( P == WaitingPawn )
+					WaitingPawn = None;
+			}
+
+	if ( WaitingPawn != None )
+	{
+		WaitingPawn.StopWaiting();
+		if ( (WaitingPawn.SpecialGoal == self) || (WaitingPawn.SpecialGoal == myMarker) )
+			WaitingPawn.SpecialGoal = None; 
+		WaitingPawn = None;
+	}
+}
 
 // Handle when the mover finishes closing.
 function FinishedClosing()
@@ -234,6 +421,7 @@ function FinishedClosing()
 		SavedTrigger.EndEvent();
 	SavedTrigger = None;
 	Instigator = None;
+	FinishNotify(); 
 }
 
 // Handle when the mover finishes opening.
@@ -249,19 +437,14 @@ function FinishedOpening()
 		foreach AllActors( class 'Actor', A, Event )
 			A.Trigger( Self, Instigator );
 
-	if ( WaitingPawn != None )
-	{
-		WaitingPawn.StopWaiting();
-		if ( (WaitingPawn.SpecialGoal == self) || (WaitingPawn.SpecialGoal == myMarker) )
-			WaitingPawn.SpecialGoal = None; 
-		WaitingPawn = None;
-	}
+	FinishNotify();
 }
 
 // Open the mover.
 function DoOpen()
 {
 	bOpening = true;
+	bDelaying = false;
 	InterpolateTo( 1, MoveTime );
 	PlaySound( OpeningSound, SLOT_None );
 	AmbientSound = MoveAmbientSound;
@@ -273,6 +456,7 @@ function DoClose()
 	local actor A;
 
 	bOpening = false;
+	bDelaying = false;
 	InterpolateTo( Max(0,KeyNum-1), MoveTime );
 	PlaySound( ClosingSound, SLOT_None );
 	if( Event != '' )
@@ -285,13 +469,30 @@ function DoClose()
 // Engine notifications.
 
 // When mover enters gameplay.
-function BeginPlay()
+simulated function BeginPlay()
 {
 	local rotator R;
 
+	// timer updates real position every second in network play
+	if ( Level.NetMode != NM_Standalone )
+	{
+		if ( Level.NetMode == NM_Client )
+			settimer(4.0, true);
+		else
+			settimer(1.0, true);
+		if ( Role < ROLE_Authority )
+			return;
+	}
+
+	if ( Level.NetMode != NM_Client )
+	{
+		RealPosition = Location;
+		RealRotation = Rotation;
+	}
+
 	// Init key info.
 	Super.BeginPlay();
-	KeyNum         = Clamp( KeyNum, 0, ArrayCount(KeyPos) );
+	KeyNum         = Clamp( KeyNum, 0, ArrayCount(KeyPos)-1 );
 	PhysAlpha      = 0.0;
 
 	// Set initial location.
@@ -313,10 +514,9 @@ function PostBeginPlay()
 	//brushes can't be deleted, so if not relevant, make it invisible and non-colliding
 	if ( !Level.Game.IsRelevant(self) )
 	{
-		bHidden = true;
-		DrawType = DT_None;
 		SetCollision(false, false, false);
 		SetLocation(Location + vect(0,0,20000)); // temp since still in bsp
+		bHidden = true;
 	}
 	else
 	{
@@ -375,12 +575,13 @@ function MakeGroupReturn()
 // Return true to abort, false to continue.
 function bool EncroachingOn( actor Other )
 {
+	local Pawn P;
 	if ( Other.IsA('Carcass') || Other.IsA('Decoration') )
 	{
 		Other.TakeDamage(10000, None, Other.Location, vect(0,0,0), 'Crushed');
 		return false;
 	}
-	if ( Other.IsA('Fragment') )
+	if ( Other.IsA('Fragment') || (Other.IsA('Inventory') && (Other.Owner == None)) )
 	{
 		Other.Destroy();
 		return false;
@@ -391,8 +592,16 @@ function bool EncroachingOn( actor Other )
 		Other.TakeDamage( EncroachDamage, Instigator, Other.Location, vect(0,0,0), 'Crushed' );
 
 	// If we have a bump-player event, and Other is a pawn, do the bump thing.
-	if( Pawn(Other)!=None && Pawn(Other).bIsPlayer && PlayerBumpEvent!='' )
-		Bump( Other );
+	P = Pawn(Other);
+	if( P!=None && P.bIsPlayer )
+	{
+		if ( PlayerBumpEvent!='' )
+			Bump( Other );
+		if ( (MyMarker != None) && (P.Base != self) 
+			&& (P.Location.Z < MyMarker.Location.Z - P.CollisionHeight - 0.7 * MyMarker.CollisionHeight) )
+			// pawn is under lift - tell him to move
+			P.UnderLift(self);
+	}
 
 	// Stop, return, or whatever.
 	if( MoverEncroachType == ME_StopWhenEncroach )
@@ -442,11 +651,15 @@ function Bump( actor Other )
 		foreach AllActors( class 'Actor', A, BumpEvent )
 			A.Trigger( Self, P );
 
-	if( P!=None && P.bIsPlayer && PlayerBumpEvent!='' )
-		foreach AllActors( class 'Actor', A, PlayerBumpEvent )
-			A.Trigger( Self, P );
-	if ( Other.IsA('Pawn') && (Pawn(Other).SpecialGoal == self) )
-		Pawn(Other).SpecialGoal = None;
+	if ( P != None )
+	{
+		if( P.bIsPlayer && (PlayerBumpEvent!='') )
+				foreach AllActors( class 'Actor', A, PlayerBumpEvent )
+						A.Trigger( Self, P );
+
+		if ( P.SpecialGoal == self )
+			P.SpecialGoal = None;
+	}
 }
 
 // When damaged
@@ -465,56 +678,7 @@ state() TriggerOpenTimed
 {
 	function bool HandleDoor(pawn Other)
 	{
-		if ( bOpening )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bUseTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			Trigger(Other, Other);
-			return true;
-		}
-		if ( bPlayerOnly && !Other.bIsPlayer )
-			return false;
-		if ( (BumpEvent == tag) || (Other.bIsPlayer && (PlayerBumpEvent == tag)) )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bDamageTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialGoal = self;
-			if ( !Other.bCanDoSpecial || (Other.Weapon == None) )
-				return false;
-
-			Other.Target = self;
-			Other.bShootSpecial = true;
-			Other.FireWeapon();
-			Other.bFire = 0;
-			Other.bAltFire = 0;
-			return true;
-		}
-
-		if ( (TriggerActor != None) && (!TriggerActor.IsA('Trigger') || Trigger(TriggerActor).IsRelevant(Other)) )
-		{
-			if ( (TriggerActor2 != None) && (!TriggerActor2.IsA('Trigger') || Trigger(TriggerActor2).IsRelevant(Other)) 
-				&& (VSize(TriggerActor2.Location - Other.Location) < VSize(TriggerActor.Location - Other.Location)) )
-			{
-				Other.SpecialGoal = TriggerActor2;
-				Other.MoveTarget = TriggerActor2;
-				return True;
-			}
-			Other.SpecialGoal = TriggerActor;
-			Other.MoveTarget = TriggerActor;
-			return True;
-		}			
-		return false;
+		return HandleTriggerDoor(Other);
 	}
 
 	function Trigger( actor Other, pawn EventInstigator )
@@ -533,6 +697,11 @@ state() TriggerOpenTimed
 
 Open:
 	Disable( 'Trigger' );
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	FinishedOpening();
@@ -551,55 +720,7 @@ state() TriggerToggle
 {
 	function bool HandleDoor(pawn Other)
 	{
-		if ( bOpening )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bUseTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			Trigger(Other, Other);
-			return true;
-		}
-		if ( bPlayerOnly && !Other.bIsPlayer )
-			return false;
-		if ( (BumpEvent == tag) || (Other.bIsPlayer && (PlayerBumpEvent == tag)) )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bDamageTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialGoal = self;
-			if ( !Other.bCanDoSpecial || (Other.Weapon == None) )
-				return false;
-
-			Other.Target = self;
-			Other.bShootSpecial = true;
-			Other.FireWeapon();
-			Other.bFire = 0;
-			Other.bAltFire = 0;
-			return true;
-		}
-		if ( (TriggerActor != None) && (!TriggerActor.IsA('Trigger') || Trigger(TriggerActor).IsRelevant(Other)) )
-		{
-			if ( (TriggerActor2 != None) && (!TriggerActor2.IsA('Trigger') || Trigger(TriggerActor2).IsRelevant(Other)) 
-				&& (VSize(TriggerActor2.Location - Other.Location) < VSize(TriggerActor.Location - Other.Location)) )
-			{
-				Other.SpecialGoal = TriggerActor2;
-				Other.MoveTarget = TriggerActor2;
-				return True;
-			}
-			Other.SpecialGoal = TriggerActor;
-			Other.MoveTarget = TriggerActor;
-			return True;
-		}			
-		return false;
+		return HandleTriggerDoor(Other);
 	}
 	
 	function Trigger( actor Other, pawn EventInstigator )
@@ -614,10 +735,16 @@ state() TriggerToggle
 			GotoState( 'TriggerToggle', 'Close' );
 	}
 Open:
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	FinishedOpening();
-	SavedTrigger.EndEvent();
+	if ( SavedTrigger != None )
+		SavedTrigger.EndEvent();
 	Stop;
 Close:		
 	DoClose();
@@ -630,55 +757,7 @@ state() TriggerControl
 {
 	function bool HandleDoor(pawn Other)
 	{
-		if ( bOpening )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bUseTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			Trigger(Other, Other);
-			return true;
-		}
-		if ( bPlayerOnly && !Other.bIsPlayer )
-			return false;
-		if ( (BumpEvent == tag) || (Other.bIsPlayer && (PlayerBumpEvent == tag)) )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bDamageTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialGoal = self;
-			if ( !Other.bCanDoSpecial || (Other.Weapon == None) )
-				return false;
-
-			Other.Target = self;
-			Other.bShootSpecial = true;
-			Other.FireWeapon();
-			Other.bFire = 0;
-			Other.bAltFire = 0;
-			return true;
-		}
-		if ( (TriggerActor != None) && (!TriggerActor.IsA('Trigger') || Trigger(TriggerActor).IsRelevant(Other)) )
-		{
-			if ( (TriggerActor2 != None) && (!TriggerActor2.IsA('Trigger') || Trigger(TriggerActor2).IsRelevant(Other)) 
-				&& (VSize(TriggerActor2.Location - Other.Location) < VSize(TriggerActor.Location - Other.Location)) )
-			{
-				Other.SpecialGoal = TriggerActor2;
-				Other.MoveTarget = TriggerActor2;
-				return True;
-			}
-			Other.SpecialGoal = TriggerActor;
-			Other.MoveTarget = TriggerActor;
-			return True;
-		}			
-		return false;
+		return HandleTriggerDoor(Other);
 	}
 
 	function Trigger( actor Other, pawn EventInstigator )
@@ -709,6 +788,11 @@ state() TriggerControl
 	}
 
 Open:
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	FinishedOpening();
@@ -727,55 +811,7 @@ state() TriggerPound
 {
 	function bool HandleDoor(pawn Other)
 	{
-		if ( bOpening )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bUseTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			Trigger(Other, Other);
-			return true;
-		}
-		if ( bPlayerOnly && !Other.bIsPlayer )
-			return false;
-		if ( (BumpEvent == tag) || (Other.bIsPlayer && (PlayerBumpEvent == tag)) )
-		{
-			WaitingPawn = Other;
-			Other.SpecialPause = 2.5;
-			return true;
-		}
-		if ( bDamageTriggered )
-		{
-			WaitingPawn = Other;
-			Other.SpecialGoal = self;
-			if ( !Other.bCanDoSpecial || (Other.Weapon == None) )
-				return false;
-
-			Other.Target = self;
-			Other.bShootSpecial = true;
-			Other.FireWeapon();
-			Other.bFire = 0;
-			Other.bAltFire = 0;
-			return true;
-		}
-		if ( (TriggerActor != None) && (!TriggerActor.IsA('Trigger') || Trigger(TriggerActor).IsRelevant(Other)) )
-		{
-			if ( (TriggerActor2 != None) && (!TriggerActor2.IsA('Trigger') || Trigger(TriggerActor2).IsRelevant(Other)) 
-				&& (VSize(TriggerActor2.Location - Other.Location) < VSize(TriggerActor.Location - Other.Location)) )
-			{
-				Other.SpecialGoal = TriggerActor2;
-				Other.MoveTarget = TriggerActor2;
-				return True;
-			}
-			Other.SpecialGoal = TriggerActor;
-			Other.MoveTarget = TriggerActor;
-			return True;
-		}			
-		return false;
+		return HandleTriggerDoor(Other);
 	}
 
 	function Trigger( actor Other, pawn EventInstigator )
@@ -802,6 +838,11 @@ state() TriggerPound
 	}
 
 Open:
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	Sleep(OtherTime);
@@ -847,6 +888,11 @@ state() BumpOpenTimed
 	}
 Open:
 	Disable( 'Bump' );
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	FinishedOpening();
@@ -897,6 +943,11 @@ state() BumpButton
 	}
 Open:
 	Disable( 'Bump' );
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	FinishedOpening();
@@ -944,6 +995,11 @@ state() StandOpenTimed
 	}
 Open:
 	Disable( 'Attach' );
+	if ( DelayTime > 0 )
+	{
+		bDelaying = true;
+		Sleep(DelayTime);
+	}
 	DoOpen();
 	FinishInterpolation();
 	FinishedOpening();
@@ -965,7 +1021,6 @@ defaultproperties
 	 BrushRaytraceKey=0
      MoveTime=+00001.000000
      StayOpenTime=+00004.000000
-     DefaultEdCategory=Mover
      bStatic=False
 	 bDynamicLightMover=False
 	 bIsMover=True
@@ -975,9 +1030,10 @@ defaultproperties
      bBlockActors=True
      bBlockPlayers=True
      Physics=PHYS_MovingBrush
-     State=BumpOpenTimed
      InitialState=BumpOpenTimed
 	 TransientSoundVolume=+00003.000000
      SoundVolume=228
-	 NetPriority=7
+	 NetPriority=2.7
+	 bAlwaysRelevant=true
+     RemoteRole=ROLE_SimulatedProxy
 }

@@ -1,14 +1,15 @@
 /*=============================================================================
 	IpDrv.cpp: Unreal TCP/IP driver.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney.
+	* Additions by Brandon Reinhart.
 =============================================================================*/
 
 #include "IpDrvPrivate.h"
-// The synthetic LAN in WebRTCDrv. Header only: the calls are resolved at the final --whole-archive link,
-// so IpDrv does not link WebRTCDrv (no module cycle).
+// The synthetic LAN (WebRTCDrv). Header only: the call is resolved at the final --whole-archive link, so
+// IpDrv does not link WebRTCDrv.
 #include "WebRTCLan.h"
 
 /*-----------------------------------------------------------------------------
@@ -17,14 +18,14 @@ Revision history:
 
 IMPLEMENT_CLASS(AUdpLink);
 
+#define MAXRECVDATASIZE 4096
+
 //
 // Constructor.
 //
 AUdpLink::AUdpLink()
 {
 	guard(AUdpLink::AUdpLink);
-	char Error[256];
-	InitSockets( Error );
 	unguard;
 }
 
@@ -37,110 +38,151 @@ void AUdpLink::Destroy()
 #ifdef __EMSCRIPTEN__
 	WebRTCLan_Unbind( this );   // drop any queued synthetic packets for this link
 #endif
-	if( GetSocket() )
+	if( HasSocket() )
 		closesocket(GetSocket());
 	Super::Destroy();
 	unguard;
 }
 
 //
-// Resolve a string URL and return its IP address.
+// BindPort: Binds a free port or optional port specified in argument one.
 //
-void AUdpLink::execResolve( FFrame& Stack, BYTE*& Result )
-{
-	guard(AUdpLink::execResolve);
-	P_GET_STRING(URL);
-	P_FINISH;
-
-	((FIpAddr*)Result)->Addr = 0;
-	((FIpAddr*)Result)->Port = 0;
-
-	unguard;
-}
-AUTOREGISTER_INTRINSIC( AUdpLink, INDEX_NONE, execResolve );
-
-//
-// Listen for packets on a port.
-//
-void AUdpLink::execBindPort( FFrame& Stack, BYTE*& Result )
+void AUdpLink::execBindPort( FFrame& Stack, RESULT_DECL )
 {
 	guard(AUdpLink::execBindPort);
-	P_GET_INT_OPT(Port,0);
+	P_GET_INT_OPTX(InPort,0);
+	P_GET_UBOOL_OPTX(bUseNextAvailable,0);
 	P_FINISH;
 #ifdef __EMSCRIPTEN__
-	// A browser has no UDP: the synthetic LAN answers the bind (it registers the link, and Tick delivers
-	// its packets) and the result is success. It replaces the bind rather than falling back after one,
-	// because ClientBeaconReceiver treats a zero return as fatal ("beacon port in use") and never starts,
-	// and Emscripten's virtual socket layer does not return a dependable result.
+	// A browser has no UDP: the synthetic LAN answers the bind (the port is reported as taken and the link
+	// registered), and SendText/Tick are served from WebRTCLan. It replaces the bind outright, because the stock
+	// callers stop on a zero return (UBrowserLocalLink, ClientBeaconReceiver).
 	{
 		static INT GNextSyntheticPort = 40000;
-		const INT Bound = Port ? Port : GNextSyntheticPort++;
+		const INT Bound = InPort ? InPort : GNextSyntheticPort++;
+		Port = Bound;
 		WebRTCLan_Bind( this, Bound );
-		*(DWORD*)Result = 1;
+		*(INT*)Result = Bound;
 		return;
 	}
 #endif
 	if( GInitialized )
 	{
-		if( GetSocket() == 0 )
+		if( GetSocket()==INVALID_SOCKET )
 		{
-			GetSocket() = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
+			Socket = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
 			if( GetSocket() != INVALID_SOCKET )
 			{
-				INT TrueBuffer=1;
+				UBOOL TrueBuffer=1;
+#ifdef PLATFORM_DREAMCAST
+				if( true )
+#else
 				if( setsockopt( GetSocket(), SOL_SOCKET, SO_BROADCAST, (char*)&TrueBuffer, sizeof(TrueBuffer) )==0 )
+#endif
 				{
 					sockaddr_in Addr;
 					Addr.sin_family      = AF_INET;
-					Addr.sin_addr.s_addr = 0;
-					Addr.sin_port        = htons(Port);
-					if( bind( Socket, (sockaddr*)&Addr, sizeof(Addr) )==0 )
+					Addr.sin_addr        = getlocalbindaddr( Stack );
+					Addr.sin_port        = htons(InPort);
+					INT boundport = bindnextport( Socket, &Addr, bUseNextAvailable ? 20 : 1, 1 );
+					if( boundport )
 					{
+						// WinSock has no fcntl: switch on the socket API, not the compiler.
+						#if __BSD_SOCKETS__
+						INT pd_flags;
+						pd_flags = fcntl( Socket, F_GETFL, 0 );
+						pd_flags |= O_NONBLOCK;
+						if( fcntl( Socket, F_SETFL, pd_flags ) == 0 )
+						#else
 						DWORD NoBlock = 1;
 						if( ioctlsocket( Socket, FIONBIO, &NoBlock )==0 )
+						#endif
 						{
 							// Success.
-							*(DWORD*)Result = 1;
+							*(INT*)Result = boundport;
+							Port = ntohs( Addr.sin_port );
 							return;
 						}
-						else Stack.ScriptWarn( 0, "BindPort: ioctlsocket failed" );
-					} else Stack.ScriptWarn( 0, "BindPort: bind failed" );
-				} else Stack.ScriptWarn( 0, "BindPort: setsockopt failed" );
-			} else Stack.ScriptWarn( 0, "BindPort: socket failed" );
-			closesocket(GetSocket());
-			GetSocket() = 0;
-		} else Stack.ScriptWarn( 0, "BindPort: already bound" );
-	} else Stack.ScriptWarn( 0, "BindPort: winsock failed" );
-	*(DWORD*)Result = 0;
+						else Stack.Logf( TEXT("BindPort: ioctlsocket failed") );
+					}
+					else Stack.Logf( TEXT("BindPort: bind failed") );
+				}
+				else Stack.Logf( TEXT("BindPort: setsockopt failed") );
+			}
+			else Stack.Logf( TEXT("BindPort: socket failed") );
+			if( HasSocket() )
+				closesocket(GetSocket());
+			Socket=INVALID_SOCKET;
+		}
+		else Stack.Logf( TEXT("BindPort: already bound") );
+	}
+	else Stack.Logf( TEXT("BindPort: winsock failed") );
+	*(INT*)Result = 0;
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( AUdpLink, INDEX_NONE, execBindPort );
 
 //
 // Send text in a UDP packet.
 //
-void AUdpLink::execSendText( FFrame& Stack, BYTE*& Result )
+void AUdpLink::execSendText( FFrame& Stack, RESULT_DECL )
 {
 	guard(AUdpLink::execSendText);
 	P_GET_STRUCT(FIpAddr,IpAddr);
-	P_GET_STRING(Str);
+	P_GET_STR(Str);
 	P_FINISH;
 #ifdef __EMSCRIPTEN__
-	// Hand the datagram to the synthetic LAN. Zero is success here (the socket path below returns 1 for a
-	// failed send), so returning 1 would make every send read as a failure.
-	WebRTCLan_Send( this, IpAddr.Addr, IpAddr.Port, Str );
-	*(DWORD*)Result = 0;
+	// Hand the datagram to the synthetic LAN: it answers the beacon sweep and the GameSpy \info\ query and
+	// swallows anything else (there is no socket to send on).
+	WebRTCLan_Send( this, IpAddr.Addr, IpAddr.Port, *Str );
+	*(DWORD*)Result = 1;
 	return;
 #endif
-	if( GetSocket() )
+	if( HasSocket() )
 	{
 		sockaddr_in Addr;
 		Addr.sin_family      = AF_INET;
 		Addr.sin_port        = htons(IpAddr.Port);
 		Addr.sin_addr.s_addr = htonl(IpAddr.Addr);
-		if( sendto( Socket, Str, appStrlen(Str), 0, (sockaddr*)&Addr, sizeof(Addr) )==0 )
+		INT SentBytes = sendto( Socket, (char*)appToAnsi(*Str), sizeof(ANSICHAR)*Str.Len(), 0, (sockaddr*)&Addr, sizeof(Addr) );
+		if ( SentBytes == 0 )
 		{
-			Stack.ScriptWarn( 0, "SentText: sendto failed" );
+			Stack.Logf( TEXT("SentText: sendto failed") );
+			*(DWORD*)Result = 0;
+			return;
+		}
+		else
+		{
+			//debugf("Sent %i bytes.", SentBytes);
+		}
+	}
+	*(DWORD*)Result = 1;
+	unguard;
+}
+
+//
+// Send binary data.
+//
+void AUdpLink::execSendBinary( FFrame& Stack, RESULT_DECL )
+{
+	guard(AUdpLink::execSendBinary);
+	P_GET_STRUCT(FIpAddr,IpAddr);
+	P_GET_INT(Count);
+	P_GET_ARRAY_REF(BYTE,B);
+	P_FINISH;
+#ifdef __EMSCRIPTEN__
+	// No UDP in a browser; the synthetic LAN is text-only (both stock browsers query in text mode).
+	*(DWORD*)Result = 0;
+	return;
+#endif
+	if( HasSocket() )
+	{
+		sockaddr_in Addr;
+		Addr.sin_family      = AF_INET;
+		Addr.sin_port        = htons(IpAddr.Port);
+		Addr.sin_addr.s_addr = htonl(IpAddr.Addr);
+		if( sendto( Socket, (char*)B, Count, 0, (sockaddr*)&Addr, sizeof(Addr) )==0 )
+		{
+			Stack.Logf( TEXT("SendBinary: sendto failed") );
 			*(DWORD*)Result = 1;
 			return;
 		}
@@ -148,38 +190,6 @@ void AUdpLink::execSendText( FFrame& Stack, BYTE*& Result )
 	*(DWORD*)Result = 0;
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( AUdpLink, INDEX_NONE, execSendText );
-
-//
-// Convert an address to a string URL.
-//
-void AUdpLink::execIpAddrToURL( FFrame& Stack, BYTE*& Result )
-{
-	guard(AUdpLink::execIpAddrToURL);
-	P_GET_STRUCT(FIpAddr,Addr);
-	P_FINISH;
-
-	DWORD D=Addr.Addr;
-	appSprintf( (char*)Result, "%i.%i.%i.%i:%i", (BYTE)(D>>24), (BYTE)(D>>16), (BYTE)(D>>8), (BYTE)(D>>0), Addr.Port );
-
-	unguard;
-}
-AUTOREGISTER_INTRINSIC( AUdpLink, INDEX_NONE, execIpAddrToURL );
-
-//
-// Send binary data.
-//
-void AUdpLink::execSendBinary( FFrame& Stack, BYTE*& Result )
-{
-	guard(AUdpLink::execSendBinary);
-	P_GET_STRUCT(FIpAddr,Addr);
-	P_GET_INT(Count);
-	//P_GET_BYTE_ARRAY(b)!!
-	P_FINISH;
-
-	unguard;
-}
-AUTOREGISTER_INTRINSIC( AUdpLink, INDEX_NONE, execSendBinary );
 
 //
 // Time passes...
@@ -187,11 +197,11 @@ AUTOREGISTER_INTRINSIC( AUdpLink, INDEX_NONE, execSendBinary );
 UBOOL AUdpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
 {
 	guard(AUdpLink::Tick);
-
+	UBOOL Result = Super::Tick( DeltaTime, TickType );
 #ifdef __EMSCRIPTEN__
-	// Deliver synthetic LAN packets through the stock receive path, so ClientBeaconReceiver's handler, its
-	// beacon table and the menu that reads it run unmodified. Outside the GetSocket() guard: this build
-	// binds no socket (execBindPort).
+	// Deliver synthetic LAN packets through the stock receive path, so the browser's ReceivedText handlers,
+	// list building, ping timing and sorting run unmodified. Outside the socket guard below: on the web there
+	// is no socket (see execBindPort).
 	{
 		FIpAddr From;
 		FString Text;
@@ -201,41 +211,134 @@ UBOOL AUdpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
 		{
 			From.Addr = Addr;
 			From.Port = Port;
-			if( UdpMode==UDP_Text )
-				eventReceivedText( From, *Text );
+			if( LinkMode == MODE_Line )
+				eventReceivedLine( From, Text );
+			else if( LinkMode == MODE_Binary )
+				eventReceivedBinary( From, Text.Len(), (BYTE*)appToAnsi(*Text) );
+			else
+				eventReceivedText( From, Text );
 		}
 	}
+	// RMODE_Manual (ReadText/ReadBinary polling) is not fed: nothing in either stock browser uses it.
+	return Result;
 #endif
-
-	// Dispatch received data.
-	if( GetSocket() )
+	if( HasSocket() )
 	{
-		char Buffer[512];
-		sockaddr_in FromAddr;
-		socklen_t FromSize = sizeof(FromAddr);
-		INT Count = recvfrom( GetSocket(), Buffer, ARRAY_COUNT(Buffer)-1, 0, (sockaddr*)&FromAddr, &FromSize );
-		if( Count!=SOCKET_ERROR )
+		if( ReceiveMode == RMODE_Event )
 		{
-			if( UdpMode==UDP_Text )
+			BYTE Buffer[MAXRECVDATASIZE];
+			sockaddr_in FromAddr;
+			socklen_t FromSize = sizeof(FromAddr);
+			INT Count = recvfrom( GetSocket(), (char*)Buffer, ARRAY_COUNT(Buffer)-1, 0, (sockaddr*)&FromAddr, &FromSize );
+			if( Count!=SOCKET_ERROR )
 			{
-				Buffer[Count]=0;
 				FIpAddr Addr;
 				Addr.Addr = ntohl( FromAddr.sin_addr.s_addr );
 				Addr.Port = ntohs( FromAddr.sin_port );
-				if( Count>0 )
-					eventReceivedText( Addr, Buffer );
+				if( LinkMode == MODE_Text )
+				{
+					Buffer[Count]=0;
+					eventReceivedText( Addr, appFromAnsi((ANSICHAR*)Buffer) );
+				}
+				else if ( LinkMode == MODE_Line )
+				{
+					Buffer[Count]=0;
+					eventReceivedLine( Addr, appFromAnsi((ANSICHAR*)Buffer) );
+				}
+				else if( LinkMode == MODE_Binary )
+				{
+					eventReceivedBinary( Addr, Count, (BYTE*)Buffer );
+				}
+			}
+		}
+		else if( ReceiveMode == RMODE_Manual )
+		{
+			INT Error = SocketReady( Socket, SOCKET_Readable, 0 );
+			if( Error==0 || Error==SOCKET_ERROR )
+			{
+				DataPending = 0;
 			}
 			else
 			{
-				//!!eventReceivedBinary
+				DataPending = 1;
 			}
 		}
 	}
 
-	// Update actor.
-	return AActor::Tick( DeltaTime, TickType );
-
+	return Result;
 	unguard;
+}
+
+//
+// Read text.
+//
+void AUdpLink::execReadText( FFrame& Stack, RESULT_DECL )
+{
+	guard(AUdpLink::execReadText);
+	P_GET_STRUCT_REF( FIpAddr, Addr );
+	P_GET_STR_REF( Str );
+	P_FINISH;
+	*Str = TEXT("");
+	if( HasSocket() )
+	{
+		BYTE Buffer[MAXRECVDATASIZE];
+		sockaddr_in FromAddr;
+		socklen_t FromSize = sizeof(FromAddr);
+		INT BytesReceived = recvfrom( (SOCKET)Socket, (char*)Buffer, sizeof(Buffer), 0, (sockaddr*)&FromAddr, &FromSize );
+		if( BytesReceived != SOCKET_ERROR )
+		{
+			Addr->Addr = ntohl( FromAddr.sin_addr.s_addr );
+			Addr->Port = ntohs( FromAddr.sin_port );
+			*Str = appFromAnsi((ANSICHAR*)Buffer);
+			*(DWORD*)Result = BytesReceived;
+		}
+		else
+		{
+			*(DWORD*) Result = 0;
+			if ( WSAGetLastError() != WSAEWOULDBLOCK )
+				debugf( NAME_Log, TEXT("ReadText: Error reading text.") );
+			return;
+		}
+		return;
+	}
+	*(DWORD*)Result = 0;
+
+	unguardexec;
+}
+
+//
+// Read Binary.
+//
+void AUdpLink::execReadBinary( FFrame& Stack, RESULT_DECL )
+{
+	guard(AUdpLink::execReadBinary);
+	P_GET_STRUCT_REF(FIpAddr, Addr);
+	P_GET_INT(Count);
+	P_GET_ARRAY_REF(BYTE,B);
+	P_FINISH;
+	if( HasSocket() )
+	{
+		sockaddr_in FromAddr;
+		socklen_t FromSize = sizeof(FromAddr);
+		INT BytesReceived = recvfrom( (SOCKET) Socket, (char*)B, Min<INT>(Count,255), 0, (sockaddr*)&FromAddr, &FromSize );
+		if( BytesReceived != SOCKET_ERROR )
+		{
+			Addr->Addr = ntohl( FromAddr.sin_addr.s_addr );
+			Addr->Port = ntohs( FromAddr.sin_port );
+			*(DWORD*) Result = BytesReceived;
+		}
+		else
+		{
+			*(DWORD*)Result = 0;
+			if( WSAGetLastError() != WSAEWOULDBLOCK )
+				debugf( NAME_Log, TEXT("ReadBinary: Error reading text.") );
+			return;
+		}
+		return;
+	}
+	*(DWORD*)Result = 0;
+
+	unguardexec;
 }
 
 /*-----------------------------------------------------------------------------

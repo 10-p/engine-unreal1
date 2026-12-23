@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnName.cpp: Unreal global name code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -12,11 +12,11 @@
 	FName statics.
 -----------------------------------------------------------------------------*/
 
-UBOOL				FName::Initialized = false;
-INT					FName::Duplicate =0;
-FNameEntry*			FName::NameHash[8192];
-TArray<FNameEntry*>	FName::Names(E_NoInit);
-TArray<INT>         FName::Available(E_NoInit);
+// Static variables.
+UBOOL				FName::Initialized = 0;
+FNameEntry*			FName::NameHash[4096];
+TArray<FNameEntry*>	FName::Names;
+TArray<INT>         FName::Available;
 
 /*-----------------------------------------------------------------------------
 	FName implementation.
@@ -24,38 +24,37 @@ TArray<INT>         FName::Available(E_NoInit);
 
 //
 // Hardcode a name.
-//warning: Called at library initialization. Be very careful.
 //
-void FName::Hardcode( FNameEntry& AutoName )
+void FName::Hardcode( FNameEntry* AutoName )
 {
+	guard(FName::Hardcode);
+
 	// Add name to name hash.
-	int iHash         = appStrihash(AutoName.Name) & (ARRAY_COUNT(NameHash)-1);
-	AutoName.HashNext = NameHash[iHash];
-	NameHash[iHash]   = (FNameEntry*)&AutoName;
+	INT iHash          = appStrihash(AutoName->Name) & (ARRAY_COUNT(NameHash)-1);
+	AutoName->HashNext = NameHash[iHash];
+	NameHash[iHash]    = AutoName;
 
 	// Expand the table if needed.
-	for( int i=Names.Num(); i<=AutoName.Index; i++ )
+	for( INT i=Names.Num(); i<=AutoName->Index; i++ )
 		Names.AddItem( NULL );
 
 	// Add name to table.
-	if( Names(AutoName.Index) )
-		Duplicate = AutoName.Index;
-	Names(AutoName.Index) = (FNameEntry*)&AutoName;
+	if( Names(AutoName->Index) )
+		appErrorf( TEXT("Hardcoded name %i was duplicated"), AutoName->Index );
+	Names(AutoName->Index) = AutoName;
+
+	unguard;
 }
 
 //
 // FName constructor.
-//warning: Can be called at library initialization. Be very careful.
 //
-FName::FName( const char* Name, EFindName FindType )
+FName::FName( const TCHAR* Name, EFindName FindType )
 {
 	guard(FName::FName);
 	check(Name);
-
-	// Initialize the name hash if needed.
 	if( !Initialized )
-		InitTables();
-	check( Initialized && Names.Num() );
+		appErrorf( TEXT("FName constructed before FName::StaticInit") );
 
 	// If empty or invalid name was specified, return NAME_None.
 	if( !Name[0] )
@@ -64,21 +63,11 @@ FName::FName( const char* Name, EFindName FindType )
 		return;
 	}
 
-	// Form a valid name by discarding any invalid characters.
-	char ValidName[NAME_SIZE];
-	INT Count=0;
-	while( *Name && Count<NAME_SIZE )
-	{
-		ValidName[Count++] = *Name;
-		Name++;
-	}
-	ValidName[Count]=0;
-
 	// Try to find the name in the hash.
-	INT iHash = appStrihash(ValidName) & (ARRAY_COUNT(NameHash)-1);
+	INT iHash = appStrihash(Name) & (ARRAY_COUNT(NameHash)-1);
 	for( FNameEntry* Hash=NameHash[iHash]; Hash; Hash=Hash->HashNext )
 	{
-		if( appStricmp( ValidName, Hash->Name )==0 )
+		if( appStricmp( Name, Hash->Name )==0 )
 		{
 			// Found it in the hash.
 			Index = Hash->Index;
@@ -100,14 +89,15 @@ FName::FName( const char* Name, EFindName FindType )
 		Index = Available( Available.Num()-1 );
 		Available.Remove( Available.Num()-1 );
 	}
-	else Index = Names.Add();
+	else
+	{
+		Index = Names.Add();
+	}
 
-	// Allocate the name and set it.
-	Names(Index) = NameHash[iHash] = AllocateNameEntry( ValidName, Index, 0, NameHash[iHash] );
-
-	// Set intrinsic flag.
+	// Allocate and set the name.
+	Names(Index) = NameHash[iHash] = AllocateNameEntry( Name, Index, 0, NameHash[iHash] );
 	if( FindType==FNAME_Intrinsic )
-		Names(Index)->Flags |= RF_Intrinsic;
+		Names(Index)->Flags |= RF_Native;
 
 	unguard;
 }
@@ -116,59 +106,78 @@ FName::FName( const char* Name, EFindName FindType )
 	FName subsystem.
 -----------------------------------------------------------------------------*/
 
+// Forward declaration.
+CORE_API FNameEntry* AllocateNameEntry( const TCHAR* Name, DWORD Index, DWORD Flags, FNameEntry* HashNext );
+
 //
 // Initialize the name subsystem.
 //
-void FName::InitSubsystem()
+void FName::StaticInit()
 {
-	guard(FName::InitSubsystem);
+	guard(FName::StaticInit);
+	check(Initialized==0);
 	check((ARRAY_COUNT(NameHash)&(ARRAY_COUNT(NameHash)-1)) == 0);
-	check(Names.Num());
-	if( Duplicate )
-		appErrorf( "Hardcoded name %i was duplicated", Duplicate );
+	Initialized = 1;
+
+	// Init the name hash.
+	{for( INT i=0; i<ARRAY_COUNT(FName::NameHash); i++ )
+		NameHash[i] = NULL;}
+
+	// Register all hardcoded names.
+	#define REGISTER_NAME(num,namestr) \
+		Hardcode(AllocateNameEntry(TEXT(#namestr),num,RF_Native,NULL));
+	#define REG_NAME_HIGH(num,namestr) \
+		Hardcode(AllocateNameEntry(TEXT(#namestr),num,RF_Native|RF_HighlightedName,NULL));
+	#include "UnNames.h"
 
 	// Verify no duplicate names.
-	for( int i=0; i<ARRAY_COUNT(NameHash); i++ )
+	{for( INT i=0; i<ARRAY_COUNT(NameHash); i++ )
 		for( FNameEntry* Hash=NameHash[i]; Hash; Hash=Hash->HashNext )
 			for( FNameEntry* Other=Hash->HashNext; Other; Other=Other->HashNext )
 				if( appStricmp(Hash->Name,Other->Name)==0 )
-					appErrorf( "Name '%s' was duplicated", Hash->Name );
+					appErrorf( TEXT("Name '%s' was duplicated"), Hash->Name );}
 
-	debugf( NAME_Init, "Name subsystem initialized" );
+	debugf( NAME_Init, TEXT("Name subsystem initialized") );
 	unguard;
 }
 
 //
 // Shut down the name subsystem.
 //
-void FName::ExitSubsystem()
+void FName::StaticExit()
 {
-	guard(FName::ExitSubsystem);
+	guard(FName::StaticExit);
+	check(Initialized);
 
 	// Kill all names.
-	for( int i=0; i<Names.Num(); i++ )
-		if( Names(i) && !(Names(i)->Flags & RF_Intrinsic) )
+	for( INT i=0; i<Names.Num(); i++ )
+		if( Names(i) )
 			delete Names(i);
 
-	debugf( NAME_Exit, "Name subsystem shut down" );
+	// Empty tables.
+	Names.Empty();
+	Available.Empty();
+	Initialized = 0;
+
+	debugf( NAME_Exit, TEXT("Name subsystem shut down") );
 	unguard;
 }
 
 //
 // Display the contents of the global name hash.
 //
-void FName::DisplayHash( FOutputDevice* Out )
+void FName::DisplayHash( FOutputDevice& Ar )
 {
 	guard(FName::DisplayHash);
 
-	int UsedBins=0, NameCount=0;
-	for( int i=0; i<ARRAY_COUNT(NameHash); i++ )
+	INT UsedBins=0, NameCount=0;
+	for( INT i=0; i<ARRAY_COUNT(NameHash); i++ )
 	{
 		if( NameHash[i] != NULL ) UsedBins++;
 		for( FNameEntry *Hash = NameHash[i]; Hash; Hash=Hash->HashNext )
 			NameCount++;
 	}
-	Out->Logf( "Hash: %i names, %i/%i hash bins", NameCount, UsedBins, ARRAY_COUNT(NameHash) );
+	Ar.Logf( TEXT("Hash: %i names, %i/%i hash bins"), NameCount, UsedBins, ARRAY_COUNT(NameHash) );
 
 	unguard;
 }
@@ -181,50 +190,64 @@ void FName::DeleteEntry( int i )
 	guard(FName::DeleteEntry);
 
 	// Unhash it.
-	FNameEntry* Name = Names(i);
-	check(Name!=NULL);
-	check(!(Name->Flags & RF_Intrinsic));
-
-	int iHash = appStrihash(Name->Name) & (ARRAY_COUNT(NameHash)-1);
-	FNameEntry **HashLink;
-	for( HashLink=&NameHash[iHash]; *HashLink && *HashLink!=Name; HashLink=&(*HashLink)->HashNext );
+	FNameEntry* NameEntry = Names(i);
+	check(NameEntry);
+	check(!(NameEntry->Flags & RF_Native));
+	INT iHash = appStrihash(NameEntry->Name) & (ARRAY_COUNT(NameHash)-1);
+	FNameEntry** HashLink;
+	for( HashLink=&NameHash[iHash]; *HashLink && *HashLink!=NameEntry; HashLink=&(*HashLink)->HashNext );
 	if( !*HashLink )
-		appErrorf( "Unhashed name '%s'", Name->Name );
+		appErrorf( TEXT("Unhashed name '%s'"), NameEntry->Name );
 	*HashLink = (*HashLink)->HashNext;
 
-	// Remove it from the global name table.
-	Names(i) = NULL;
-	Available.AddItem(i);
-
 	// Delete it.
-	delete Name;
+	delete NameEntry;
+	Names(i) = NULL;
+	Available.AddItem( i );
 
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	Internal initialization.
+	FNameEntry implementation.
 -----------------------------------------------------------------------------*/
 
-//
-// Init internal name subsystem info.
-//warning: Called at library initialization; can't guard. Be very careful.
-//
-void FName::InitTables()
+CORE_API FArchive& operator<<( FArchive& Ar, FNameEntry& E )
 {
-	guard(FName::InitTables);
-	check(!Initialized);
+	guard(FNameEntry<<);
+	if( Ar.Ver()<64 )
+	{
+		check(Ar.IsLoading());
+		INT Count;
+		for( Count=0; ; Count++ )
+		{
+			BYTE ACh;
+			Ar << ACh;
+			E.Name[Count] = FromAnsi(ACh);
+			if( ACh == 0 )
+				break;
+		}
+		E.Name[Count] = 0;
+	}
+	else
+	{
+		FString Str( E.Name );
+		Ar << Str;
+		appStrcpy( E.Name, *Str );
+	}
+	return Ar << E.Flags;
+	unguard;
+}
+CORE_API FNameEntry* AllocateNameEntry( const TCHAR* Name, DWORD Index, DWORD Flags, FNameEntry* HashNext )
+{
+	guard(AllocateNameEntry);
 
-	// Init the name hash.
-	for( int i=0; i<ARRAY_COUNT(FName::NameHash); i++ )
-		NameHash[i] = NULL;
-
-	// Register all hardcoded names.
-	#define REGISTER_NAME(num,namestr) static FNameEntry namestr##NAME={num,RF_Intrinsic,NULL,#namestr}; Hardcode(namestr##NAME);
-	#define REG_NAME_HIGH(num,namestr) static FNameEntry namestr##NAME={num,RF_Intrinsic|RF_HighlightedName,NULL,#namestr}; Hardcode(namestr##NAME);
-	#include "UnNames.h"
-
-	Initialized = true;
+	FNameEntry* NameEntry = (FNameEntry*)appMalloc( sizeof(FNameEntry) - (NAME_SIZE - appStrlen(Name) - 1)*sizeof(TCHAR), TEXT("NameEntry") );
+	NameEntry->Index      = Index;
+	NameEntry->Flags      = Flags;
+	NameEntry->HashNext   = HashNext;
+	appStrcpy( NameEntry->Name, Name );
+	return NameEntry;
 
 	unguard;
 }

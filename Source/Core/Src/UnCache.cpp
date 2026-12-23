@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnCache.cpp: FMemCache implementation.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Notes:
 	You can't apply more than 126 locks to an object. If you do, the lock count
@@ -36,21 +36,17 @@ void FMemCache::Init
 	MruId      = 0;
 	MruItem    = NULL;
 
-	// Allocate cache memory.
-	if( Start ) CacheMemory = (BYTE *)Start;
-	else		CacheMemory = (BYTE *)appMalloc( BytesToAllocate, "CacheMemory" );
-
-	// Allocate item tracking memory.
-	ItemMemory       = appMalloc( MaxItems*sizeof(FCacheItem)+CACHE_LINE_SIZE-1, "CacheItems" );
-	UnusedItemMemory = (FCacheItem *)Align(ItemMemory,(int)CACHE_LINE_SIZE);
+	// Allocate memory.
+	CacheMemory		 = Start ? (BYTE*)Start : new(TEXT("CacheMemory"))BYTE[BytesToAllocate];
+	ItemMemory       = new(TEXT("CacheItems"))FCacheItem[MaxItems];
 
 	// Build linked list of items not associated with cache memory.
 	FCacheItem** PrevLink = &UnusedItems;
-	for( INT i=0; i<MaxItems; i++ )
+	{for( INT i=0; i<MaxItems; i++ )
 	{
-		*PrevLink = &UnusedItemMemory[i];
-		PrevLink  = &UnusedItemMemory[i].LinearNext;
-	}
+		*PrevLink = &ItemMemory[i];
+		PrevLink  = &ItemMemory[i].LinearNext;
+	}}
 	*PrevLink = NULL;
 
 	// Create one or more segments of free space in the cache memory.
@@ -99,8 +95,8 @@ void FMemCache::Init
 	);
 
 	// Init the hash table to empty since no items are used.
-	for(int i=0; i<HASH_COUNT; i++ )
-		HashItems[i] = NULL;
+	{for( INT i=0; i<HASH_COUNT; i++ )
+		HashItems[i] = NULL;}
 
 	// Success.
 	Initialized=1;
@@ -111,17 +107,21 @@ void FMemCache::Init
 //
 // Shut down the memory cache.
 //
-void FMemCache::Exit( int FreeMemory )
+void FMemCache::Exit( UBOOL FreeMemory )
 {
 	guard(FMemCache::Exit);
-	CheckState();
+	if( Initialized )
+	{
+		CheckState();
 
-	// Release all memory.
-	appFree( ItemMemory );
-	if( FreeMemory ) appFree( CacheMemory );
+		// Release all memory.
+		delete ItemMemory;
+		if( FreeMemory )
+			appFree( CacheMemory );
 
-	// Success.
-	Initialized = 0;
+		// Success.
+		Initialized = 0;
+	}
 	unguard;
 }
 
@@ -133,21 +133,21 @@ void FMemCache::Exit( int FreeMemory )
 // Merge a cache item and its immediate successor into one
 // item, and remove the second. Returns the new merged item.
 //
-inline FMemCache::FCacheItem* FMemCache::MergeWithNext( FCacheItem* First )
+FMemCache::FCacheItem* FMemCache::MergeWithNext( FCacheItem* First )
 {
 	guardSlow(FMemCache::MergeWithNext);
-	debug( First );
+	checkSlow( First );
 
 	// Get second item.
 	FCacheItem* Second = First->LinearNext;
 
 	// Validate everything.
-	debug( Second );
-	debug( Second->LinearNext );
-	debug( Second != NULL );
-	debug( First->LinearNext == Second );	
-	debug( Second->LinearPrev == First );
-	debug( First->Segment == Second->Segment );
+	checkSlow( Second );
+	checkSlow( Second->LinearNext );
+	checkSlow( Second != NULL );
+	checkSlow( First->LinearNext == Second );	
+	checkSlow( Second->LinearPrev == First );
+	checkSlow( First->Segment == Second->Segment );
 
 	// Absorb the second item into the first.
 	First->LinearNext             = Second->LinearNext;
@@ -169,9 +169,8 @@ inline FMemCache::FCacheItem* FMemCache::MergeWithNext( FCacheItem* First )
 FMemCache::FCacheItem* FMemCache::FlushItem( FCacheItem* Item, UBOOL IgnoreLocked )
 {
 	guard(FMemCache::FlushItem);
-	debug( Item != NULL );
-	debug( Item->Id != 0 );
-
+	checkSlow( Item != NULL );
+	checkSlow( Item->Id != 0 );
 	if( Item->Cost < COST_INFINITE ) 
 	{
 		// Flush this one item.
@@ -189,7 +188,7 @@ FMemCache::FCacheItem* FMemCache::FlushItem( FCacheItem* Item, UBOOL IgnoreLocke
 	else if( !IgnoreLocked )
 	{
 		// Trying to flush a locked item.
-		appErrorf( "Flushed locked cache object %08X.%08X", (DWORD)(Item->Id>>32), (DWORD)Item->Id );
+		appErrorf( TEXT("Flushed locked cache object %08X.%08X"), (DWORD)(Item->Id>>32), (DWORD)Item->Id );
 	}
 	return Item->LinearNext;
 	unguard;
@@ -307,9 +306,9 @@ void FMemCache::CreateNewFreeSpace
 	guard(FMemCache::CreateNewFreeSpace);
 
 	// Make sure parameters are valid.
-	debug( Start >= CacheMemory );
-	debug( End <= (CacheMemory + MemTotal) );
-	debug( Start <= End );
+	checkSlow( Start >= CacheMemory );
+	checkSlow( End <= (CacheMemory + MemTotal) );
+	checkSlow( Start <= End );
 
 	if( Prev && Prev->Id==0 && Prev->Segment==Segment )
 	{
@@ -365,6 +364,8 @@ void FMemCache::Flush( QWORD Id, DWORD Mask, UBOOL IgnoreLocked )
 	guard(FMemCache::Flush);
 	MruId     = 0;
 	MruItem   = NULL;
+	if( !Initialized )
+		return;
 
 	// Special case for flushing all items.
 	if( Id == 0 )
@@ -446,10 +447,10 @@ BYTE* FMemCache::Create
 )
 {
 	guard(FMemCache::Create);
-	uclock(CreateCycles);
-	check( Initialized );
-	check( CreateSize > 0 );
-	check( Id != 0 );
+	clock(CreateCycles);
+	check(Initialized);
+	check(CreateSize > 0);
+	check(Id != 0);
 	NumCreates++;
 
 	// Best cost and starting element found thus far.
@@ -462,7 +463,7 @@ BYTE* FMemCache::Create
 	// for each set, remembering the best cost.
 	SQWORD Cost=0;
 	FCacheItem* First=CacheItems;
-	for( FCacheItem* Last=CacheItems; Last!=LastItem; Last=Last->LinearNext )
+	{for( FCacheItem* Last=CacheItems; Last!=LastItem; Last=Last->LinearNext )
 	{
 		// Add the cost and size of new Last element to our accumulator.
 		Cost += Last->Cost;
@@ -482,19 +483,19 @@ BYTE* FMemCache::Create
 
 			// Subtract the cost and size from the element we're passing:
 			Cost -= First->Cost;
-			debug(Cost>=0);
+			checkSlow(Cost>=0);
 
 			// Go to next First.
 			First = First->LinearNext;
 		}
-	}
+	}}
 
 	// See if we found a suitable place to put the item.
 	if( BestFirst == NULL )
 	{
 		// Critical error: the item can't fit in the cache.
 		INT ItemsLocked=0, Bytes=0, BytesLocked=0;
-		for(FCacheItem* Last=CacheItems; Last!=LastItem; Last=Last->LinearNext )
+		for( FCacheItem* Last=CacheItems; Last!=LastItem; Last=Last->LinearNext )
 		{
 			INT Size = (Last->LinearNext->Data - Last->Data);
 			Bytes += Size;
@@ -504,8 +505,8 @@ BYTE* FMemCache::Create
 				BytesLocked += Size;
 			}
 		}
-		Exec( "DUMPCACHE" );
-		appErrorf( "Create %08x.%08X failed: Size=%i Pad=%i Align=%i NumLocked=%i BytesLocked=%i/%i", (DWORD)(Id>>32), (DWORD)Id, CreateSize, SafetyPad, Alignment, ItemsLocked, BytesLocked, Bytes );
+		Exec( TEXT("DUMPCACHE") );
+		appErrorf( TEXT("Create %08x.%08X failed: Size=%i Pad=%i Align=%i NumLocked=%i BytesLocked=%i/%i"), (DWORD)(Id>>32), (DWORD)Id, CreateSize, SafetyPad, Alignment, ItemsLocked, BytesLocked, Bytes );
 	}
 
 	// Merge all items from Start to End into one bigger item,
@@ -520,8 +521,8 @@ BYTE* FMemCache::Create
 	// Now we have a big free memory block from BestFirst->Data to 
 	// BestFirst->Data + BestFirst->Size.
 	BYTE* Result = Align( BestFirst->Data, Alignment );
-	check( Result + CreateSize <= BestFirst->LinearNext->Data );
-	debug( ((UPTRINT)Result & (Alignment-1)) == 0 );
+	checkSlow( Result + CreateSize <= BestFirst->LinearNext->Data );
+	checkSlow( ((INT)Result & (Alignment-1)) == 0 );
 
 	// Claim BestFirst for the block we're creating, and lock it.
 	BestFirst->Time = (FCacheItem::TCacheTime)Time;
@@ -550,7 +551,7 @@ BYTE* FMemCache::Create
 	if( UnusedItems && (Result - BestFirst->Data) >= IGNORE_SIZE )
 	{
 		// Not currently used, so we trap this as an error.
-		appErrorf("Bizarre cache alignment");
+		appErrorf(TEXT("Bizarre cache alignment"));
 		CreateNewFreeSpace
 		(
 			BestFirst->Data, 
@@ -567,7 +568,7 @@ BYTE* FMemCache::Create
 	MruId          = Id;
 
 	ConditionalCheckState();
-	uunclock(CreateCycles);
+	unclock(CreateCycles);
 
 	return Result;
 	unguard;
@@ -583,7 +584,7 @@ BYTE* FMemCache::Create
 void FMemCache::Tick()
 {
 	guard(FMemCache::Tick);
-	uclock(TickCycles);
+	clock(TickCycles);
 	ConditionalCheckState();
 	MruId     = 0;
 	MruItem   = NULL;
@@ -593,6 +594,7 @@ void FMemCache::Tick()
 	ItemsFresh = ItemsStale = ItemGaps = 0;
 
 	// Check each item.
+#if DO_GUARD_SLOW
 	for( FCacheItem* Item=CacheItems; Item!=LastItem; Item=Item->LinearNext )
 	{
 		if( Item->Id == 0 )
@@ -601,16 +603,16 @@ void FMemCache::Tick()
 		}
 		else if( Item->Cost >= COST_INFINITE )
 		{
-			appErrorf( "Cache item %08X still locked in call to Tick", Item->Id );
+			appErrorf( TEXT("Cache item %08X still locked in call to Tick"), Item->Id );
 		}
-		else if( Time - Item->Time > 1)
+		else if( Time - Item->Time > 1 )
 		{
 			// Exponentially decrease Cost for stale items.
 			Item->Cost -= Item->Cost >> 5;
 			MemStale   += Item->LinearNext->Data - Item->Data;
 			ItemsStale++;
 		}
-		else if( Time - Item->Time == 1)
+		else if( Time - Item->Time == 1 )
 		{
 			// Cut Cost by 1/4th as soon as it first becomes stale.
 			Item->Cost = Item->Cost >> 2;
@@ -621,10 +623,17 @@ void FMemCache::Tick()
 			ItemsFresh++;
 		}
 	}
+#else
+	for( FCacheItem* Item=CacheItems; Item!=LastItem; Item=Item->LinearNext )
+		if( Item->Id!=0 && Time>Item->Time )
+			Item->Cost -= (Item->Cost >> 5);
+#endif
 
 	// Update the cache's time.
 	Time++;
-	uunclock(TickCycles);
+	unclock(TickCycles);
+	//debugf(TEXT("Create=%06.3f msec Check=%06.3f"),(CreateCycles*GSecondsPerCycle*1000.0),(TickCycles*GSecondsPerCycle*1000.0));
+	//TickCycles=CreateCycles=0;
 	unguard;
 }
 
@@ -632,23 +641,23 @@ void FMemCache::Tick()
 	Command line.
 -----------------------------------------------------------------------------*/
 
-UBOOL FMemCache::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL FMemCache::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(FMemCache::Exec);
-	if( ParseCommand(&Cmd,"DUMPCACHE") )
+	if( ParseCommand(&Cmd,TEXT("DUMPCACHE")) )
 	{
 		for( FCacheItem* Item=CacheItems; Item!=LastItem; Item=Item->LinearNext )
 		{
-			const char* Descr=NULL;
+			const TCHAR* Descr=NULL;
 			if( Item->Cost >= COST_INFINITE )
-				Descr="Locked";
+				Descr=TEXT("Locked");
 			else if( Item->Id == 0 )
-				Descr="Empty";
+				Descr=TEXT("Empty");
 			else if( Time - Item->Time >= 1)
-				Descr="Stale";
+				Descr=TEXT("Stale");
 			else
-				Descr="Fresh";
-			Out->Logf( "%02X [%i]: %s", (BYTE)Item->Id, Item->LinearNext->Data - Item->Data, Descr );
+				Descr=TEXT("Fresh");
+			Ar.Logf( TEXT("%02X [%i]: %s"), (BYTE)Item->Id, Item->LinearNext->Data - Item->Data, Descr );
 		}
 		return 1;
 	}
@@ -663,13 +672,13 @@ UBOOL FMemCache::Exec( const char* Cmd, FOutputDevice* Out )
 //
 // Write useful human readable performance stats into a string.
 //
-void FMemCache::Status( char *StatusText )
+void FMemCache::Status( TCHAR *StatusText )
 {
 	// Display stats.
 	appSprintf
 	(
 		StatusText, 
-		"Gets=%04i (%04.1f) Crts=%03i (%04.1f) Fresh=%03iK Stale=%03iK Items=%03i Tick=%04.1f",
+		TEXT("Gets=%04i (%04.1f) Crts=%03i (%04.1f) Fresh=%03iK Stale=%03iK Items=%03i Tick=%04.1f"),
 		NumGets,
 		GetCycles * GSecondsPerCycle*1000,
 		NumCreates,

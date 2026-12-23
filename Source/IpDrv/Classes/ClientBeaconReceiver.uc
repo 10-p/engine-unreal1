@@ -1,47 +1,51 @@
 //=============================================================================
 // ClientBeaconReceiver: Receives LAN beacons from servers.
 //=============================================================================
-class ClientBeaconReceiver expands UdpBeacon
+class ClientBeaconReceiver extends UdpBeacon
 	transient;
 
 var struct BeaconInfo
 {
 	var IpAddr      Addr;
 	var float       Time;
-	var string[240] Text;
+	var string      Text;
 } Beacons[32];
 
-function string[240] GetBeaconAddress(int i)
+function string GetBeaconAddress( int i )
 {
-	local int s;
-
-	s = InStr(Beacons[i].Text, " ");
-	return Left(Beacons[i].Text, s);
+	return IpAddrToString(Beacons[i].Addr);
 }
 
-function String[240] GetBeaconText(int i)
+function string GetBeaconText(int i)
 {
-	local int s;
-	s = InStr(Beacons[i].Text, " ");
-	return Right(Beacons[i].Text, Len(Beacons[i].Text) - s);
+	return Beacons[i].Text;
 }
 
 function BeginPlay()
 {
-	if( BindPort( BeaconPort ) )
+	local IpAddr Addr;
+
+	if( BindPort( BeaconPort, true ) > 0 )
 	{
-		SetTimer( BeaconTime, true );
-		log( "ClientBeaconReceiver begin" );
+		SetTimer( 1.0, true );
+		log( "ClientBeaconReceiver initialized." );
 	}
 	else
 	{
-		log( "ClientBeaconReceiver failed; beacon port in use" );
+		log( "ClientBeaconReceiver failed: Beacon port in use." );
 	}
+
+	Addr.Addr = BroadcastAddr;
+	Addr.Port = ServerBeaconPort;
+
+	BroadcastBeacon(Addr);
 }
+
 function Destroyed()
 {
-	log( "ClientBeaconReceiver end" );
+	log( "ClientBeaconReceiver finished." );
 }
+
 function Timer()
 {
 	local int i, j;
@@ -53,14 +57,21 @@ function Timer()
 	for( j=j; j<arraycount(Beacons); j++ )
 		Beacons[j].Addr.Addr=0;
 }
-event ReceivedText( IpAddr Addr, string[240] Text )
+
+function BroadcastBeacon(IpAddr Addr)
+{
+	SendText( Addr, "REPORT" );	
+}
+
+event ReceivedText( IpAddr Addr, string Text )
 {
 	local int i, n;
 	
 	n = len(BeaconProduct);
-	if( left(Text,n)==BeaconProduct )
+	if( left(Text,n+1) ~= (BeaconProduct$" ") )
 	{
 		Text = mid(Text,n+1);
+		Addr.Port = int(Text);
 		for( i=0; i<arraycount(Beacons); i++ )
 			if( Beacons[i].Addr==Addr )
 				break;
@@ -70,8 +81,12 @@ event ReceivedText( IpAddr Addr, string[240] Text )
 					break;
 		if( i==arraycount(Beacons) )
 			return;
-		Beacons[i].Addr = Addr;
-		Beacons[i].Time = Level.TimeSeconds;
-		Beacons[i].Text = Text;
+		Beacons[i].Addr      = Addr;
+		Beacons[i].Time      = Level.TimeSeconds;
+		Beacons[i].Text      = mid(Text,InStr(Text," ")+1);
 	}
+}
+
+defaultproperties
+{
 }

@@ -2,9 +2,10 @@
 // Actor: The base class of all actors.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Actor expands Object
+class Actor extends Object
 	abstract
-	intrinsic;
+	native
+	nativereplication;
 
 // Imported data (during full rebuild).
 #exec Texture Import File=Textures\S_Actor.pcx Name=S_Actor Mips=Off Flags=2
@@ -12,25 +13,17 @@ class Actor expands Object
 // Flags.
 var(Advanced) const bool  bStatic;       // Does not move or change over time.
 var(Advanced) bool        bHidden;       // Is hidden during gameplay.
-var(Advanced) bool        bHiddenEd;     // Is hidden during editing.
-var(Advanced) bool        bDirectional;  // Actor shows direction arrow during editing.
-var const bool            bSelected;     // Selected in UnrealEd.
-var const bool            bMemorized;    // Remembered in UnrealEd.
-var const bool            bHighlighted;  // Highlighted in UnrealEd.
 var(Advanced) const bool  bNoDelete;     // Cannot be deleted during play.
 var bool				  bAnimFinished; // Unlooped animation sequence has finished.
 var bool				  bAnimLoop;     // Whether animation is looping.
 var bool				  bAnimNotify;   // Whether a notify is applied to the current sequence.
-var transient const bool  bTempEditor;   // Internal UnrealEd.
+var bool				  bAnimByOwner;	 // Animation dictated by owner.
 var const bool            bDeleteMe;     // About to be deleted.
 var transient const bool  bAssimilated;  // Actor dynamics are assimilated in world geometry.
 var transient const bool  bTicked;       // Actor has been updated.
 var transient bool        bLightChanged; // Recalculate this light's lighting now.
 var bool                  bDynamicLight; // Temporarily treat this as a dynamic light.
 var bool                  bTimerLoop;    // Timer loops (else is one-shot).
-var bool                  bEdLocked;     // Locked in editor (no movement or rotation).
-var(Advanced) bool        bEdShouldSnap; // Snap to grid in editor.
-var transient bool        bEdSnap;       // Should snap to grid in UnrealEd.
 
 // Other flags.
 var(Advanced) bool        bCanTeleport;  // This actor can be teleported.
@@ -41,10 +34,16 @@ var(Advanced) bool		  bCollideWhenPlacing; // This actor collides with the world
 var(Advanced) bool		  bTravel;       // Actor is capable of travelling among servers.
 var(Advanced) bool		  bMovable;      // Actor is capable of travelling among servers.
 var(Advanced) bool        bHighDetail;	 // Only show up on high-detail.
-var(Advanced) bool		  bStasis;		 // In StandAlone games, turn off if not in a recently rendered zone
-										 // turned off if  bCanStasis  and physics = PHYS_None or PHYS_Rotating.
+var(Advanced) bool		  bStasis;		 // In StandAlone games, turn off if not in a recently rendered zone turned off if  bCanStasis  and physics = PHYS_None or PHYS_Rotating.
 var(Advanced) bool		  bForceStasis;	 // Force stasis when not recently rendered, even if physics not none or rotating.
 var const	  bool		  bIsPawn;		 // True only for pawns.
+var(Advanced) const bool  bNetTemporary; // Tear-off simulation in network play.
+var(Advanced) const bool  bNetOptional;  // Actor should only be replicated if bandwidth available.
+var			  bool		  bReplicateInstigator;	// Replicate instigator to client (used by bNetTemporary projectiles).
+var			  bool		  bTrailerSameRotation;	// If PHYS_Trailer and true, have same rotation as owner.
+var			  bool		  bTrailerPrePivot;	// If PHYS_Trailer and true, offset from owner by PrePivot.
+var			  bool		  bClientAnim;
+var			  bool		  bSimFall;			// dumb proxy should simulate fall
 
 // Priority Parameters
 // Actor's current physics mode.
@@ -92,6 +91,8 @@ var(Display) float        AnimFrame;     // Current animation frame, 0.0 to 1.0.
 var(Display) float        AnimRate;      // Animation rate in frames per second, 0=none, negative=velocity scaled.
 var          float        TweenRate;     // Tween-into rate.
 
+var(Display) float		  LODBias;
+
 //-----------------------------------------------------------------------------
 // Structures.
 
@@ -100,7 +101,7 @@ struct PointRegion
 {
 	var zoneinfo Zone;       // Zone.
 	var int      iLeaf;      // Bsp leaf.
-	var byte     ZoneNumber; // Zone number, to be eliminated!!
+	var byte     ZoneNumber; // Zone number.
 };
 
 //-----------------------------------------------------------------------------
@@ -108,7 +109,7 @@ struct PointRegion
 
 // Scriptable.
 var       const LevelInfo Level;         // Level this actor is on.
-var       const Level     XLevel;        // Level object.
+var transient const Level XLevel;        // Level object.
 var(Events) name		  Tag;			 // Actor's tag name.
 var(Events) name          Event;         // The event this actor causes.
 var Actor                 Target;        // Actor we're aiming at (other uses as well).
@@ -116,6 +117,7 @@ var Pawn                  Instigator;    // Pawn responsible for damage.
 var Inventory             Inventory;     // Inventory chain.
 var const Actor           Base;          // Moving brush actor we're standing on.
 var const PointRegion     Region;        // Region this actor is in.
+var(Movement)	name	  AttachTag;
 
 // Internal.
 var const byte            StandingCount; // Count of actors standing on this actor.
@@ -137,6 +139,17 @@ var       const vector    OldLocation;   // Actor's old location one tick ago.
 var       const vector    ColLocation;   // Actor's old location one move ago.
 var(Movement) vector      Velocity;      // Velocity.
 var       vector          Acceleration;  // Acceleration.
+
+//Editing flags
+var(Advanced) bool        bHiddenEd;     // Is hidden during editing.
+var(Advanced) bool        bDirectional;  // Actor shows direction arrow during editing.
+var const bool            bSelected;     // Selected in UnrealEd.
+var const bool            bMemorized;    // Remembered in UnrealEd.
+var const bool            bHighlighted;  // Highlighted in UnrealEd.
+var bool                  bEdLocked;     // Locked in editor (no movement or rotation).
+var(Advanced) bool        bEdShouldSnap; // Snap to grid in editor.
+var transient bool        bEdSnap;       // Should snap to grid in UnrealEd.
+var transient const bool  bTempEditor;   // Internal UnrealEd.
 
 // What kind of gameplay scenarios to appear in.
 var(Filter) bool          bDifficulty0;  // Appear in difficulty 0.
@@ -190,18 +203,29 @@ var(Display) byte       Fatness;         // Fatness (mesh distortion).
 var(Display)  bool      bUnlit;          // Lights don't affect actor.
 var(Display)  bool      bNoSmooth;       // Don't smooth actor's texture.
 var(Display)  bool      bParticles;      // Mesh is a particle system.
+var(Display)  bool      bRandomFrame;    // Particles use a random texture from among the default texture and the multiskins textures
 var(Display)  bool      bMeshEnviroMap;  // Environment-map the mesh.
 var(Display)  bool      bMeshCurvy;      // Curvy mesh.
+var(Display)  float     VisibilityRadius;// Actor is drawn if viewer is within its visibility
+var(Display)  float     VisibilityHeight;// cylinder.  Zero=infinite visibility.
 
 // Not yet implemented.
 var(Display) bool       bShadowCast;     // Casts shadows.
 
 // Advanced.
+var(Advanced) bool		bOwnerNoSee;	 // Everything but the owner can see this actor.
 var(Advanced) bool      bOnlyOwnerSee;   // Only owner can see this actor.
 var Const     bool		bIsMover;		 // Is a mover.
-var(Advanced) bool		bAlwaysRelevant; // Never destroy based on game.
+var(Advanced) bool		bAlwaysRelevant; // Always relevant for network.
 var Const	  bool		bAlwaysTick;     // Update even when players-only.
 var			  bool		bHurtEntry;	     // keep HurtRadius from being reentrant
+var(Advanced) bool		bGameRelevant;	 // Always relevant for game
+var			  bool		bCarriedItem;	 // being carried, and not responsible for displaying self, so don't replicated location and rotation
+var			  bool		bForcePhysicsUpdate; // force a physics update for simulated pawns
+
+
+// Multiple skin support.
+var(Display) texture MultiSkins[8];
 
 //-----------------------------------------------------------------------------
 // Sound.
@@ -214,6 +238,7 @@ var(Sound) sound        AmbientSound;    // Ambient sound effect.
 
 // Regular sounds.
 var(Sound) float TransientSoundVolume;
+var(Sound) float TransientSoundRadius;
 
 // Sound slots for actors.
 enum ESoundSlot
@@ -346,7 +371,7 @@ var(Movement) rotator	  RotationRate;    // Change in rotation per second.
 var(Movement) rotator     DesiredRotation; // Physics will rotate pawn to this if bRotateToDesired.
 var           float       PhysAlpha;       // Interpolating position, 0.0-1.0.
 var           float       PhysRate;        // Interpolation rate per second.
-
+var			  Actor		  PendingTouch;		// Actor touched during move which wants to add an effect after the movement completes 
 //-----------------------------------------------------------------------------
 // Animation.
 
@@ -361,15 +386,19 @@ var			 plane		  SimAnim;		   // replicated to simulated proxies.
 
 // Network control.
 var(Networking) float NetPriority; // Higher priorities means update it more frequently.
+var(Networking) float NetUpdateFrequency; // How many seconds between net updates.
 
 // Symmetric network flags, valid during replication only.
 var const bool bNetInitial;       // Initial network update.
 var const bool bNetOwner;         // Player owns this actor.
+var const bool bNetRelevant;      // Actor is currently relevant. Only valid server side, only when replicating variables.
 var const bool bNetSee;           // Player sees it in network play.
 var const bool bNetHear;          // Player hears it in network play.
 var const bool bNetFeel;          // Player collides with/feels it in network play.
 var const bool bSimulatedPawn;	  // True if Pawn and simulated proxy.
-var const bool bNetOptional;	  // Actor should only be replicated if bandwidth available.
+var const bool bDemoRecording;	  // True we are currently demo recording
+var const bool bClientDemoRecording;// True we are currently recording a client-side demo
+var const bool bClientDemoNetFunc;// True if we're client-side demo recording and this call originated from the remote.
 
 //-----------------------------------------------------------------------------
 // Enums.
@@ -461,51 +490,15 @@ enum EInputKey
 /*FC*/	IK_NoName		,IK_PA1			,IK_OEMClear
 };
 
+var(Display) class<RenderIterator> RenderIteratorClass;	// class to instantiate as the actor's RenderInterface
+var transient RenderIterator RenderInterface;		// abstract iterator initialized in the Rendering engine
+
 //-----------------------------------------------------------------------------
-// Intrinsics.
+// natives.
 
-// Vector operators.
-intrinsic(211) static final preoperator  vector -     ( vector A );
-intrinsic(212) static final operator(16) vector *     ( vector A, float B );
-intrinsic(213) static final operator(16) vector *     ( float A, vector B );
-intrinsic(296) static final operator(16) vector *     ( vector A, vector B );
-intrinsic(214) static final operator(16) vector /     ( vector A, float B );
-intrinsic(215) static final operator(20) vector +     ( vector A, vector B );
-intrinsic(216) static final operator(20) vector -     ( vector A, vector B );
-intrinsic(275) static final operator(22) vector <<    ( vector A, rotator B );
-intrinsic(276) static final operator(22) vector >>    ( vector A, rotator B );
-intrinsic(217) static final operator(24) bool   ==    ( vector A, vector B );
-intrinsic(218) static final operator(26) bool   !=    ( vector A, vector B );
-intrinsic(219) static final operator(16) float  Dot   ( vector A, vector B );
-intrinsic(220) static final operator(16) vector Cross ( vector A, vector B );
-intrinsic(221) static final operator(34) vector *=    ( out vector A, float B );
-intrinsic(297) static final operator(34) vector *=    ( out vector A, vector B );
-intrinsic(222) static final operator(34) vector /=    ( out vector A, float B );
-intrinsic(223) static final operator(34) vector +=    ( out vector A, vector B );
-intrinsic(224) static final operator(34) vector -=    ( out vector A, vector B );
+// Execute a console command in the context of the current level and game engine.
+native function string ConsoleCommand( string Command );
 
-// Vector functions.
-intrinsic(225) static final function float  VSize  ( vector A );
-intrinsic(226) static final function vector Normal ( vector A );
-intrinsic(227) static final function        Invert ( out vector X, out vector Y, out vector Z );
-intrinsic(252) static final function vector VRand  ( );
-intrinsic(300) static final function vector MirrorVectorByNormal( vector Vect, vector Normal );
-
-// Rotator operators and functions.
-intrinsic(142) static final operator(24) bool ==     ( rotator A, rotator B );
-intrinsic(203) static final operator(26) bool !=     ( rotator A, rotator B );
-intrinsic(287) static final operator(16) rotator *   ( rotator A, float    B );
-intrinsic(288) static final operator(16) rotator *   ( float    A, rotator B );
-intrinsic(289) static final operator(16) rotator /   ( rotator A, float    B );
-intrinsic(290) static final operator(34) rotator *=  ( out rotator A, float B  );
-intrinsic(291) static final operator(34) rotator /=  ( out rotator A, float B  );
-intrinsic(316) static final operator(20) rotator +   ( rotator A, rotator B );
-intrinsic(317) static final operator(20) rotator -   ( rotator A, rotator B );
-intrinsic(318) static final operator(34) rotator +=  ( out rotator A, rotator B );
-intrinsic(319) static final operator(34) rotator -=  ( out rotator A, rotator B );
-intrinsic(229) static final function GetAxes         ( rotator A, out vector X, out vector Y, out vector Z );
-intrinsic(230) static final function GetUnAxes       ( rotator A, out vector X, out vector Y, out vector Z );
-intrinsic(320) static final function rotator RotRand ( optional bool bRoll );
 
 //-----------------------------------------------------------------------------
 // Network replication.
@@ -513,114 +506,113 @@ intrinsic(320) static final function rotator RotRand ( optional bool bRoll );
 replication
 {
 	// Relationships.
-	reliable if( Role==ROLE_Authority )
+	unreliable if( Role==ROLE_Authority )
 		Owner, Role, RemoteRole;
-	reliable if( Role==ROLE_Authority && bNetOwner )
+	unreliable if( bNetOwner && Role==ROLE_Authority )
 		bNetOwner, Inventory;
+	unreliable if( bReplicateInstigator && (RemoteRole>=ROLE_SimulatedProxy) && (Role==ROLE_Authority) )
+		Instigator;
 
 	// Ambient sound.
-	reliable if( Role==ROLE_Authority )
+	unreliable if( (Role==ROLE_Authority) && (!bNetOwner || !bClientAnim) )
 		AmbientSound;
-	reliable if( Role==ROLE_Authority && AmbientSound!=None )
+	unreliable if( AmbientSound!=None && Role==ROLE_Authority  && (!bNetOwner || !bClientAnim) )
 		SoundRadius, SoundVolume, SoundPitch;
+	unreliable if( bDemoRecording )
+		DemoPlaySound;
 
 	// Collision.
-	reliable if( Role==ROLE_Authority )
-		bCollideActors;
-	reliable if( Role==ROLE_Authority )
-		bCollideWorld;
-	reliable if( Role==ROLE_Authority && bCollideActors )
-		bBlockActors, bBlockPlayers;
-	reliable if( Role==ROLE_Authority && (bCollideActors || bCollideWorld) )
-		CollisionRadius, CollisionHeight;
+	unreliable if( Role==ROLE_Authority )
+		bCollideActors, bCollideWorld;
+	unreliable if( (bCollideActors || bCollideWorld) && Role==ROLE_Authority )
+		bProjTarget, bBlockActors, bBlockPlayers, CollisionRadius, CollisionHeight;
 
 	// Location.
-	unreliable if( Role==ROLE_Authority && (bNetInitial || bSimulatedPawn || RemoteRole<ROLE_SimulatedProxy) )
-		Location, Rotation;
-	unreliable if( Role==ROLE_Authority && (bNetInitial || bSimulatedPawn) && RemoteRole==ROLE_SimulatedProxy )
+	unreliable if( !bCarriedItem && (bNetInitial || bSimulatedPawn || RemoteRole<ROLE_SimulatedProxy) && Role==ROLE_Authority )
+		Location;
+	unreliable if( !bCarriedItem && (DrawType==DT_Mesh || DrawType==DT_Brush) && (bNetInitial || bSimulatedPawn || RemoteRole<ROLE_SimulatedProxy) && Role==ROLE_Authority )
+		Rotation;
+	unreliable if( RemoteRole==ROLE_SimulatedProxy )
 		Base;
 
 	// Velocity.
-	unreliable if( (RemoteRole==ROLE_SimulatedProxy && (bNetInitial || bSimulatedPawn)) || bIsMover )
+	unreliable if( bSimFall || ((RemoteRole==ROLE_SimulatedProxy && (bNetInitial || bSimulatedPawn)) || bIsMover) )
 		Velocity;
 
 	// Physics.
-	unreliable if( RemoteRole==ROLE_SimulatedProxy && bNetInitial )
+	unreliable if( bSimFall || (RemoteRole==ROLE_SimulatedProxy && bNetInitial && !bSimulatedPawn) )
 		Physics, Acceleration, bBounce;
 	unreliable if( RemoteRole==ROLE_SimulatedProxy && Physics==PHYS_Rotating && bNetInitial )
 		bFixedRotationDir, bRotateToDesired, RotationRate, DesiredRotation;
 
 	// Animation. 
-	unreliable if( DrawType==DT_Mesh && (RemoteRole<=ROLE_SimulatedProxy) )
-		AnimSequence;
-	unreliable if( DrawType==DT_Mesh && (RemoteRole==ROLE_SimulatedProxy) )
-		bAnimNotify;
-	unreliable if( DrawType==DT_Mesh && (RemoteRole<ROLE_AutonomousProxy) )
-		SimAnim, AnimMinRate;
+	unreliable if( DrawType==DT_Mesh && ((RemoteRole<=ROLE_SimulatedProxy && (!bNetOwner || !bClientAnim)) || bDemoRecording) )
+		AnimSequence, SimAnim, AnimMinRate, bAnimNotify;
 
 	// Rendering.
-	reliable if( Role==ROLE_Authority )
+	unreliable if( Role==ROLE_Authority )
 		bHidden, bOnlyOwnerSee;
-	unreliable if( Role==ROLE_Authority ) // and see...
-		Texture, DrawScale, PrePivot, DrawType, AmbientGlow, Fatness, ScaleGlow, bUnlit, bNoSmooth, bShadowCast, bActorShadows;
-	unreliable if( Role==ROLE_Authority && DrawType==DT_Sprite && !bHidden && (!bOnlyOwnerSee || bNetOwner) )
+	unreliable if( Role==ROLE_Authority )
+		Texture, DrawScale, PrePivot, DrawType, AmbientGlow, Fatness, ScaleGlow, bUnlit, Style;
+	unreliable if( DrawType==DT_Sprite && !bHidden && (!bOnlyOwnerSee || bNetOwner) && Role==ROLE_Authority)
 		Sprite;
-	unreliable if( Role==ROLE_Authority && DrawType==DT_Mesh )
-		Mesh, bMeshEnviroMap, bMeshCurvy, Skin;
-	unreliable if( Role==ROLE_Authority && DrawType==DT_Brush )
+	unreliable if( DrawType==DT_Mesh && Role==ROLE_Authority )
+		Mesh, bMeshEnviroMap, Skin, MultiSkins;
+	unreliable if( DrawType==DT_Brush && Role==ROLE_Authority )
 		Brush;
 
 	// Lighting.
 	unreliable if( Role==ROLE_Authority )
 		LightType;
-	unreliable if( Role==ROLE_Authority && LightType!=LT_None )
+	unreliable if( LightType!=LT_None && Role==ROLE_Authority )
 		LightEffect, LightBrightness, LightHue, LightSaturation,
-		LightRadius, LightPeriod, LightPhase, LightCone,
+		LightRadius, LightPeriod, LightPhase,
 		VolumeBrightness, VolumeRadius,
 		bSpecialLit;
 
 	// Messages
-	unreliable if( Role < ROLE_Authority )
-		BroadcastMessage;
+	reliable if( Role<ROLE_Authority )
+		BroadcastMessage, BroadcastLocalizedMessage;
 }
 
 //=============================================================================
 // Actor error handling.
 
 // Handle an error and kill this one actor.
-intrinsic(233) final function Error( coerce string[255] S );
+native(233) final function Error( coerce string S );
 
 //=============================================================================
 // General functions.
 
 // Latent functions.
-intrinsic(256) final latent function Sleep( float Seconds );
+native(256) final latent function Sleep( float Seconds );
 
 // Collision.
-intrinsic(262) final function SetCollision( optional bool NewColActors, optional bool NewBlockActors, optional bool NewBlockPlayers );
-intrinsic(283) final function bool SetCollisionSize( float NewRadius, float NewHeight );
+native(262) final function SetCollision( optional bool NewColActors, optional bool NewBlockActors, optional bool NewBlockPlayers );
+native(283) final function bool SetCollisionSize( float NewRadius, float NewHeight );
 
 // Movement.
-intrinsic(266) final function bool Move( vector Delta );
-intrinsic(267) final function bool SetLocation( vector NewLocation );
-intrinsic(299) final function bool SetRotation( rotator NewRotation );
-intrinsic(3969) final function bool MoveSmooth( vector Delta );
+native(266) final function bool Move( vector Delta );
+native(267) final function bool SetLocation( vector NewLocation );
+native(299) final function bool SetRotation( rotator NewRotation );
+native(3969) final function bool MoveSmooth( vector Delta );
+native(3971) final function AutonomousPhysics(float DeltaSeconds);
 
 // Relations.
-intrinsic(298) final function SetBase( actor NewBase );
-intrinsic(272) final function SetOwner( actor NewOwner );
-intrinsic(303) final function bool IsA( name ClassName );
+native(298) final function SetBase( actor NewBase );
+native(272) final function SetOwner( actor NewOwner );
 
 //=============================================================================
 // Animation.
 
 // Animation functions.
-intrinsic(259) final function PlayAnim( name Sequence, optional float Rate, optional float TweenTime );
-intrinsic(260) final function LoopAnim( name Sequence, optional float Rate, optional float TweenTime, optional float MinRate );
-intrinsic(294) final function TweenAnim( name Sequence, float Time );
-intrinsic(282) final function bool IsAnimating();
-intrinsic(293) final function name GetAnimGroup( name Sequence );
-intrinsic(261) final latent function FinishAnim();
+native(259) final function PlayAnim( name Sequence, optional float Rate, optional float TweenTime );
+native(260) final function LoopAnim( name Sequence, optional float Rate, optional float TweenTime, optional float MinRate );
+native(294) final function TweenAnim( name Sequence, float Time );
+native(282) final function bool IsAnimating();
+native(293) final function name GetAnimGroup( name Sequence );
+native(261) final latent function FinishAnim();
+native(263) final function bool HasAnim( name Sequence );
 
 // Animation notifications.
 event AnimEnd();
@@ -629,8 +621,8 @@ event AnimEnd();
 // Physics.
 
 // Physics control.
-intrinsic(301) final latent function FinishInterpolation();
-intrinsic(3970) final function SetPhysics( EPhysics newPhysics );
+native(301) final latent function FinishInterpolation();
+native(3970) final function SetPhysics( EPhysics newPhysics );
 
 //=============================================================================
 // Engine notification functions.
@@ -662,6 +654,7 @@ event Falling();
 event Landed( vector HitNormal );
 event ZoneChange( ZoneInfo NewZone );
 event Touch( Actor Other );
+event PostTouch( Actor Other ); // called for PendingTouch actor after physics completes
 event UnTouch( Actor Other );
 event Bump( Actor Other );
 event BaseChange();
@@ -674,6 +667,12 @@ event EncroachedBy( actor Other );
 event InterpolateEnd( actor Other );
 event EndedRotation();
 
+event FellOutOfWorld()
+{
+	SetPhysics(PHYS_None);
+	Destroy();
+}	
+
 //
 // Damage and kills.
 //
@@ -685,7 +684,7 @@ event TakeDamage( int Damage, Pawn EventInstigator, vector HitLocation, vector M
 // Takes this actor's collision properties into account.
 // Returns first hit actor, Level if hit level, or None if hit nothing.
 //
-intrinsic(277) final function Actor Trace
+native(277) final function Actor Trace
 (
 	out vector      HitLocation,
 	out vector      HitNormal,
@@ -695,6 +694,13 @@ intrinsic(277) final function Actor Trace
 	optional vector Extent
 );
 
+// returns true if did not hit world geometry
+native(548) final function bool FastTrace
+(
+	vector          TraceEnd,
+	optional vector TraceStart
+);
+
 //
 // Spawn an actor. Returns an actor of the specified class, not
 // of class Actor (this is hardcoded in the compiler). Returns None
@@ -702,7 +708,7 @@ intrinsic(277) final function Actor Trace
 // the specified location, or the actor list is full).
 // Defaults to spawning at the spawner's location.
 //
-intrinsic(278) final function actor Spawn
+native(278) final function actor Spawn
 (
 	class<actor>      SpawnClass,
 	optional actor	  SpawnOwner,
@@ -715,19 +721,19 @@ intrinsic(278) final function actor Spawn
 // Destroy this actor. Returns true if destroyed, false if indestructable.
 // Destruction is latent. It occurs at the end of the tick.
 //
-intrinsic(279) final function bool Destroy();
+native(279) final function bool Destroy();
 
 //=============================================================================
 // Timing.
 
 // Causes Timer() events every NewTimerRate seconds.
-intrinsic(280) final function SetTimer( float NewTimerRate, bool bLoop );
+native(280) final function SetTimer( float NewTimerRate, bool bLoop );
 
 //=============================================================================
 // Sound functions.
 
 // Play a sound effect.
-intrinsic(264) final function PlaySound
+native(264) final function PlaySound
 (
 	sound				Sound,
 	optional ESoundSlot Slot,
@@ -737,6 +743,31 @@ intrinsic(264) final function PlaySound
 	optional float		Pitch
 );
 
+// play a sound effect, but don't propagate to a remote owner
+// (he is playing the sound clientside
+native simulated final function PlayOwnedSound
+(
+	sound				Sound,
+	optional ESoundSlot Slot,
+	optional float		Volume,
+	optional bool		bNoOverride,
+	optional float		Radius,
+	optional float		Pitch
+);
+
+native simulated event DemoPlaySound
+(
+	sound				Sound,
+	optional ESoundSlot Slot,
+	optional float		Volume,
+	optional bool		bNoOverride,
+	optional float		Radius,
+	optional float		Pitch
+);
+
+// Get a sound duration.
+native final function float GetSoundDuration( sound Sound );
+
 //=============================================================================
 // AI functions.
 
@@ -745,13 +776,13 @@ intrinsic(264) final function PlaySound
 // they might hear (they are sent a HearNoise message)
 // Senders of MakeNoise should have an instigator if they are not pawns.
 //
-intrinsic(512) final function MakeNoise( float Loudness );
+native(512) final function MakeNoise( float Loudness );
 
 //
 // PlayerCanSeeMe returns true if some player has a line of sight to 
 // actor's location.
 //
-intrinsic(532) final function bool PlayerCanSeeMe();
+native(532) final function bool PlayerCanSeeMe();
 
 //=============================================================================
 // Regular engine functions.
@@ -767,24 +798,37 @@ event BeginPlay();
 // Disk access.
 
 // Find files.
-intrinsic(539) final function string[32] GetMapName( string[32] NameEnding, string[32] MapName, int Dir );
-intrinsic(545) final function string[64] GetNextSkin( string[64] Prefix, string[64] CurrentSkin, int Dir );
+native(539) final function string GetMapName( string NameEnding, string MapName, int Dir );
+native(545) final function GetNextSkin( string Prefix, string CurrentSkin, int Dir, out string SkinName, out string SkinDesc );
+native(547) final function string GetURLMap();
+native final function string GetNextInt( string ClassName, int Num );
+native final function GetNextIntDesc( string ClassName, int Num, out string Entry, out string Description );
 
 //=============================================================================
 // Iterator functions.
 
 // Iterator functions for dealing with sets of actors.
-intrinsic(304) final iterator function AllActors     ( class<actor> BaseClass, out actor Actor, optional name MatchTag );
-intrinsic(305) final iterator function ChildActors   ( class<actor> BaseClass, out actor Actor );
-intrinsic(306) final iterator function BasedActors   ( class<actor> BaseClass, out actor Actor );
-intrinsic(307) final iterator function TouchingActors( class<actor> BaseClass, out actor Actor );
-intrinsic(309) final iterator function TraceActors   ( class<actor> BaseClass, out actor Actor, out vector HitLoc, out vector HitNorm, vector End, optional vector Start, optional vector Extent );
-intrinsic(310) final iterator function RadiusActors  ( class<actor> BaseClass, out actor Actor, float Radius, optional vector Loc );
-intrinsic(311) final iterator function VisibleActors ( class<actor> BaseClass, out actor Actor, optional float Radius, optional vector Loc );
-intrinsic(312) final iterator function VisibleCollidingActors ( class<actor> BaseClass, out actor Actor, optional float Radius, optional vector Loc );
+native(304) final iterator function AllActors     ( class<actor> BaseClass, out actor Actor, optional name MatchTag );
+native(305) final iterator function ChildActors   ( class<actor> BaseClass, out actor Actor );
+native(306) final iterator function BasedActors   ( class<actor> BaseClass, out actor Actor );
+native(307) final iterator function TouchingActors( class<actor> BaseClass, out actor Actor );
+native(309) final iterator function TraceActors   ( class<actor> BaseClass, out actor Actor, out vector HitLoc, out vector HitNorm, vector End, optional vector Start, optional vector Extent );
+native(310) final iterator function RadiusActors  ( class<actor> BaseClass, out actor Actor, float Radius, optional vector Loc );
+native(311) final iterator function VisibleActors ( class<actor> BaseClass, out actor Actor, optional float Radius, optional vector Loc );
+native(312) final iterator function VisibleCollidingActors ( class<actor> BaseClass, out actor Actor, optional float Radius, optional vector Loc, optional bool bIgnoreHidden );
+
+//=============================================================================
+// Color operators
+native(549) static final operator(20)  color -     ( color A, color B );
+native(550) static final operator(16) color *     ( float A, color B );
+native(551) static final operator(20) color +     ( color A, color B );
+native(552) static final operator(16) color *     ( color A, float B );
 
 //=============================================================================
 // Scripted Actor functions.
+
+// draw on canvas before flash and fog are applied (used for drawing weapons)
+event RenderOverlays( canvas Canvas );
 
 //
 // Called immediately before gameplay begins.
@@ -792,21 +836,38 @@ intrinsic(312) final iterator function VisibleCollidingActors ( class<actor> Bas
 event PreBeginPlay()
 {
 	// Handle autodestruction if desired.
-	if( !bAlwaysRelevant && (Level.NetMode != NM_Client) && !Level.Game.IsRelevant(Self) )
+	if( !bGameRelevant && (Level.NetMode != NM_Client) && !Level.Game.IsRelevant(Self) )
 		Destroy();
 }
 
 //
 // Broadcast a message to all players.
 //
-function BroadcastMessage( coerce string[240] Msg, bool bBeep )
+event BroadcastMessage( coerce string Msg, optional bool bBeep, optional name Type )
 {
 	local Pawn P;
 
+	if (Type == '')
+		Type = 'Event';
+
 	if ( Level.Game.AllowsBroadcast(self, Len(Msg)) )
 		for( P=Level.PawnList; P!=None; P=P.nextPawn )
-			if( P.bIsPlayer )
-				P.ClientMessage( Msg );
+			if( P.bIsPlayer || P.IsA('MessagingSpectator') )
+				P.ClientMessage( Msg, Type, bBeep );
+}
+
+//
+// Broadcast a localized message to all players.
+// Most message deal with 0 to 2 related PRIs.
+// The LocalMessage class defines how the PRI's and optional actor are used.
+//
+event BroadcastLocalizedMessage( class<LocalMessage> Message, optional int Switch, optional PlayerReplicationInfo RelatedPRI_1, optional PlayerReplicationInfo RelatedPRI_2, optional Object OptionalObject )
+{
+	local Pawn P;
+
+	for ( P=Level.PawnList; P != None; P=P.nextPawn )
+		if ( P.bIsPlayer || P.IsA('MessagingSpectator') )
+			P.ReceiveLocalizedMessage( Message, Switch, RelatedPRI_1, RelatedPRI_2, OptionalObject );
 }
 
 //
@@ -869,6 +930,62 @@ event TravelPreAccept();
 //
 event TravelPostAccept();
 
+//
+// Called when a scripted texture needs rendering
+//
+event RenderTexture(ScriptedTexture Tex);
+
+//
+// Called by PlayerPawn when this actor becomes its ViewTarget.
+//
+function BecomeViewTarget();
+
+//
+// Returns the string representation of the name of an object without the package
+// prefixes.
+//
+function String GetItemName( string FullName )
+{
+	local int pos;
+
+	pos = InStr(FullName, ".");
+	While ( pos != -1 )
+	{
+		FullName = Right(FullName, Len(FullName) - pos - 1);
+		pos = InStr(FullName, ".");
+	}
+
+	return FullName;
+}
+
+//
+// Returns the human readable string representation of an object.
+//
+
+function String GetHumanName()
+{
+	return GetItemName(string(class));
+}
+
+// Set the display properties of an actor.  By setting them through this function, it allows
+// the actor to modify other components (such as a Pawn's weapon) or to adjust the result
+// based on other factors (such as a Pawn's other inventory wanting to affect the result)
+function SetDisplayProperties(ERenderStyle NewStyle, texture NewTexture, bool bLighting, bool bEnviroMap )
+{
+	Style = NewStyle;
+	texture = NewTexture;
+	bUnlit = bLighting;
+	bMeshEnviromap = bEnviromap;
+}
+
+function SetDefaultDisplayProperties()
+{
+	Style = Default.Style;
+	texture = Default.Texture;
+	bUnlit = Default.bUnlit;
+	bMeshEnviromap = Default.bMeshEnviromap;
+}
+
 defaultproperties
 {
      bDifficulty0=True
@@ -882,7 +999,7 @@ defaultproperties
      DrawType=DT_Sprite
      Texture=S_Actor
      DrawScale=+00001.000000
-     bMeshCurvy=True
+     bMeshCurvy=false
      SoundRadius=32
      SoundVolume=128
      SoundPitch=64
@@ -891,7 +1008,6 @@ defaultproperties
      CollisionHeight=+00022.000000
      bJustTeleported=True
      Mass=+00100.000000
-     AnimEnd=+00001.000000
      Role=ROLE_Authority
      RemoteRole=ROLE_DumbProxy
      NetPriority=+00001.000000
@@ -902,4 +1018,6 @@ defaultproperties
 	 bHighDetail=False
 	 VolumeFog=0
 	 InitialState=None
+	 NetUpdateFrequency=100
+	 LODBias=1.0
 }

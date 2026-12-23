@@ -1,8 +1,8 @@
 //=============================================================================
 // TriggerMarker.
 //=============================================================================
-class TriggerMarker expands NavigationPoint
-	intrinsic;
+class TriggerMarker extends NavigationPoint
+	native;
 
 // OBSOLETE - to be removed
 

@@ -1,6 +1,6 @@
 /*=============================================================================
 	Engine.cpp: Unreal engine package.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #include "EnginePrivate.h"
@@ -10,8 +10,8 @@
 -----------------------------------------------------------------------------*/
 
 // Global subsystems in the engine.
-ENGINE_API FMemStack			GDynMem, GSceneMem;
-ENGINE_API FGlobalMath			GMath;
+ENGINE_API FMemStack			GEngineMem;
+ENGINE_API FMemCache			GCache;
 
 /*-----------------------------------------------------------------------------
 	Package implementation.

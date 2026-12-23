@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnURL.cpp: Various file-management functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -25,20 +25,36 @@ FString FURL::DefaultSaveExt;
 INT		FURL::DefaultPort=0;
 
 // Static init.
-void FURL::Init()
+void FURL::StaticInit()
 {
-	guard(FURL::Init);
+	guard(FURL::StaticInit);
 
-	DefaultProtocol				= GetConfigStr( "URL", "Protocol" );
-	DefaultProtocolDescription	= GetConfigStr( "URL", "ProtocolDescription" );
-	DefaultName					= GetConfigStr( "URL", "Name" );
-	DefaultMap					= GetConfigStr( "URL", "Map" );
-	DefaultLocalMap				= GetConfigStr( "URL", "LocalMap" );
-	DefaultHost					= GetConfigStr( "URL", "Host" );
-	DefaultPortal				= GetConfigStr( "URL", "Portal" );
-	DefaultMapExt				= GetConfigStr( "URL", "MapExt" );
-	DefaultSaveExt				= GetConfigStr( "URL", "SaveExt" );
-	DefaultPort					= appAtoi( GetConfigStr( "URL", "Port" ) );
+	DefaultProtocol				= GConfig->GetStr( TEXT("URL"), TEXT("Protocol") );
+	DefaultProtocolDescription	= GConfig->GetStr( TEXT("URL"), TEXT("ProtocolDescription") );
+	DefaultName					= GConfig->GetStr( TEXT("URL"), TEXT("Name") );
+	DefaultMap					= GConfig->GetStr( TEXT("URL"), TEXT("Map") );
+	DefaultLocalMap				= GConfig->GetStr( TEXT("URL"), TEXT("LocalMap") );
+	DefaultHost					= GConfig->GetStr( TEXT("URL"), TEXT("Host") );
+	DefaultPortal				= GConfig->GetStr( TEXT("URL"), TEXT("Portal") );
+	DefaultMapExt				= GConfig->GetStr( TEXT("URL"), TEXT("MapExt") );
+	DefaultSaveExt				= GConfig->GetStr( TEXT("URL"), TEXT("SaveExt") );
+	DefaultPort					= appAtoi( GConfig->GetStr( TEXT("URL"), TEXT("Port") ) );
+
+	unguard;
+}
+void FURL::StaticExit()
+{
+	guard(FURL::StaticExit);
+
+	DefaultProtocol				= TEXT("");
+	DefaultProtocolDescription	= TEXT("");
+	DefaultName					= TEXT("");
+	DefaultMap					= TEXT("");
+	DefaultLocalMap				= TEXT("");
+	DefaultHost					= TEXT("");
+	DefaultPortal				= TEXT("");
+	DefaultMapExt				= TEXT("");
+	DefaultSaveExt				= TEXT("");
 
 	unguard;
 }
@@ -51,13 +67,16 @@ ENGINE_API FArchive& operator<<( FArchive& Ar, FURL& U )
 	unguard;
 }
 
-template FArchive& operator<<( FArchive& Ar, TArray<char>& );
+// FIXME: Tim, what is this unimplemented declaration doing here?
+#ifdef _MSC_VER
+template FArchive& operator<<( FArchive& Ar, TArray<TCHAR>& );
+#endif
 
 /*-----------------------------------------------------------------------------
 	Internal.
 -----------------------------------------------------------------------------*/
 
-static UBOOL ValidNetChar( const char* c )
+static UBOOL ValidNetChar( const TCHAR* c )
 {
 	if( appStrchr(c,' ') )
 		return 0;
@@ -72,7 +91,7 @@ static UBOOL ValidNetChar( const char* c )
 //
 // Constuct a purely default, local URL from an optional filename.
 //
-FURL::FURL( const char* LocalFilename )
+FURL::FURL( const TCHAR* LocalFilename )
 :	Protocol	( DefaultProtocol )
 ,	Host		( DefaultHost )
 ,	Map			( LocalFilename ? LocalFilename : DefaultMap )
@@ -83,9 +102,19 @@ FURL::FURL( const char* LocalFilename )
 {}
 
 //
+// Helper function.
+//
+TCHAR* appStrchr( TCHAR* Src, TCHAR A, TCHAR B )
+{
+	TCHAR* AA = appStrchr( Src, A );
+	TCHAR* BB = appStrchr( Src, B );
+	return (AA && (!BB || AA<BB)) ? AA : BB;
+}
+
+//
 // Construct a URL from text and an optional relative base.
 //
-FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
+FURL::FURL( FURL* Base, const TCHAR* TextURL, ETravelType Type )
 :	Protocol	( DefaultProtocol )
 ,	Host		( DefaultHost )
 ,	Map			( DefaultMap )
@@ -98,7 +127,7 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 	check(TextURL);
 
 	// Make a copy.
-	char Temp[1024], *URL=Temp;
+	TCHAR Temp[1024], *URL=Temp;
 	appStrncpy( Temp, TextURL, ARRAY_COUNT(Temp) );
 
 	// Copy Base.
@@ -117,10 +146,10 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 		for( INT i=0; i<Base->Op.Num(); i++ )
 		{
 			if
-			(	appStricmp(*Base->Op(i),"PUSH")!=0
-			&&	appStricmp(*Base->Op(i),"POP" )!=0
-			&&	appStricmp(*Base->Op(i),"PEER")!=0
-			&&	appStricmp(*Base->Op(i),"LOAD")!=0 )
+			(	appStricmp(*Base->Op(i),TEXT("PUSH"))!=0
+			&&	appStricmp(*Base->Op(i),TEXT("POP" ))!=0
+			&&	appStricmp(*Base->Op(i),TEXT("PEER"))!=0
+			&&	appStricmp(*Base->Op(i),TEXT("LOAD"))!=0 )
 				new(Op)FString(Base->Op(i));
 		}
 	}
@@ -130,49 +159,50 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 		URL++;
 
 	// Options.
-	char* s = appStrchr(URL,'?');
+	TCHAR* s = appStrchr(URL,'?','#');
 	if( s )
 	{
+		TCHAR OptionChar=*s, NextOptionChar=0;
 		*s++ = 0;
 		do
 		{
-			char* t = appStrchr(s,'?');
+			TCHAR* t = appStrchr(s,'?','#');
 			if( t )
+			{
+				NextOptionChar = *t;
 				*t++ = 0;
+			}
 			if( !ValidNetChar( s ) )
 			{
 				*this = FURL();
 				Valid = 0;
 				return;
 			}
-			AddOption( s );
+			if( OptionChar=='?' )
+				AddOption( s );
+			else
+				Portal = s;
 			s = t;
+			OptionChar = NextOptionChar;
 		} while( s );
-	}
-
-	// Portal.
-	s = appStrchr(URL,'#');
-	if( s )
-	{
-		*s++ = 0;
-		char* t = appStrchr(s,'?');
-		if( t )
-		{
-			*t++ = 0;
-			URL = t;
-		}
-		if( !ValidNetChar( s ) )
-		{
-			*this = FURL();
-			Valid = 0;
-			return;
-		}
-		Portal = s;
 	}
 
 	// Handle pure filenames.
 	UBOOL FarHost=0;
-	if( appStrlen(URL)<2 || !appIsAlpha(URL[0]) || URL[1]!=':' )
+	UBOOL FarMap=0;
+	if( appStrlen(URL)>2 && URL[1]==':' )
+	{
+		// Pure filename.
+		Protocol = DefaultProtocol;
+		Host = DefaultHost;
+		Map = URL;
+		Portal = DefaultPortal;
+		URL = NULL;
+		FarHost = 1;
+		FarMap = 1;
+		Host = TEXT("");
+	}
+	else
 	{
 		// Parse protocol.
 		if
@@ -180,7 +210,7 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 		&&	(appStrchr(URL,':')>URL+1)
 		&&	(appStrchr(URL,'.')==NULL || appStrchr(URL,':')<appStrchr(URL,'.')) )
 		{
-			char* s  = URL;
+			TCHAR* s = URL;
 			URL      = appStrchr(URL,':');
 			*URL++   = 0;
 			Protocol = s;
@@ -197,22 +227,22 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 				return;
 			}
 			FarHost = 1;
-			Host = "";
+			Host = TEXT("");
 		}
 
 		// Parse optional host name and port.
-		const char* Dot = appStrchr(URL,'.');
+		const TCHAR* Dot = appStrchr(URL,'.');
 		if
 		(	(Dot)
 		&&	(Dot-URL>0)
-		&&	(appStrnicmp( Dot+1,*DefaultMapExt,  DefaultMapExt .Length() )!=0 || appIsAlnum(Dot[DefaultMapExt .Length()+1]) )
-		&&	(appStrnicmp( Dot+1,*DefaultSaveExt, DefaultSaveExt.Length() )!=0 || appIsAlnum(Dot[DefaultSaveExt.Length()+1]) ) )
+		&&	(appStrnicmp( Dot+1,*DefaultMapExt,  DefaultMapExt .Len() )!=0 || appIsAlnum(Dot[DefaultMapExt .Len()+1]) )
+		&&	(appStrnicmp( Dot+1,*DefaultSaveExt, DefaultSaveExt.Len() )!=0 || appIsAlnum(Dot[DefaultSaveExt.Len()+1]) ) )
 		{
-			char* s = URL;
+			TCHAR* s = URL;
 			URL     = appStrchr(URL,'/');
 			if( URL )
 				*URL++ = 0;
-			char* t = appStrchr(s,':');
+			TCHAR* t = appStrchr(s,':');
 			if( t )
 			{
 				// Port.
@@ -223,27 +253,56 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 			if( appStricmp(*Protocol,*DefaultProtocol)==0 )
 				Map = DefaultMap;
 			else
-				Map = "";
+				Map = TEXT("");
 			FarHost = 1;
 		}
 	}
 
-	// Parse optional map, portal and options.
-	UBOOL FarMap=0;
-	if( URL )
+	// Copy existing options which aren't in current URL	
+	if( Type==TRAVEL_Absolute && Base && IsInternal())
 	{
-		// Map.
-		if( appStrlen(URL)>0 )
+		for( INT i=0; i<Base->Op.Num(); i++ )
 		{
-			FarMap = 1;
+			if
+			(	appStrnicmp(*Base->Op(i),TEXT("Name="),5)==0
+			||	appStrnicmp(*Base->Op(i),TEXT("Team=" ),5)==0
+			||	appStrnicmp(*Base->Op(i),TEXT("Class="),6)==0
+			||	appStrnicmp(*Base->Op(i),TEXT("Skin="),5)==0 
+			||	appStrnicmp(*Base->Op(i),TEXT("Face="),5)==0 
+			||	appStrnicmp(*Base->Op(i),TEXT("Voice="),6 )==0 
+			||	appStrnicmp(*Base->Op(i),TEXT("OverrideClass="),14)==0 )
+			{
+				TCHAR OptName[100];
+				TCHAR *Pos;
 
+				Pos = appStrchr( *Base->Op(i), '=');
+				if(Pos)
+					appStrncpy(	OptName, *Base->Op(i), Pos - *Base->Op(i) + 1);
+				else
+					appStrcpy( OptName, *Base->Op(i) );
+							
+				if( !appStrcmp( GetOption( OptName, TEXT("")), TEXT("") ) )
+				{
+					debugf( TEXT("URL: Adding default option %s"), *Base->Op(i) );
+					new(Op)FString( Base->Op(i) );
+				}
+			}
+		}
+	}
+
+	// Parse optional map and teleporter.
+	if( URL && *URL )
+	{
+		if(IsInternal())
+		{
 			// Portal.
-			char* t = appStrchr(URL,'/');
+			FarMap = 1;
+			TCHAR* t = appStrchr(URL,'/');
 			if( t )
 			{
 				// Trailing slash.
 				*t++ = 0;
-				char* u = appStrchr(t,'/');
+				TCHAR* u = appStrchr(t,'/');
 				if( u )
 				{
 					*u++ = 0;
@@ -258,12 +317,12 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 				// Portal name.
 				Portal = t;
 			}
-
-			// Map.
-			Map = URL;
 		}
-	}
 
+		// Map.
+		Map = URL;
+	}
+	
 	// Validate everything.
 	if
 	(	!ValidNetChar(*Protocol  )
@@ -288,41 +347,51 @@ FURL::FURL( FURL* Base, const char* TextURL, ETravelType Type )
 //
 // Convert this URL to text.
 //
-void FURL::String( FString& Result, UBOOL FullyQualified ) const
+FString FURL::String( UBOOL FullyQualified ) const
 {
 	guard(FURL::String);
+	FString Result;
 
 	// Emit protocol.
 	if( Protocol!=DefaultProtocol || FullyQualified )
 	{
-		Result.Appendf( "%s", *Protocol );
-		Result.Appendf( ":" );
+		Result += Protocol;
+		Result += TEXT(":");
 		if( Host!=DefaultHost )
-			Result.Appendf( "//" );
+			Result += TEXT("//");
 	}
 
 	// Emit host.
 	if( Host!=DefaultHost || Port!=DefaultPort )
 	{
-		Result.Appendf( "%s", *Host );
+		Result += Host;
 		if( Port!=DefaultPort )
 		{
-			Result.Appendf( ":" );
-			Result.Appendf( "%i", Port );
+			Result += TEXT(":");
+			Result += FString::Printf( TEXT("%i"), Port );
 		}
-		Result.Appendf( "/" );
+		Result += TEXT("/");
 	}
 
 	// Emit map.
-	if( Map.Length() )
-		Result.Appendf( "%s", *Map );
+	if( Map )
+		Result += Map;
 
 	// Emit options.
 	for( INT i=0; i<Op.Num(); i++ )
 	{
-		Result.Appendf( "?"         );
-		Result.Appendf( "%s", *Op(i) );
+		Result += TEXT("?");
+		Result += Op(i);
 	}
+
+	// Emit portal.
+	if( Portal )
+	{
+		Result += TEXT("#");
+		Result += Portal;
+	}
+
+	return Result;
 	unguard;
 }
 
@@ -350,18 +419,18 @@ UBOOL FURL::IsInternal() const
 UBOOL FURL::IsLocalInternal() const
 {
 	guard(FURL::IsLocalInternal);
-	return IsInternal() && Host.Length()==0;
+	return IsInternal() && Host.Len()==0;
 	unguard;
 }
 
 //
 // Add a unique option to the URL, replacing any existing one.
 //
-void FURL::AddOption( const char* Str )
+void FURL::AddOption( const TCHAR* Str )
 {
 	guard(FURL::AddOption);
-	int Match = appStrchr(Str,'=') ? appStrchr(Str,'=')+1-Str : appStrlen(Str)+1;
-	int i;
+	INT Match = appStrchr(Str,'=') ? appStrchr(Str,'=')+1-Str : appStrlen(Str)+1;
+	INT i;
 	for( i=0; i<Op.Num(); i++ )
 		if( appStrnicmp( *Op(i), Str, Match )==0 )
 			break;
@@ -371,13 +440,13 @@ void FURL::AddOption( const char* Str )
 }
 
 //
-// Parse options from the profile.
+// Load URL from config.
 //
-void FURL::GetConfigOptions( const char* Section, const char* Filename )
+void FURL::LoadURLConfig( const TCHAR* Section, const TCHAR* Filename )
 {
-	guard(FURL::GetConfigOptions);
-	char Text[32767], *Ptr=Text;
-	GetConfigSection( Section, Text, ARRAY_COUNT(Text) );
+	guard(FURL::LoadURLConfig);
+	TCHAR Text[32767], *Ptr=Text;
+	GConfig->GetSection( Section, Text, ARRAY_COUNT(Text), Filename );
 	while( *Ptr )
 	{
 		AddOption( Ptr );
@@ -387,26 +456,21 @@ void FURL::GetConfigOptions( const char* Section, const char* Filename )
 }
 
 //
-// Persist one of this URL's options into a config section: the write counterpart of GetConfigOptions.
-// `UGameEngine::Init` reads [DefaultPlayer] into DefaultURL; APlayerPawn::execUpdateURL writes an option back.
+// Save URL to config.
 //
-void FURL::SaveURLConfig( const char* Section, const char* Item, const char* Filename ) const
+void FURL::SaveURLConfig( const TCHAR* Section, const TCHAR* Item, const TCHAR* Filename ) const
 {
 	guard(FURL::SaveURLConfig);
 	for( INT i=0; i<Op.Num(); i++ )
 	{
-		char Temp[1024];
-		appStrncpy( Temp, *Op(i), ARRAY_COUNT(Temp) );
-		char* Value = appStrstr( Temp, "=" );
-		if( !Value )
-			continue;
-		*Value++ = 0;
-		if( appStricmp( Temp, Item )==0 )
+		TCHAR Temp[1024];
+		appStrcpy( Temp, *Op(i) );
+		TCHAR* Value = appStrchr(Temp,'=');
+		if( Value )
 		{
-			// Filename NULL means the default ini (FConfigCache::FindConfig substitutes DefaultIni, Unreal.ini).
-			// This engine reads no User.ini.
-			debugf( NAME_Log, "[ufront/profile] persist [%s] %s=%s -> %s", Section, Temp, Value, Filename ? Filename : "the default ini" );
-			SetConfigString( Section, Temp, Value, Filename );
+			*Value++ = 0;
+			if( appStricmp(Temp,Item)==0 )
+				GConfig->SetString( Section, Temp, Value, Filename );
 		}
 	}
 	unguard;
@@ -415,10 +479,10 @@ void FURL::SaveURLConfig( const char* Section, const char* Item, const char* Fil
 //
 // See if the URL contains an option string.
 //
-UBOOL FURL::HasOption( const char* Test ) const
+UBOOL FURL::HasOption( const TCHAR* Test ) const
 {
 	guard(FURL::HasOption);
-	for( int i=0; i<Op.Num(); i++ )
+	for( INT i=0; i<Op.Num(); i++ )
 		if( appStricmp( *Op(i), Test )==0 )
 			return 1;
 	return 0;
@@ -428,10 +492,10 @@ UBOOL FURL::HasOption( const char* Test ) const
 //
 // Return an option if it exists.
 //
-const char* FURL::GetOption( const char* Match, const char* Default ) const
+const TCHAR* FURL::GetOption( const TCHAR* Match, const TCHAR* Default ) const
 {
 	guard(FURL::GetOption);
-	for( int i=0; i<Op.Num(); i++ )
+	for( INT i=0; i<Op.Num(); i++ )
 		if( appStrnicmp( *Op(i), Match, appStrlen(Match) )==0 )
 			return *Op(i) + appStrlen(Match);
 	return Default;

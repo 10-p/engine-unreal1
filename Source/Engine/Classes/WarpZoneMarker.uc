@@ -1,8 +1,8 @@
 //=============================================================================
 // WarpZoneMarker.
 //=============================================================================
-class WarpZoneMarker expands NavigationPoint
-	intrinsic;
+class WarpZoneMarker extends NavigationPoint
+	native;
 
 var WarpZoneInfo markedWarpZone;
 

@@ -16,7 +16,6 @@ const char* GValue;
 
 
 // Misc.
-extern CORE_API FGlobalPlatform GTempPlatform;
 UEngine* Engine;
 
 /*-----------------------------------------------------------------------------
@@ -40,7 +39,7 @@ void UEditorEngine::NotifyDestroy( void* Src )
 void UEditorEngine::NotifyPreChange( void* Src )
 {
 	guard(UEditorEngine::NotifyPreChange);
-	Trans->Begin( Level, "Edit Properties" );
+	Trans->Begin( TEXT("Edit Properties") );
 	unguard;
 }
 
@@ -82,7 +81,7 @@ void UEditorEngine::UpdatePropertiesWindows()
 	unguard;
 }
 
-UBOOL UEditorEngine::HookExec( const char* Cmd, FOutputDevice* Out )
+UBOOL UEditorEngine::HookExec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UEditorEngine::HookExec);
 	return 0;

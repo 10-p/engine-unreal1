@@ -1,34 +1,44 @@
 /*=============================================================================
 	AActor.h.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 	// Constructors.
+	AActor() {}
+	void Destroy();
 
 	// UObject interface.
-	void ProcessEvent( UFunction* Function, void* Parms );
+	virtual INT* GetOptimizedRepList( BYTE* InDefault, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map );
+	virtual UBOOL ShouldDoScriptReplication() {return 1;}
+	void ProcessEvent( UFunction* Function, void* Parms, void* Result=NULL );
 	void ProcessState( FLOAT DeltaSeconds );
 	UBOOL ProcessRemoteFunction( UFunction* Function, void* Parms, FFrame* Stack );
+	void ProcessDemoRecFunction( UFunction* Function, void* Parms, FFrame* Stack );
 	void Serialize( FArchive& Ar );
 	void InitExecution();
 	void PostEditChange();
+	void PostLoad();
 
 	// AActor interface.
-	inline class APlayerPawn* GetPlayerPawn() const;
-	inline class ULevel* GetLevel() const;
-	inline UBOOL IsPlayer() const;
-	inline UBOOL IsOwnedBy( const AActor *TestOwner ) const;
-	FLOAT WorldLightRadius() const {return 25.0 * ((int)LightRadius+1);}
+	class ULevel* GetLevel() const;
+	class APlayerPawn* GetPlayerPawn() const;
+	UBOOL IsPlayer() const;
+	UBOOL IsOwnedBy( const AActor *TestOwner ) const;
 	FLOAT WorldSoundRadius() const {return 25.0 * ((int)SoundRadius+1);}
 	FLOAT WorldVolumetricRadius() const {return 25.0 * ((int)VolumeRadius+1);}
-	inline UBOOL IsBlockedBy( const AActor* Other ) const;
-	inline UBOOL IsInZone( const AZoneInfo* Other ) const;
-	inline UBOOL IsBasedOn( const AActor *Other ) const;
+	UBOOL IsBlockedBy( const AActor* Other ) const;
+	UBOOL IsInZone( const AZoneInfo* Other ) const;
+	UBOOL IsBasedOn( const AActor *Other ) const;
+	virtual FLOAT GetNetPriority( AActor* Sent, FLOAT Time, FLOAT Lag );
+	virtual FLOAT WorldLightRadius() const {return 25.0 * ((int)LightRadius+1);}
 	virtual UBOOL Tick( FLOAT DeltaTime, enum ELevelTick TickType );
 	virtual void PostEditMove() {}
 	virtual void PreRaytrace() {}
 	virtual void PostRaytrace() {}
 	virtual void Spawned() {}
+	virtual void PreNetReceive();
+	virtual void PostNetReceive();
+	virtual UTexture* GetSkin( INT Index );
 	virtual FCoords ToLocal() const
 	{
 		return GMath.UnitCoords / Rotation / Location;
@@ -42,30 +52,34 @@
 		return Clamp( 1.0 - LifeSpan / GetClass()->GetDefaultActor()->LifeSpan, 0.0, 1.0 );
 	}
 	FVector GetCylinderExtent() const {return FVector(CollisionRadius,CollisionRadius,CollisionHeight);}
-	inline AActor* GetTopOwner();
+	AActor* GetTopOwner();
 	UBOOL IsPendingKill() {return bDeleteMe;}
 
 	// AActor collision functions.
-	inline UPrimitive* GetPrimitive() const;
+	UPrimitive* GetPrimitive() const;
 	UBOOL IsOverlapping( const AActor *Other ) const;
 
 	// AActor general functions.
 	void BeginTouch(AActor *Other);
 	void EndTouch(AActor *Other, UBOOL NoNotifySelf);
 	void SetOwner( AActor *Owner );
-	inline UBOOL IsBrush()       const;
-	inline UBOOL IsStaticBrush() const;
-	inline UBOOL IsMovingBrush() const;
-	inline UBOOL IsAnimating()   const {
-		return ( (AnimSequence != NAME_None) &&
-			((AnimFrame>=0) ? (AnimRate!=0.0) : (TweenRate!=0.0)) );}
-	void SetCollision( UBOOL NewCollideActors, UBOOL NewBlockActors, UBOOL NewBlockPlayers );
+	UBOOL IsBrush()       const;
+	UBOOL IsStaticBrush() const;
+	UBOOL IsMovingBrush() const;
+	UBOOL IsAnimating() const
+	{
+		return
+			(AnimSequence!=NAME_None)
+		&&	(AnimFrame>=0 ? AnimRate!=0.0 : TweenRate!=0.0);
+	}
+	void SetCollision( UBOOL NewCollideActors, UBOOL NewBlockActors, UBOOL NewBlockPlayers);
 	void SetCollisionSize( FLOAT NewRadius, FLOAT NewHeight );
 	void SetBase(AActor *NewBase, int bNotifyActor=1);
-	inline FRotator GetViewRotation();
+	FRotator GetViewRotation();
 
 	// AActor audio.
 	void MakeSound( USound *Sound, FLOAT Radius=0.f, FLOAT Volume=1.f, FLOAT Pitch=1.f );
+	void CheckHearSound(APawn* Hearer, INT Id, USound* Sound, FVector Parameters, FLOAT RadiusSquared);
 
 	// Physics functions.
 	void setPhysics(BYTE NewPhysics, AActor *NewFloor = NULL);
@@ -78,7 +92,26 @@
 	void physRolling(FLOAT deltaTime, INT Iterations);
 	void physicsRotation(FLOAT deltaTime);
 	int fixedTurn(int current, int desired, int deltaRate); 
-	void TwoWallAdjust(FVector &DesiredDir, FVector &Delta, FVector &HitNormal, FVector &OldHitNormal, FLOAT HitTime);
+	inline void TwoWallAdjust(FVector &DesiredDir, FVector &Delta, FVector &HitNormal, FVector &OldHitNormal, FLOAT HitTime)
+	{
+		guard(AActor::TwoWallAdjust);
+
+		if ((OldHitNormal | HitNormal) <= 0) //90 or less corner, so use cross product for dir
+		{
+			FVector NewDir = (HitNormal ^ OldHitNormal);
+			NewDir = NewDir.SafeNormal();
+			Delta = (Delta | NewDir) * (1.0 - HitTime) * NewDir;
+			if ((DesiredDir | Delta) < 0)
+				Delta = -1 * Delta;
+		}
+		else //adjust to new wall
+		{
+			Delta = (Delta - HitNormal * (Delta | HitNormal)) * (1.0 - HitTime); 
+			if ((Delta | DesiredDir) <= 0)
+				Delta = FVector(0,0,0);
+		}
+		unguard;
+	}
 	void physPathing(FLOAT DeltaTime);
 	void physMovingBrush(FLOAT DeltaTime);
 	void physTrailer(FLOAT DeltaTime);
@@ -86,21 +119,12 @@
 
 	// AI functions.
 	void CheckNoiseHearing(FLOAT Loudness);
+	int TestCanSeeMe(APlayerPawn *Viewer);
 
-	// Intrinsics.
-	INTRINSIC(execRotationConst)
-	INTRINSIC(execVectorConst)
-	INTRINSIC(execStringToVector)
-	INTRINSIC(execStringToRotation)
-	INTRINSIC(execVectorToBool)
-	INTRINSIC(execVectorToString)
-	INTRINSIC(execVectorToRotation)
-	INTRINSIC(execRotationToBool)
-	INTRINSIC(execRotationToVector)
-	INTRINSIC(execRotationToString)
-	INTRINSIC(execPollSleep)
-	INTRINSIC(execPollFinishAnim)
-	INTRINSIC(execPollFinishInterpolation)
+	// Natives.
+	DECLARE_FUNCTION(execPollSleep)
+	DECLARE_FUNCTION(execPollFinishAnim)
+	DECLARE_FUNCTION(execPollFinishInterpolation)
 
 /*-----------------------------------------------------------------------------
 	The End.

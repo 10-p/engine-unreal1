@@ -2,15 +2,18 @@
 // Bitmap: An abstract bitmap.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Bitmap expands Object
-	intrinsic;
+class Bitmap extends Object
+	native
+	noexport;
 
 // Texture format.
 var const enum ETextureFormat
 {
 	TEXF_P8,
 	TEXF_RGB32,
-	TEXF_MAX
+	TEXF_RGB64,
+	TEXF_DXT1,
+	TEXF_RGB24
 } Format;
 
 // Palette.
@@ -26,11 +29,6 @@ var const int   InternalTime[2];
 
 defaultproperties
 {
-	MipMult=1
-	Diffuse=1
-	Specular=1
-	Scale=1
-	Friction=1
 	MipZero=(R=64,G=128,B=64,A=0)
 	MaxColor=(R=255,G=255,B=255,A=255)
 }

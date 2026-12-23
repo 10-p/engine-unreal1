@@ -1,8 +1,8 @@
 //=============================================================================
 // InventorySpot.
 //=============================================================================
-class InventorySpot expands NavigationPoint
-	intrinsic;
+class InventorySpot extends NavigationPoint
+	native;
 
 var Inventory markedItem;
 

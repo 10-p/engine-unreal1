@@ -1,12 +1,13 @@
 /*=============================================================================
 	UnRender.cpp: Main Unreal rendering functions and pipe
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
 #include "RenderPrivate.h"
+#include "UnNet.h"
 
 /*-----------------------------------------------------------------------------
 	Globals.
@@ -46,7 +47,10 @@ FSceneNode* GFrame;
 FBspNode*   GNodes;
 FBspSurf*   GSurfs;
 FVert*      GVerts;
-FVector*    GPoints;
+TArray<FVector>* GPoints;
+#if defined(LEGEND) //LEGEND
+INT			GLODActorLights;
+#endif
 
 /*-----------------------------------------------------------------------------
 	URender init & exit.
@@ -61,8 +65,8 @@ URender::URender()
 
 	// Validate stuff.
 	if(sizeof(*this)!=GetClass()->GetPropertiesSize())
-		appErrorf( "Render size mismatch: C=%i U=%i", sizeof(*this), GetClass()->GetPropertiesSize() );
-	check((INT)FBspNode::MAX_NODE_VERTICES<=(INT)FPoly::MAX_VERTICES);
+		appErrorf( TEXT("Render size mismatch: C=%i U=%i"), sizeof(*this), GetClass()->GetPropertiesSize() );
+	check((INT) FBspNode::MAX_NODE_VERTICES<=(INT) FPoly::MAX_VERTICES);
 	check(sizeof(FVector)==12);
 	check(sizeof(FRotator)==12);
 	check(sizeof(FCoords)==48);
@@ -73,9 +77,9 @@ URender::URender()
 //
 // Static class initializer.
 //
-void URender::InternalClassInitializer( UClass* Class )
+void URender::StaticConstructor()
 {
-	guard(URender::InternalClassInitializer);
+	guard(URender::StaticConstructor);
 	unguard;
 }
 
@@ -87,6 +91,15 @@ void URender::Init( UEngine* InEngine )
 {
 	guard(URender::Init);
 
+	// Init subsystems.
+#ifdef PLATFORM_LOW_MEMORY
+	GDynMem.Init( 32768 );
+	GSceneMem.Init( 32768 );
+#else
+	GDynMem.Init( 65536 );
+	GSceneMem.Init( 32768 );
+#endif
+
 	// Call base.
 	URenderBase::Init( InEngine );
 
@@ -96,11 +109,16 @@ void URender::Init( UEngine* InEngine )
 	// Init.
 	NumDynLightSurfs  = 0;
 	NumDynLightLeaves = 0;
+	GlobalMeshLOD     = 1.f;
+	GlobalShapeLOD    = 1.f;
+	GlobalShapeLODAdjust    = 1.f;
+	ShapeLODMode      = 1;
+	ShapeLODFix       = 1.f;
 
 	// Allocate rendering stuff.
-	PointCache		= new FStampedPoint [MAX_POINTS];
-	DynamicsCache   = new FDynamicsCache[MAX_NODES];
-	appMemset( DynamicsCache, 0, MAX_NODES * sizeof(FDynamicsCache) );
+	PointCache		= new(TEXT("FStampedPoint" ))FStampedPoint[MAX_POINTS];
+	DynamicsCache   = new(TEXT("FDynamicsCache"))FDynamicsCache[MAX_NODES];
+	appMemzero( DynamicsCache, MAX_NODES * sizeof(FDynamicsCache) );
 
 	GCache.Flush();
 
@@ -110,12 +128,15 @@ void URender::Init( UEngine* InEngine )
 	VectorMem.Init( 16384 );
 
 	// Init stats.
-	STAT(appMemset(&GStat,0,sizeof(GStat));)
+	STAT(appMemzero(&GStat,sizeof(GStat));)
+#if defined(LEGEND) //LEGEND
+	GLODActorLights = 0;
+#endif
 
 	// Light manager.
 	GLightManager->Init();
 
-	debugf( NAME_Init, "Rendering initialized" );
+	debugf( NAME_Init, TEXT("Rendering initialized") );
 	unguard;
 }
 
@@ -126,6 +147,9 @@ void URender::Destroy()
 {
 	guard(URender::Destroy);
 
+	GDynMem.Exit();
+	GSceneMem.Exit();
+
 	delete PointCache;
 	delete DynamicsCache;
 	if( SurfLights ) appFree(SurfLights);
@@ -134,9 +158,56 @@ void URender::Destroy()
 	GLightManager->Exit();
 	VectorMem.Exit();
 
-	debugf( NAME_Exit, "Rendering shut down" );
+	debugf( NAME_Exit, TEXT("Rendering shut down") );
 
-	URenderBase::Destroy();
+	Super::Destroy();
+	unguard;
+}
+
+//
+// Precache.
+//
+void URender::Precache( UViewport* Viewport )
+{
+	guard(URender::Precache);
+	for( TObjectIterator<UModel> ItM; ItM; ++ItM )
+	{
+		for( INT i=0; i<ItM->Surfs.Num(); i++ )
+		{
+			UTexture* It = ItM->Surfs(i).Texture;
+			if( It )
+			{
+				guard(LevelTexture);
+				//oldver: Since some Unreal 1 textures were imported without masking,
+				// we must fix them up here.
+				DWORD Flags = ItM->Surfs(i).PolyFlags&(PF_Masked|PF_NoSmooth);
+				if( Flags )
+				{
+					ItM->Surfs(i).Texture->PolyFlags |= Flags;
+				}
+				if( !It->bParametric )
+				{
+					FTextureInfo T;
+					It->Lock( T, Viewport->LastUpdateTime, -1, Viewport->RenDev );
+					Viewport->RenDev->PrecacheTexture( T, It->PolyFlags );
+					It->Unlock( T );
+				}
+				unguardf((TEXT("(%s)"),It->GetPathName()));
+			}
+		}
+	}
+	for( TObjectIterator<UTexture> It; It; ++It )
+	{
+		if( !It->bParametric )
+		{
+			guard(NormalTexture);
+			FTextureInfo T;
+			It->Lock( T, Viewport->LastUpdateTime, -1, Viewport->RenDev );
+			Viewport->RenDev->PrecacheTexture( T, It->PolyFlags );
+			It->Unlock( T );
+			unguardf((TEXT("(%s)"),It->GetPathName()));
+		}
+	}
 	unguard;
 }
 
@@ -144,71 +215,121 @@ void URender::Destroy()
 	URender Stats display.
 -----------------------------------------------------------------------------*/
 
-enum {STAT_Y = 16};
-
 void URender::DrawStats( FSceneNode* Frame )
 {
 	guard(URender::DrawStats);
-	ThisEndTime      = appCycles();
-	DWORD FrameTime  = ThisEndTime - LastEndTime;
-	DWORD RenderTime = ThisEndTime - ThisStartTime;
-	char TempStr[256];
+	EndTime          = appSeconds();
+	DOUBLE FrameTime  = EndTime - LastEndTime;
+	DOUBLE RenderTime = EndTime - StartTime;
+	TCHAR TempStr[256];
 
+	Frame->Viewport->Canvas->Color = FColor(255,255,255);
 	if( FpsStats )
 	{
-		INT XL,YL;
-		appSprintf
+		Frame->Viewport->Canvas->CurX=0;
+		Frame->Viewport->Canvas->CurY=Frame->Y-10;
+		Frame->Viewport->Canvas->WrappedPrintf
 		(
-			TempStr,
-			"Frame=%05.1f MSEC Render=%05.1f MSEC Nodes=%03i Polys=%03i",
-			GSecondsPerCycle*1000 * FrameTime,
-			GSecondsPerCycle*1000 * RenderTime,
+			Frame->Viewport->Canvas->SmallFont,
+			1,
+			TEXT("Frame=%05.1f MSEC Render=%05.1f MSEC Nodes=%03i Polys=%03i"),
+			1000.0 * FrameTime,
+			1000.0 * RenderTime,
 			NodesDraw,
 			PolysDraw
 		);
-		Frame->Viewport->Canvas->StrLen( Frame->Viewport->Canvas->SmallFont, XL, YL, TempStr );
-		INT Y=Frame->Y;
-		Frame->Viewport->Canvas->Printf( Frame->Viewport->Canvas->SmallFont, (Frame->X-XL)/2, Y-YL-2, "%s", TempStr );
 	}
 #if STATS
-	INT	StatYL=0;
+	Frame->Viewport->Canvas->CurX=0;
+	Frame->Viewport->Canvas->CurY=16;
 	if( GlobalStats )
 	{
-		ShowStat( Frame, StatYL, "GLOBAL:" );
+		ShowStat( Frame, TEXT("GLOBAL:") );
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"  FRAME=%04.1f: GAME=%04.1f CLI=%04.1f BLIT=%04.1f PLAT=%04.1f",
-			GSecondsPerCycle*1000 * FrameTime,
+			TEXT("  FRAME=%04.1f: GAME=%04.1f CLI=%04.1f BLIT=%04.1f PLAT=%04.1f"),
+			1000*FrameTime,
 			GSecondsPerCycle*1000 * Engine->GameCycles,
-			GSecondsPerCycle*1000 * (Engine->ClientCycles-Frame->Viewport->Client->DrawCycles),
-			GSecondsPerCycle*1000 * Frame->Viewport->Client->DrawCycles,
-			GSecondsPerCycle*1000 * Abs((INT)FrameTime - (INT)Engine->TickCycles)
+			GSecondsPerCycle*1000 * (Engine->ClientCycles-Frame->Viewport->GetOuterUClient()->DrawCycles),
+			GSecondsPerCycle*1000 * Frame->Viewport->GetOuterUClient()->DrawCycles,
+			1000*Abs(FrameTime - GSecondsPerCycle*Engine->TickCycles)
 		);
-		Frame->Viewport->Actor->XLevel->GetStats( TempStr );
-		ShowStat( Frame, StatYL, "  %s", TempStr );
+		Frame->Viewport->Actor->GetLevel()->GetStats( TempStr );
+		ShowStat( Frame, TEXT("  %s"), TempStr );
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"  RENDER=%04.1f MESH=%04.1f POLYV=%04.1f ILLUM=%04.1f OCC=%04.1f FILT=%04.1f EX=%04.1f",
-			GSecondsPerCycle*1000 * RenderTime,
+			TEXT("  RENDER=%04.1f MESH=%04.1f POLYV=%04.1f ILLUM=%04.1f OCC=%04.1f FILT=%04.1f EX=%04.1f DECAL=%04.1f DECALCLIP=%04.1f DECAL#=%d"),
+			1000 * RenderTime,
 			GSecondsPerCycle*1000 * GStat.MeshTime,
 			GSecondsPerCycle*1000 * GStat.PolyVTime,
 			GSecondsPerCycle*1000 * GStat.IllumTime,
 			GSecondsPerCycle*1000 * GStat.OcclusionTime,
 			GSecondsPerCycle*1000 * GStat.FilterTime,
-			GSecondsPerCycle*1000 * GStat.ExtraTime
+			GSecondsPerCycle*1000 * GStat.ExtraTime,
+			GSecondsPerCycle*1000 * GStat.DecalTime,
+			GSecondsPerCycle*1000 * GStat.DecalClipTime,
+			GStat.DecalCount
 		);
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT(" ") );
 	}
+	static UBOOL OldNetStats=0;
+	if( NetStats )
+	{
+		UNetConnection* Conn;
+		if( ( Frame->Level->NetDriver && (Conn=Frame->Level->NetDriver->ServerConnection)!=NULL ) ||
+			( Frame->Level->DemoRecDriver && (Conn=Frame->Level->DemoRecDriver->ServerConnection)!=NULL )
+		)
+		{
+			INT ChCount=0;
+			for( INT i=0; i<UNetConnection::MAX_CHANNELS; i++ )
+				ChCount += (Conn->Channels[i]!=NULL);
+			ShowStat( Frame, TEXT("NET (IN/OUT):") );
+			ShowStat( Frame, TEXT("  % 4i          Ping"),          (INT)(1000.0*Conn->BestLag));
+			ShowStat( Frame, TEXT("  % 4i          Channels"),      (INT)ChCount );
+			ShowStat( Frame, TEXT("  % 4i    % 4i  Unordered/Sec"), (INT)Conn->InOrder, (INT)Conn->OutOrder );
+			ShowStat( Frame, TEXT(" % 4i%%   % 4i%%  Packet Loss"), (INT)Conn->InLoss, (INT)Conn->OutLoss );
+			ShowStat( Frame, TEXT("% 6i  % 6i  Packets/Sec"),       (INT)Conn->InPackets, (INT)Conn->OutPackets );
+			ShowStat( Frame, TEXT("% 6i  % 6i  Bunches/Sec"),       (INT)Conn->InBunches, (INT)Conn->OutBunches );
+			ShowStat( Frame, TEXT("% 6i%s % 6i%s Bytes/Sec"),       (INT)Conn->InRate,  Conn->InRate *0.95>Conn->CurrentNetSpeed ? "*" : " ", (INT)Conn->OutRate, Conn->OutRate*0.95>Conn->CurrentNetSpeed ? "*" : " " );
+			ShowStat( Frame, TEXT("% 6i  % 6i  %sSpeed"),           (INT)Conn->CurrentNetSpeed, (INT)Conn->CurrentNetSpeed, (Frame->Level->NetDriver && Frame->Level->NetDriver->ServerConnection->URL.HasOption(TEXT("LAN"))) ? TEXT("Lan") : TEXT("Net") );
+			ShowStat( Frame, TEXT(" ") );
+			static DOUBLE SavedTime=0.0;
+			if( SavedTime!=Conn->StatUpdateTime )
+			{
+				SavedTime = Conn->StatUpdateTime;
+				if( !OldNetStats )
+				{
+					debugf( TEXT("Ping  Ch Loss IRate ORate IBnch OBnch  IPkt  OPkt ILoss OLoss") );
+					debugf( TEXT("---- --- ---- ----- ----- ----- ----- ----- ----- ----- -----") );
+				}
+				debugf
+				(
+					TEXT("% 4i % 3i % 3i%% % 5i % 5i % 5i % 5i % 5i % 5i % 5i % 5i"),
+					(INT)(1000.0*Conn->BestLag),
+					(INT)ChCount,
+					(INT)Conn->InLoss,
+					(INT)Conn->InRate,
+					(INT)Conn->OutRate,
+					(INT)Conn->InBunches,
+					(INT)Conn->OutBunches,
+					(INT)Conn->InPackets,
+					(INT)Conn->OutPackets,
+					(INT)Conn->InLoss,
+					(INT)Conn->OutLoss
+				);
+			}
+		}
+	}
+	OldNetStats = NetStats;
 	if( HardwareStats )
 	{
-		ShowStat( Frame, StatYL, "HARDWARE:" );
+		ShowStat( Frame, TEXT("HARDWARE:") );
 		Frame->Viewport->RenDev->GetStats( TempStr );
-		ShowStat( Frame, StatYL, "  %s", TempStr );
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT("  %s"), TempStr );
+		ShowStat( Frame, TEXT(" ") );
+		Frame->Viewport->RenDev->DrawStats( Frame );
 	}
 	if( PolyVStats )
 	{
@@ -221,12 +342,11 @@ void URender::DrawStats( FSceneNode* Frame )
 	}
 	if( MeshStats )
 	{
-		ShowStat( Frame, StatYL, "MESH: %04.1f", GSecondsPerCycle*1000 * GStat.MeshTime );
+		ShowStat( Frame, TEXT("MESH: %04.1f"), GSecondsPerCycle*1000 * GStat.MeshTime );
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"  GetFrame=%04.1f Process=%04.1f LightSet=%04.1f Light=%04.1f",
+			TEXT("  GetFrame=%04.1f Process=%04.1f LightSet=%04.1f Light=%04.1f"),
 			GSecondsPerCycle*1000 * GStat.MeshGetFrameTime,
 			GSecondsPerCycle*1000 * GStat.MeshProcessTime,
 			GSecondsPerCycle*1000 * GStat.MeshLightSetupTime,
@@ -235,8 +355,7 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"  Sub=%04.1f Clip=%04.1f Tmap=%04.1f",
+			TEXT("  Sub=%04.1f Clip=%04.1f Tmap=%04.1f"),
 			GSecondsPerCycle*1000 * GStat.MeshSubTime,
 			GSecondsPerCycle*1000 * GStat.MeshClipTime,
 			GSecondsPerCycle*1000 * GStat.MeshTmapTime
@@ -244,8 +363,7 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"  MeshCount=%i MeshPolyCount=%i MeshSubCount=%i MeshLights=%i MeshVtrics=%i VertLights=%i",
+			TEXT("  MeshCount=%i MeshPolyCount=%i MeshSubCount=%i MeshLights=%i MeshVtrics=%i VertLights=%i"),
 			GStat.MeshCount,
 			GStat.MeshPolyCount,
 			GStat.MeshSubCount,
@@ -253,7 +371,17 @@ void URender::DrawStats( FSceneNode* Frame )
 			GStat.MeshVtricCount,
 			GStat.MeshVertLightCount
 		);
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT(" ") );
+#if defined(LEGEND) //LEGEND
+		// actor mesh lighting stats (LOD actor lighting)
+		ShowStat
+		(
+			Frame,
+			TEXT("  LODActorLights=%i"),
+			GLODActorLights
+		);
+		ShowStat( Frame, TEXT(" ") );
+#endif
 	}
 	if( ActorStats )
 	{
@@ -272,13 +400,12 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"Zones: Visible=%i/%i Reject=%i",
+			TEXT("Zones: Visible=%i/%i Reject=%i"),
 			GStat.VisibleZones,
 			GStat.NumZones,
 			GStat.MaskRejectZones
 		);
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT(" ") );
 	}
 	if( LightStats )
 	{
@@ -288,15 +415,13 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"Occlusion=%04.1f:",
+			TEXT("Occlusion=%04.1f:"),
 			GSecondsPerCycle*1000 * GStat.OcclusionTime
 		);
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"   Clip=%04.1f Raster=%04.1f Span=%04.1f Visit=%i/%i Points=%i",
+			TEXT("   Clip=%04.1f Raster=%04.1f Span=%04.1f Visit=%i/%i Points=%i"),
 			GSecondsPerCycle*1000 * GStat.ClipTime,
 			GSecondsPerCycle*1000 * GStat.RasterTime,
 			GSecondsPerCycle*1000 * GStat.SpanTime,
@@ -307,8 +432,7 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"   Transform=%i Clip=%i Raster=%i RasterAccept=%i DrawNodes=%i",
+			TEXT("   Transform=%i Clip=%i Raster=%i RasterAccept=%i DrawNodes=%i"),
 			GStat.NumTransform,
 			GStat.NumClip,
 			GStat.NumRasterPolys+GStat.NumRasterBoxReject,
@@ -318,8 +442,7 @@ void URender::DrawStats( FSceneNode* Frame )
 		ShowStat
 		(
 			Frame,
-			StatYL,
-			"   BoxTime=%04.1f BoxChecks=%i BoxBacks=%i BoxIn=%i BoxOutPyr=%i BoxSpanOcc=%i",
+			TEXT("   BoxTime=%04.1f BoxChecks=%i BoxBacks=%i BoxIn=%i BoxOutPyr=%i BoxSpanOcc=%i"),
 			GSecondsPerCycle*1000 * GStat.BoxTime,
 			GStat.BoxChecks,
 			GStat.BoxBacks,
@@ -327,24 +450,24 @@ void URender::DrawStats( FSceneNode* Frame )
 			GStat.BoxOutOfPyramid,
 			GStat.BoxSpanOccluded
 		);
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT(" ") );
 	}
 	if( GameStats )
 	{
-		ShowStat( Frame, StatYL, "GAME:" );
-		Frame->Viewport->Actor->XLevel->GetStats( TempStr );
-		ShowStat( Frame, StatYL, "   %s", TempStr );
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT("GAME:") );
+		Frame->Viewport->Actor->GetLevel()->GetStats( TempStr );
+		ShowStat( Frame, TEXT("   %s"), TempStr );
+		ShowStat( Frame, TEXT(" ") );
 	}
 	if( SoftStats )
 	{
 	}
 	if( CacheStats )
 	{
-		ShowStat( Frame, StatYL, "CACHE:" );
+		ShowStat( Frame, TEXT("CACHE:") );
 		GCache.Status( TempStr );
-		ShowStat( Frame, StatYL, "   %s", TempStr );
-		ShowStat( Frame, StatYL, "" );
+		ShowStat( Frame, TEXT("   %s"), TempStr );
+		ShowStat( Frame, TEXT(" ") );
 	}
 #endif // STATS
 	unguard;
@@ -353,16 +476,13 @@ void URender::DrawStats( FSceneNode* Frame )
 //
 // Show one statistic and update the pointer.
 //
-void URender::ShowStat( FSceneNode* Frame, INT& StatYL, const char* Fmt, ... )
+void URender::ShowStat( FSceneNode* Frame, const TCHAR* Fmt, ... )
 {
-	char TempStr[4096];
-	GET_VARARGS(TempStr,Fmt);
+	TCHAR TempStr[4096];
+	GET_VARARGS( TempStr, ARRAY_COUNT(TempStr), Fmt );
 
 	guard(URender::ShowStat);
-	INT XL, YL;
-	Frame->Viewport->Canvas->Printf( Frame->Viewport->Canvas->SmallFont, 8, STAT_Y + StatYL, "%s", TempStr );
-    Frame->Viewport->Canvas->StrLen( Frame->Viewport->Canvas->SmallFont, XL, YL, " " );
-	StatYL += YL;
+	Frame->Viewport->Canvas->WrappedPrintf( Frame->Viewport->Canvas->SmallFont, 0, TEXT(" %s\n"), TempStr );
 	unguard;
 }
 
@@ -378,16 +498,10 @@ void URender::PreRender( FSceneNode* Frame )
 {
 	guard(URender::PreRender);
 
-	// Set math to low precision.
-	appEnableFastMath(1);
-
-	// Tick stuff.
-	GRandoms->Tick( Frame->Viewport->Actor->XLevel->GetLevelInfo()->TimeSeconds );
-
 	// Init stats.
-	STAT(appMemset(&GStat,0,sizeof(GStat)));
-	LastEndTime   = ThisEndTime;
-	ThisStartTime = appCycles();
+	STAT(appMemzero(&GStat,sizeof(GStat)));
+	LastEndTime = EndTime;
+	StartTime   = appSeconds();
 
 	// Init counts.
 	NodesDraw		= 0;
@@ -396,8 +510,49 @@ void URender::PreRender( FSceneNode* Frame )
 	// Bump the iteration count.
 	Mark = FMemMark(GMem);
 
+	// Set math to low precision.
+	appEnableFastMath(1);
+
+	// Tick stuff.
+	GRandoms->Tick( Frame->Viewport->Actor->GetLevel()->GetLevelInfo()->TimeSeconds );
+
 	unguard;
 }
+
+#if defined(LEGEND) //LEGEND
+static void ComputeActorMeshLighting( FSceneNode* Frame )
+{
+	// default properties stored in ZoneInfo.uc
+	INT MinActorLights = 6;
+	INT MaxActorLights = 6;
+	INT MinLODPolys = 1000;
+	INT MaxLODPolys = 5000;
+
+	// extract min/max lighting properties from the current zone (clamp to required limits)
+	AZoneInfo* ZoneInfo = Frame->Viewport->Actor->Region.Zone;
+	check( ZoneInfo != NULL );
+	check( ZoneInfo->MinLightCount > 0 );
+	check( ZoneInfo->MaxLightCount > 0 );
+	MinActorLights = Max( (INT)ZoneInfo->MinLightCount, 1 );
+	MaxActorLights = Min( (INT)ZoneInfo->MaxLightCount, 16 );
+	if( MinActorLights > MaxActorLights )
+	{
+		MinActorLights = MaxActorLights;
+	}
+	MinLODPolys = ZoneInfo->MinLightingPolyCount;
+	MaxLODPolys = ZoneInfo->MaxLightingPolyCount;
+
+	// interpolate between the min/max actor lights and min/max polys (clamped to min/max actor lights)
+	if( GStat.MeshPolyCount > MaxLODPolys )
+		GLODActorLights = MinActorLights;
+	else if( GStat.MeshPolyCount < MinLODPolys )
+		GLODActorLights = MaxActorLights;
+	else
+		GLODActorLights = ( MaxActorLights - MinActorLights ) 
+			* ( (FLOAT)( MaxLODPolys - GStat.MeshPolyCount ) / ( MaxLODPolys - MinLODPolys ) ) 
+			+ MinActorLights;
+}
+#endif
 
 //
 // Clean up after rendering a frame.
@@ -406,12 +561,17 @@ void URender::PostRender( FSceneNode* Frame )
 {
 	guard(URender::PostRender);
 
+#if defined(LEGEND) //LEGEND
+	ComputeActorMeshLighting( Frame );
+#endif
+
+	// Restore default precision.
+	appEnableFastMath(0);
+
 	// Draw whatever stats were requested.
 	if( Frame->Viewport->Actor->RendMap==REN_Polys || Frame->Viewport->Actor->RendMap==REN_PolyCuts || Frame->Viewport->Actor->RendMap==REN_DynLight || Frame->Viewport->Actor->RendMap==REN_PlainTex )
 		DrawStats( Frame );
 
-	// Restore default precision.
-	appEnableFastMath(0);
 	unguard;
 }
 
@@ -422,38 +582,86 @@ void URender::PostRender( FSceneNode* Frame )
 //
 // Execute a command line.
 //
-UBOOL URender::Exec(const char *Cmd,FOutputDevice *Out)
+UBOOL URender::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(URender::Exec);
-	const char* Str = Cmd;
-
-	if( ParseCommand(&Str,"STAT") )
+	const TCHAR* Str = Cmd;
+	if( ParseCommand(&Str,TEXT("STAT")) )
 	{
-		if( ParseCommand(&Str,"Fps"         ) ) FpsStats       ^= 1;
-		if( ParseCommand(&Str,"Global"      ) ) GlobalStats    ^= 1;
-		if( ParseCommand(&Str,"Mesh"        ) ) MeshStats      ^= 1;
-		if( ParseCommand(&Str,"Actor"       ) ) ActorStats     ^= 1;
-		if( ParseCommand(&Str,"Filter"      ) ) FilterStats    ^= 1;
-		if( ParseCommand(&Str,"Reject"      ) ) RejectStats    ^= 1;
-		if( ParseCommand(&Str,"Span"        ) ) SpanStats      ^= 1;
-		if( ParseCommand(&Str,"Zone"        ) ) ZoneStats      ^= 1;
-		if( ParseCommand(&Str,"Light"       ) ) LightStats     ^= 1;
-		if( ParseCommand(&Str,"Occlusion"   ) ) OcclusionStats ^= 1;
-		if( ParseCommand(&Str,"Game"        ) ) GameStats      ^= 1;
-		if( ParseCommand(&Str,"Soft"        ) ) SoftStats      ^= 1;
-		if( ParseCommand(&Str,"Cache"       ) ) CacheStats     ^= 1;
-		if( ParseCommand(&Str,"PolyV"       ) ) PolyVStats     ^= 1;
-		if( ParseCommand(&Str,"PolyC"       ) ) PolyCStats     ^= 1;
-		if( ParseCommand(&Str,"Illum"       ) ) IllumStats     ^= 1;
-		if( ParseCommand(&Str,"Hardware"    ) ) HardwareStats  ^= 1;
+		if( ParseCommand(&Str,TEXT("Net"         )) ) NetStats       ^= 1;
+		if( ParseCommand(&Str,TEXT("Fps"         )) ) FpsStats       ^= 1;
+		if( ParseCommand(&Str,TEXT("Global"      )) ) GlobalStats    ^= 1;
+		if( ParseCommand(&Str,TEXT("Mesh"        )) ) MeshStats      ^= 1;
+		if( ParseCommand(&Str,TEXT("Actor"       )) ) ActorStats     ^= 1;
+		if( ParseCommand(&Str,TEXT("Filter"      )) ) FilterStats    ^= 1;
+		if( ParseCommand(&Str,TEXT("Reject"      )) ) RejectStats    ^= 1;
+		if( ParseCommand(&Str,TEXT("Span"        )) ) SpanStats      ^= 1;
+		if( ParseCommand(&Str,TEXT("Zone"        )) ) ZoneStats      ^= 1;
+		if( ParseCommand(&Str,TEXT("Light"       )) ) LightStats     ^= 1;
+		if( ParseCommand(&Str,TEXT("Occlusion"   )) ) OcclusionStats ^= 1;
+		if( ParseCommand(&Str,TEXT("Game"        )) ) GameStats      ^= 1;
+		if( ParseCommand(&Str,TEXT("Soft"        )) ) SoftStats      ^= 1;
+		if( ParseCommand(&Str,TEXT("Cache"       )) ) CacheStats     ^= 1;
+		if( ParseCommand(&Str,TEXT("PolyV"       )) ) PolyVStats     ^= 1;
+		if( ParseCommand(&Str,TEXT("PolyC"       )) ) PolyCStats     ^= 1;
+		if( ParseCommand(&Str,TEXT("Illum"       )) ) IllumStats     ^= 1;
+		if( ParseCommand(&Str,TEXT("Hardware"    )) ) HardwareStats  ^= 1;
 		return 1;
 	}
-	else if( ParseCommand(&Str,"REND") )
+	else if( ParseCommand(&Str,TEXT("REND")) )
 	{
-		if      (ParseCommand(&Str,"LEAK"))			LeakCheck		^= 1;
-		else if (ParseCommand(&Str,"T"))			Toggle			^= 1;
+		if      (ParseCommand(&Str,TEXT("LEAK")))	  LeakCheck		 ^= 1;
+		else if (ParseCommand(&Str,TEXT("T")))		  Toggle		 ^= 1;
 		else return 0;
-		Out->Log( "Rendering option recognized" );
+		Ar.Log( TEXT("Rendering option recognized") );
+		return 1;
+	}
+	else if( ParseCommand(&Str,TEXT("TLOD")) )
+	{
+		if( !appStrcmp(Str, TEXT("")) )
+		{
+			Ar.Logf( TEXT("%f"), (FLOAT)GlobalMeshLOD );
+			return 1;
+		}
+		if( appAtof(Str)>0 )
+			GlobalMeshLOD = appAtof(Str);
+		Ar.Logf( TEXT("Global mesh texture LOD distance %f"), (FLOAT)GlobalMeshLOD );
+		return 1;
+	}
+	else if( ParseCommand(&Str,TEXT("MLOD")) )
+	{
+		if( !appStrcmp(Str, TEXT("")) )
+		{
+			Ar.Logf( TEXT("%f"), (FLOAT)GlobalShapeLOD );
+			return 1;
+		}
+		if( appAtof(Str)>0 )
+			GlobalShapeLOD = appAtof(Str);
+		Ar.Logf( TEXT("Global mesh shape LOD distance %f"), (FLOAT)GlobalShapeLOD );
+		return 1;
+	}
+	else if( ParseCommand(&Str,TEXT("MLMODE")) )
+	{
+		if( !appStrcmp(Str, TEXT("")) )
+		{
+			Ar.Logf( TEXT("%i"), (INT)ShapeLODMode );
+			return 1;
+		}
+		if( appAtoi(Str)>=0 )
+			ShapeLODMode = appAtoi(Str);
+		Ar.Logf( TEXT("Shape LOD draw mode %i"), (INT)ShapeLODMode );
+		return 1;
+	}
+	else if( ParseCommand(&Str,TEXT("MLFIX")) )
+	{
+		if( !appStrcmp(Str, TEXT("")) )
+		{
+			Ar.Logf( TEXT("%f"), (FLOAT)ShapeLODFix );
+			return 1;
+		}
+		if( appAtof(Str)>=0 )
+			ShapeLODFix = appAtof(Str);
+		Ar.Logf( TEXT("Shape LOD scaling fixed at %f"), (FLOAT)ShapeLODFix );
 		return 1;
 	}
 	else return 0; // Not executed
@@ -487,6 +695,7 @@ static void Pipe( FTransform& Result, const FSceneNode* Frame, const FVector& In
 	+	OutYMaxTab [ClipYP < 0.0]);
 	if( !Result.Flags )
 	{
+	
 		Result.RZ      = Frame->Proj.Z / Result.Point.Z;
 		Result.ScreenX = Result.Point.X * Result.RZ + Frame->FX15;
 		Result.ScreenY = Result.Point.Y * Result.RZ + Frame->FY15;
@@ -498,6 +707,439 @@ static void Pipe( FTransform& Result, const FSceneNode* Frame, const FVector& In
 // Clipping helper.
 //
 static FLOAT Dot[FBspNode::MAX_FINAL_VERTICES];
+
+/*-----------------------------------------------------------------------------
+	3DNow! code.
+-----------------------------------------------------------------------------*/
+#if ASM3DNOW
+
+#pragma warning( disable : 4799 )
+#pragma pack( 8 )
+
+#define MAKE_FP(Val) *((FLOAT *)&(Val))
+#define MAKE_DWORD(Val) *((DWORD *)&(Val))
+
+static inline void TransformAndComputeOutcodeAndProject
+(
+	FTransform*			OutPoint,
+	const FVector&		InPoint,
+	const FSceneNode*	Frame
+)
+{
+	// Unions containing QWORDS are used here so the compiler will align them properly.
+	static union
+	{
+		DWORD d[2];
+		double q;
+	} Negator={0x80000000,0x80000000},PlusMask={FVF_OutXMax,FVF_OutYMax},MinusMask={FVF_OutXMin,FVF_OutYMin};
+	__asm
+	{
+		mov		ebx,InPoint
+		mov		ecx,Frame
+		mov		edx,OutPoint
+
+		// Approx 27 clocks.
+		movq	mm0,[ebx]FVector.X					// mm0=Y|X, mm2=Yo|Xo
+		movq	mm2,[ecx]FSceneNode.Coords.Origin.X
+		movd	mm1,[ebx]FVector.Z					// mm1=0|Z, mm3=0|Zo
+		movd	mm3,[ecx]FSceneNode.Coords.Origin.Z
+		pfsub	(m0,m2)								// mm0=Y'|X', mm4=Yz|Xz
+		movq	mm4,[ecx]FSceneNode.Coords.ZAxis.X
+		pfsub	(m1,m3)								// mm1=0 |Z', mm5=0 |Zz
+		movd	mm5,[ecx]FSceneNode.Coords.ZAxis.Z
+		pfmul	(m4,m0)								// mm4=YzY'|XzX', mm6=Yx|Xx
+		movq	mm6,[ecx]FSceneNode.Coords.XAxis.X
+		pfmul	(m5,m1)								// mm5=0   |ZzZ', mm7=0 |Zx
+		movd	mm7,[ecx]FSceneNode.Coords.XAxis.Z		
+		pfmul	(m6,m0)								// mm6=YxY'|XxX', mm2=Yy|Xy
+		movq	mm2,[ecx]FSceneNode.Coords.YAxis.X
+		pfmul	(m7,m1)								// mm7=0   |ZxZ', mm3=0 |Zy
+		movd	mm3,[ecx]FSceneNode.Coords.YAxis.Z
+		pfmul	(m2,m0)								// mm2=YyY'|XyX', mm4=ZzZ'|YzY'+XzX'
+		pfacc	(m4,m5)
+		pfmul	(m3,m1)								// mm3=0   |ZyZ', mm6=ZxZ'|YxY'+XxX'
+		pfacc	(m6,m7)
+		pfacc	(m4,m4)								// mm4=Z"|Z", mm0=Ym|Xm
+		movq	mm0,[ecx]FSceneNode.PrjXM		
+		pfacc	(m2,m3)								// mm2=ZyZ'|YyY'+XyX', mm1=Yp|Xp
+		movq	mm1,[ecx]FSceneNode.PrjXP
+		pfmul	(m0,m4)								// mm0=YmZ"|XmZ", mm5=0x80000000|0x80000000
+		movq	mm5,Negator
+		pfmul	(m1,m4)								// mm1=YpZ"|XpZ", mm7=+Mask
+		movq	mm7,PlusMask
+		pxor	mm0,mm5								// mm0=-YmZ"|-XmZ", mm3=-Mask
+		movq	mm3,MinusMask
+		pfacc	(m6,m2)								// mm6=Y"|X", save Z"
+		movd	[edx]FOutVector.Point.Z,mm4
+		pfrcp	(m4,m4)								// mm4=1/Z"|1/Z", mm5=0|Zp
+		movd	mm5,[ecx]FSceneNode.Proj.Z
+		pfcmpge	(m1,m6)								// mm1=+ClipVal, mm2=FY15 | FX15
+		movq	mm2,[ecx]FSceneNode.FX15
+		pfcmpgt	(m0,m6)								// mm0=+ClipVal, save Y"|X"
+		movq	[edx]FOutVector.Point.X,mm6
+		punpckldq mm5,mm5							// mm5=Zp|Zp, mm1=Y+c|X+c
+		pandn	mm1,mm7
+		pfmul	(m5,m4)								// mm5=Zp1/Z"|Zp1/Z", mm0=Y-c|X-c
+		pand	mm0,mm3								
+		por		mm0,mm1								// mm0=Yc|Xc, mm1=Yc|Xc
+		movq	mm1,mm0
+		pfmul	(m6,m5)								// mm6=Zp1/Z"Y"|Zp1/Z"X", mm0=0|Yc
+		psrlq	mm0,32								
+		movd	[edx]FTransform.RZ,mm5				// Save 1/Z", mm0=Clip Flag
+		por		mm0,mm1								
+		pfadd	(m6,m2)								// mm6=ScreenY|ScreenX, save flags
+		movd	[edx]FOutVector.Flags,mm0			
+		pf2id	(m3,m6)								// mm3=IntY|IntX, Save ScreenY|ScreenX
+		movq	[edx]FTransform.ScreenX,mm6			
+		psrlq	mm3,32								// mm3=0|IntY, Save IntY
+		movd	[edx]FTransform.IntY,mm3			
+	}
+}
+
+//
+// K6 3D assembler version of:
+//			for( INT i=0; i<NumPts; i++ )
+//				Dot[i] = Frame->PrjXM * Pts[i]->Point.Z + Pts[i]->Point.X;
+//
+static inline void SetXMinDotVals( FSceneNode* Frame, INT NumPts, FTransform** Pts )
+{
+	__asm
+	{
+		// Get ready for loop
+		mov		eax,offset Dot
+		mov		ebx,Frame
+		mov		ecx,NumPts
+		mov		edx,Pts
+		movd	mm0,[ebx]FSceneNode.PrjXM
+		cmp		ecx,0
+		jz		Done
+TopLoop:
+		// Do: Dot[i] = Frame->PrjXM * Pts[i]->Point.Z + Pts[i]->Point.X;
+		mov		edi,[edx]	// Get ptr to Pt
+		movd	mm1,[edi]FOutVector.Point.Z
+		movd	mm2,[edi]FOutVector.Point.X
+		pfmul	(m1,m0)
+		pfadd	(m2,m1)
+		movd	[eax],mm2
+
+		// Loop
+		add		edx,4
+		add		eax,4
+		loop	TopLoop	
+Done:	
+	}
+}
+
+//
+// K6 3D assembler version of:
+//			for( INT i=0; i<NumPts; i++ )
+//				Dot[i] = Frame->PrjXP * Pts[i]->Point.Z - Pts[i]->Point.X;
+//
+static inline void SetXMaxDotVals( FSceneNode* Frame, INT NumPts, FTransform** Pts )
+{
+	__asm
+	{
+		// Get ready for loop
+		mov		eax,offset Dot
+		mov		ebx,Frame
+		mov		ecx,NumPts
+		mov		edx,Pts
+		movd	mm0,[ebx]FSceneNode.PrjXP
+		cmp		ecx,0
+		jz		Done
+TopLoop:
+		// Do: Dot[i] = Frame->PrjXP * Pts[i]->Point.Z - Pts[i]->Point.X;
+		mov		edi,[edx]	// Get ptr to Pt
+		movd	mm1,[edi]FOutVector.Point.Z
+		movd	mm2,[edi]FOutVector.Point.X
+		pfmul	(m1,m0)
+		pfsubr	(m2,m1)
+		movd	[eax],mm2
+
+		// Loop
+		add		edx,4
+		add		eax,4
+		loop	TopLoop	
+Done:	
+	}
+}
+
+//
+// K6 3D assembler version of:
+//			for( INT i=0; i<NumPts; i++ )
+//				Dot[i] = Frame->PrjYM * Pts[i]->Point.Z + Pts[i]->Point.Y;
+//
+static inline void SetYMinDotVals( FSceneNode* Frame, INT NumPts, FTransform** Pts )
+{
+	__asm
+	{
+		// Get ready for loop
+		mov		eax,offset Dot
+		mov		ebx,Frame
+		mov		ecx,NumPts
+		mov		edx,Pts
+		movd	mm0,[ebx]FSceneNode.PrjYM
+		cmp		ecx,0
+		jz		Done
+TopLoop:
+		// Do: Dot[i] = Frame->PrjYM * Pts[i]->Point.Z + Pts[i]->Point.Y;
+		mov		edi,[edx]	// Get ptr to Pt
+		movd	mm1,[edi]FOutVector.Point.Z
+		movd	mm2,[edi]FOutVector.Point.Y
+		pfmul	(m1,m0)
+		pfadd	(m2,m1)
+		movd	[eax],mm2
+
+		// Loop
+		add		edx,4
+		add		eax,4
+		loop	TopLoop	
+Done:	
+	}
+}
+
+//
+// K6 3D assembler version of:
+//			for( INT i=0; i<NumPts; i++ )
+//				Dot[i] = Frame->PrjYP * Pts[i]->Point.Z - Pts[i]->Point.Y;
+//
+static inline void SetYMaxDotVals( FSceneNode* Frame, INT NumPts, FTransform** Pts )
+{
+	__asm
+	{
+		// Get ready for loop
+		mov		eax,offset Dot
+		mov		ebx,Frame
+		mov		ecx,NumPts
+		mov		edx,Pts
+		movd	mm0,[ebx]FSceneNode.PrjYP
+		cmp		ecx,0
+		jz		Done
+TopLoop:
+		// Do: Dot[i] = Frame->PrjYP * Pts[i]->Point.Z - Pts[i]->Point.Y;
+		mov		edi,[edx]	// Get ptr to Pt
+		movd	mm1,[edi]FOutVector.Point.Z
+		movd	mm2,[edi]FOutVector.Point.Y
+		pfmul	(m1,m0)
+		pfsubr	(m2,m1)
+		movd	[eax],mm2
+
+		// Loop
+		add		edx,4
+		add		eax,4
+		loop	TopLoop	
+Done:	
+	}
+}
+
+//
+// Routine to calculate intersection of two points against a clipping plane
+// and then project the resultant point.
+//
+static inline void IntersectAndProject
+(
+	FSceneNode*	Frame,
+	FTransform*	OutPoint,
+	FTransform*	InPoint1,
+	FTransform*	InPoint2,
+	DWORD		Dot1,
+	DWORD		Dot2)
+{
+	__asm
+	{
+		// Get pointers
+		mov		eax,InPoint1
+		mov		ebx,InPoint2
+
+		// Do intersect and project
+		movd	mm0,Dot1						// mm0=0|Dot1, mm1=0|Dot2
+		movd	mm1,Dot2
+		movd	mm2,[eax]FOutVector.Point.Z		// mm2=0|Z1, mm3=0|Z2
+		movd	mm3,[ebx]FOutVector.Point.Z
+		pfsubr	(m1,m0)							// mm1=0|Dot1-Dot2, mm4=Y1|X1
+		movq	mm4,[eax]FOutVector.Point.X
+		mov		ecx,Frame						// added - ecx=ptr to Frame, mm0=Dot1|Dot1
+		punpckldq mm0,mm0							
+		pfsub	(m3,m2)							// mm3=0|Z2-Z1, mm5=Y2|X2
+		movq	mm5,[ebx]FOutVector.Point.X
+		pfrcp	(m1,m1)							// mm1=1/(Dot1-Dot2), mm6=0|ProjZ
+		movd	mm6,[ecx]FSceneNode.Proj.Z
+		pfsub	(m5,m4)							// mm5=Y2-Y1|X2-X1, mm7=FY15|FX15
+		movq	mm7,[ecx]FSceneNode.FX15
+		pfmul	(m3,m0)							// mm3=0|(Z2-Z1)*Dot1, mm6=ProjZ|ProjZ
+		punpckldq mm6,mm6
+		pfmul	(m0,m1)							// mm0=Dot1/(Dot1-Dot2), mm3=0|Zs
+		pfmul	(m3,m1)
+		mov		edx,OutPoint					// added - Try and eat a bit of scheduler latency
+		pfmul	(m5,m0)							// mm5=Ys|Xs, mm2=0|Z'
+		pfadd	(m2,m3)
+		pfadd	(m4,m5)							// mm4=Y'|X', save Z'
+		movd	[edx]FOutVector.Point.Z,mm2		
+		pfrcp	(m1,m2)							// mm1=1/Z'|1/Z', save Y'|X'
+		movq	[edx]FOutVector.Point.X,mm4
+		pfmul	(m6,m1)							// mm6=ProjZ/Z'|ProjZ/Z', save mm6
+		movd	[edx]FTransform.RZ,mm6
+		// We have some scheduler stalls. Need some stuff to stick in here.
+		pfmul	(m6,m4)							// mm6=Y'ProjZ1/Z'|X'ProjZ1/Z', mm7=ScrY|ScrX
+		pfadd	(m7,m6)
+		movq	[edx]FTransform.ScreenX,mm7		// save ScrY|ScrX, mm0=Int(ScrY)|Int(ScrX)
+		pf2id	(m0,m7)
+		psrlq	mm0,32							// mm0=0|Int(ScrY), save Int(ScrY)
+		movd	[edx]FTransform.IntY,mm0
+	}
+}
+
+static inline INT AMD3DClip( FTransform** Dest, FTransform** Src, INT SrcNum )
+{
+	INT DestNum=0;
+	for( INT i=0,j=SrcNum-1; i<SrcNum; j=i++ )
+	{
+		if( *(INT*)(Dot+j) >= 0 )
+		{
+			Dest[DestNum++] = Src[j];
+		}
+		if( (*(INT*)(Dot+j) ^ *(INT*)(Dot+i)) < 0 )
+		{
+			FTransform* T = Dest[DestNum++] = New<FTransform>( GDynMem );
+			IntersectAndProject( GFrame, T, Src[j], Src[i], MAKE_DWORD(Dot[j]), MAKE_DWORD(Dot[i]) );
+		}
+	}
+	return DestNum;
+}
+
+//
+// Transform and clip a polygon.
+//
+inline INT URender::AMD3DClipBspSurf( INT iNode, FTransform**& Result )
+{
+	guard(URender::AMD3DClipBspSurf);
+	static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
+
+	// Transform.
+	STAT(GStat.NumTransform++);
+	FBspNode* Node		= &GNodes[iNode];
+	INT       NumPts    = Node->NumVertices;
+	FVert*	  VertPool	= &GVerts[Node->iVertPool];
+	BYTE      Outcode   = FVF_OutReject;
+	BYTE      AllCodes  = 0;
+
+	DoFemms();
+
+	for( INT i=0; i<NumPts; i++ )
+	{
+		INT pPoint = VertPool[i].pVertex;
+		FStampedPoint& S = PointCache[pPoint];
+		if( S.Stamp != Stamp )
+		{
+			S.Stamp = Stamp;
+			S.Point = new(VectorMem)FTransform;
+			TransformAndComputeOutcodeAndProject(S.Point,(*GPoints)(pPoint),GFrame);
+			STAT(GStat.NumPoints++);
+		}
+		LocalPts[i] = S.Point;
+		BYTE Flags  = S.Point->Flags; 
+		Outcode    &= Flags;
+		AllCodes   |= Flags;
+	}
+
+	if( Outcode )
+	{
+		DoFemms();
+		return 0;
+	}
+
+	// Clip.
+	STAT(GStat.NumClip++);
+	FTransform** Pts = LocalPts;
+	if( AllCodes )
+	{
+		if( AllCodes & FVF_OutXMin )
+		{
+			static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
+			SetXMinDotVals(GFrame,NumPts,Pts);
+			NumPts = AMD3DClip( LocalPts, Pts, NumPts );
+			if( !NumPts )
+			{
+				DoFemms();
+				return 0;
+			}
+			Pts = LocalPts;
+		}
+		if( AllCodes & FVF_OutXMax )
+		{
+			static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
+			SetXMaxDotVals(GFrame,NumPts,Pts);
+			NumPts = AMD3DClip( LocalPts, Pts, NumPts );
+			if( !NumPts )
+			{
+				DoFemms();
+				return 0;
+			}
+			Pts = LocalPts;
+		}
+		if( AllCodes & FVF_OutYMin )
+		{
+			static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
+			SetYMinDotVals(GFrame,NumPts,Pts);
+			NumPts = AMD3DClip( LocalPts, Pts, NumPts );
+			if( !NumPts )
+			{
+				DoFemms();
+				return 0;
+			}
+			Pts = LocalPts;
+		}
+		if( AllCodes & FVF_OutYMax )
+		{
+			static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
+			SetYMaxDotVals(GFrame,NumPts,Pts);
+			NumPts = AMD3DClip( LocalPts, Pts, NumPts );
+			if( !NumPts )
+			{
+				DoFemms();
+				return 0;
+			}
+			Pts = LocalPts;
+		}
+	}
+	if( MAKE_DWORD(GFrame->NearClip.W) != 0 )
+	{
+		UBOOL Clipped=0;
+		// Can't K63Dize this since it doesn't seem to be used so we can't test it.
+		DoFemms();
+		for( INT i=0; i<NumPts; i++ )
+		{
+			Dot[i] = GFrame->NearClip.PlaneDot(Pts[i]->Point);
+			Clipped |= (Dot[i]<0.0);
+		}
+		DoFemms();
+
+		if( Clipped )
+		{
+			static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
+			NumPts = AMD3DClip( LocalPts, Pts, NumPts );
+			if( !NumPts )
+			{
+				DoFemms();
+				return 0;
+			}
+			Pts = LocalPts;
+		}
+	}
+	Result = Pts;
+
+	DoFemms();
+
+	return NumPts;
+	unguard;
+}
+#pragma warning( disable : 4799 )
+#pragma pack( )
+
+#endif
+/*-----------------------------------------------------------------------------
+	Normal code.
+-----------------------------------------------------------------------------*/
 
 static inline INT Clip( FTransform** Dest, FTransform** Src, INT SrcNum )
 {
@@ -521,11 +1163,38 @@ static inline INT Clip( FTransform** Dest, FTransform** Src, INT SrcNum )
 	return DestNum;
 }
 
+static inline INT Clip( FTransTexture** Dest, FTransTexture** Src, INT SrcNum )
+{
+	INT DestNum=0;
+	for( INT i=0,j=SrcNum-1; i<SrcNum; j=i++ )
+	{
+		if( *(INT*)(Dot+j) >= 0 )
+		{
+			Dest[DestNum++] = Src[j];
+		}
+		if( (*(INT*)(Dot+j) ^ *(INT*)(Dot+i)) < 0 )
+		{
+			FTransTexture* T = Dest[DestNum++] = New<FTransTexture>( GDynMem );
+			FLOAT Alpha   = Dot[j] / (Dot[j]-Dot[i]);
+			T->Point.X    = Src[j]->Point.X + (Src[i]->Point.X-Src[j]->Point.X) * Alpha;
+			T->Point.Y    = Src[j]->Point.Y + (Src[i]->Point.Y-Src[j]->Point.Y) * Alpha;
+			T->Point.Z    = Src[j]->Point.Z + (Src[i]->Point.Z-Src[j]->Point.Z) * Alpha;
+			T->Project( GFrame );
+		}
+	}
+	return DestNum;
+}
+
 //
 // Transform and clip a polygon.
 //
 INT URender::ClipBspSurf( INT iNode, FTransform**& Result )
 {
+#if ASM3DNOW
+	if( GIs3DNow )
+		return AMD3DClipBspSurf( iNode, Result );
+#endif		
+
 	guard(URender::ClipBspSurf);
 	static FTransform* LocalPts[FBspNode::MAX_FINAL_VERTICES];
 
@@ -544,7 +1213,7 @@ INT URender::ClipBspSurf( INT iNode, FTransform**& Result )
 		{
 			S.Stamp = Stamp;
 			S.Point = new(VectorMem)FTransform;
-			Pipe( *S.Point, GFrame, GPoints[pPoint] );
+			Pipe( *S.Point, GFrame, (*GPoints)(pPoint) );
 			STAT(GStat.NumPoints++);
 		}
 		LocalPts[i] = S.Point;
@@ -634,6 +1303,14 @@ FSceneNode* URender::CreateMasterFrame( UViewport* Viewport, FVector Location, F
 {
 	guard(URender::CreateMasterFrame);
 
+	// Push memory.
+	if( ++SceneCount==1 )
+	{
+		MemMark   = FMemMark(GMem);
+		DynMark   = FMemMark(GDynMem);
+		SceneMark = FMemMark(GSceneMem);
+	}
+
 	// Set base info.
 	FSceneNode* Frame	= new(GSceneMem)FSceneNode;
 	Frame->Viewport		= Viewport;
@@ -641,7 +1318,7 @@ FSceneNode* URender::CreateMasterFrame( UViewport* Viewport, FVector Location, F
 	Frame->Y			= Viewport->SizeY;
 	Frame->XB			= 0;
 	Frame->YB			= 0;
-	Frame->Level		= Viewport->Actor->XLevel;
+	Frame->Level		= Viewport->Actor->GetLevel();
 	Frame->Parent		= NULL;
 	Frame->Sibling		= NULL;
 	Frame->Child		= NULL;
@@ -661,9 +1338,25 @@ FSceneNode* URender::CreateMasterFrame( UViewport* Viewport, FVector Location, F
 	Frame->ComputeRenderCoords( Location, Rotation );
 
 	// Compute zone.
-	Frame->ZoneNumber   = Viewport->Actor->XLevel->Model->PointRegion( Viewport->Actor->XLevel->GetLevelInfo(), Frame->Coords.Origin ).ZoneNumber;
+	Frame->ZoneNumber   = Viewport->Actor->GetLevel()->Model->PointRegion( Viewport->Actor->GetLevel()->GetLevelInfo(), Frame->Coords.Origin ).ZoneNumber;
 
 	return Frame;
+	unguard;
+}
+
+//
+// Finish rendering all scene nodes.
+//
+void URender::FinishMasterFrame()
+{
+	guard(URender::FinishMasterFrame);
+	if( --SceneCount==0 )
+	{
+		MemMark  .Pop();
+		DynMark  .Pop();
+		SceneMark.Pop();
+	}
+	check(SceneCount>=0);
 	unguard;
 }
 
@@ -755,20 +1448,21 @@ FSceneNode* URender::CreateChildFrame
 /*-----------------------------------------------------------------------------
 	World polygon rasterizer.
 -----------------------------------------------------------------------------*/
-
-// The per-scanline span table, indexed by scanline Y up to Viewport->SizeY (see SetupRaster) and shared by every
-// render device. Sized for 8K in any orientation (portrait 8K is 7680 tall) with margin; SetupRaster also clamps
-// EndY to this capacity, so no resolution can overflow it.
+// HackRaster is a per-scanline span table indexed by Viewport->SizeY (SetupRaster), shared by every render
+// device. Sized for 8K in any orientation; SetupRaster also clamps EndY to it. The Dreamcast keeps 480.
+#ifdef PLATFORM_DREAMCAST
+#define MAX_RASTER_Y 480
+#else
 #define MAX_RASTER_Y 8192
+#endif
 FRasterSpan HackRaster[MAX_RASTER_Y];//max y res MAX_RASTER_Y
 INT RasterStartY, RasterEndY, RasterStartX, RasterEndX;
 static UBOOL SetupRaster( FTransform** Pts, INT NumPts, FSpanBuffer* Span, INT EndY )
 {
 	guard(SetupRaster);
 
-	// Clamp to the span-table capacity so a very tall viewport cannot index HackRaster out of bounds. A no-op
-	// at every resolution up to MAX_RASTER_Y, 8K included.
-	EndY = Min( EndY, MAX_RASTER_Y - 1 );
+	// Clamp to the span-table capacity, so no viewport can index HackRaster out of bounds.
+	EndY = Min<INT>( EndY, MAX_RASTER_Y - 1 );
 
 	// Compute integer coords.
 	RasterStartY = RasterEndY = Pts[0]->IntY;
@@ -789,12 +1483,12 @@ static UBOOL SetupRaster( FTransform** Pts, INT NumPts, FSpanBuffer* Span, INT E
 	}
 	if( RasterStartY<0 || RasterEndY>EndY )
 	{
-		RasterStartY = Clamp( RasterStartY, 0, EndY );
-		RasterEndY   = Clamp( RasterEndY,   0, EndY );
+		RasterStartY = Clamp<INT>( RasterStartY, 0, EndY );
+		RasterEndY   = Clamp<INT>( RasterEndY,   0, EndY );
 		for( INT i=0; i<NumPts; i++ )
 		{
-			Pts[i]->IntY    = Clamp( Pts[i]->IntY, 0, EndY );
-			Pts[i]->ScreenY = Clamp( Pts[i]->IntY, 0, EndY );
+			Pts[i]->IntY    = Clamp<INT>( Pts[i]->IntY, 0, EndY );
+			Pts[i]->ScreenY = Clamp<INT>( Pts[i]->IntY, 0, EndY );
 		}
 	}
 
@@ -854,9 +1548,6 @@ void URender::GetVisibleSurfs( UViewport* Viewport, TArray<INT>& iSurfs )
 	for( INT i=0; i<6; i++ )
 	{
 		// Set up rendering.
-		FMemMark MemMark(GMem);
-		FMemMark DynMemMark(GDynMem);
-		FMemMark SceneMark(GSceneMem);
 		FMemMark VectorMark(VectorMem);
 		Viewport->Actor->ViewRotation
 		=	i==0 ? FRotator(0x4000,0     ,0)
@@ -875,9 +1566,7 @@ void URender::GetVisibleSurfs( UViewport* Viewport, TArray<INT>& iSurfs )
 			for( FBspDrawList* Draw=Frame->Draw[i]; Draw; Draw=Draw->Next )
 				iSurfs.AddUniqueItem( Draw->iSurf );
 		Viewport->RenDev->VolumetricLighting = SavedFogZone;
-		SceneMark.Pop();
-		MemMark.Pop();
-		DynMemMark.Pop();
+		FinishMasterFrame();
 		VectorMark.Pop();
 	}
 	unguard;
@@ -901,7 +1590,7 @@ UBOOL URender::BoundVisible
 {
 	guard(URender::BoundVisible);
 	STAT(GStat.BoxChecks++);
-	uclock(GStat.BoxTime);
+	STAT(clock(GStat.BoxTime));
 
 	FCoords		BoxDot[2];
 	FTransform	Pts[8], *Pt;
@@ -918,7 +1607,7 @@ UBOOL URender::BoundVisible
 		Project( Frame, Bound->Max, Result.MaxX, Result.MaxY, NULL );
 		if( Result.MinX > Result.MaxX ) Exchange( Result.MinX, Result.MaxX );
 		if( Result.MinY > Result.MaxY ) Exchange( Result.MinY, Result.MaxY );
-		uunclock(GStat.BoxTime);
+		STAT(unclock(GStat.BoxTime));
 		return Result.MaxX>0.0 && Result.MaxY>0.0 && Result.MinX<Frame->FX && Result.MinY<Frame->FY;
 	}
 
@@ -1041,7 +1730,7 @@ UBOOL URender::BoundVisible
 		Result.MaxY = Frame->FY;
 		Result.MinZ = 0;
 		STAT(GStat.BoxIn++);
-		uunclock(GStat.BoxTime);
+		STAT(unclock(GStat.BoxTime));
 		return 1;
 	}
 
@@ -1055,7 +1744,7 @@ UBOOL URender::BoundVisible
 			FLOAT Dot = Frame->ViewPlanes[i].PlaneDot(Center);
 			if( Dot<0.0 && Square(Dot)>RadiusSq )
 			{
-				uunclock(GStat.BoxTime);
+				unclock(GStat.BoxTime);
 				return 0;
 			}
 		}
@@ -1072,7 +1761,7 @@ UBOOL URender::BoundVisible
 	&&	BoxDot[1].ZAxis.X<0.0 && BoxDot[1].ZAxis.Y<0.0 && BoxDot[1].ZAxis.Z<0.0 )
 	{
 		STAT(GStat.BoxBacks++);
-		uunclock(GStat.BoxTime);
+		STAT(unclock(GStat.BoxTime));
 		return 0;
 	}
 
@@ -1112,7 +1801,7 @@ UBOOL URender::BoundVisible
 	{
 		// Invisible - pyramid reject.
 		STAT(GStat.BoxOutOfPyramid++;);
-		uunclock(GStat.BoxTime);
+		STAT(unclock(GStat.BoxTime));
 		return 0;
 	}
 
@@ -1135,20 +1824,20 @@ UBOOL URender::BoundVisible
 		if      ( BoxY < BoxMinY ) BoxMinY = BoxY;
 		else if ( BoxY > BoxMaxY ) BoxMaxY = BoxY;
 	}
-	Result.MinX  = ::Max(BoxMinX,0);
-	Result.MinY  = ::Max(BoxMinY,0);
-	Result.MaxX  = ::Min(BoxMaxX,Frame->X);
-	Result.MaxY  = ::Min(BoxMaxY,Frame->Y);
+	Result.MinX  = ::Max<INT>(BoxMinX,0);
+	Result.MinY  = ::Max<INT>(BoxMinY,0);
+	Result.MaxX  = ::Min<INT>(BoxMaxX,Frame->X);
+	Result.MaxY  = ::Min<INT>(BoxMaxY,Frame->Y);
 	Result.MinZ  = ::Max( BoxMinZ, 0.f );
 	if( !SpanBuffer || SpanBuffer->BoxIsVisible( BoxMinX, BoxMinY, BoxMaxX, BoxMaxY ) )
 	{
-		uunclock(GStat.BoxTime);
+		STAT(unclock(GStat.BoxTime));
 		return 1;
 	}
 	else
 	{
 		STAT(GStat.BoxSpanOccluded++);
-		uunclock(GStat.BoxTime);
+		STAT(unclock(GStat.BoxTime));
 		return 0;
 	}
 	unguard;
@@ -1214,48 +1903,10 @@ void URender::LeafVolumetricLighting( FSceneNode* Frame, UModel* Model, INT iLea
 	unguardSlow;
 }
 
-FVert* _Verts;
-FBspNode* _Nodes;
-void Traverse( FSceneNode* Frame, INT iNode )
-{
-	UModel*   Model   = Frame->Level->Model;
-	FBspNode* Node    = _Nodes+iNode;
-	INT       IsFront = Node->Plane.PlaneDot(Frame->Coords.Origin) > 0.0;
-	if( Node->iChild[IsFront] != INDEX_NONE )
-	{
-		Traverse( Frame, Node->iChild[IsFront] );
-	}
-	FBspNode* Plane;
-	for( INT iPlane=iNode; iPlane!=INDEX_NONE; iPlane=Plane->iPlane )
-	{
-		Plane = _Nodes+iPlane;
-		for( INT i=0; i<Plane->NumVertices; i++ )
-		{
-			INT pPoint = _Verts[Plane->iVertPool+i].pVertex;
-			URender::FStampedPoint& S = URender::PointCache[pPoint];
-			if( S.Stamp != URender::Stamp )
-			{
-				S.Stamp = URender::Stamp;
-				S.Point = New<FTransform>( URender::VectorMem );
-				Pipe( *S.Point, Frame, Model->Points->Element(pPoint) );
-				STAT(GStat.NumPoints++);
-			}
-			if( !S.Point->Flags )
-			{
-				INT X = Clamp( appFloor( S.Point->ScreenX ), 0, Frame->X-1 );
-				INT Y = Clamp( S.Point->IntY, 0, Frame->Y-1 );
-				*Frame->Screen(X,Y) = 0xfe;
-			}
-		}
-	}
-	if( Node->iChild[1-IsFront] != INDEX_NONE )
-		Traverse( Frame, Node->iChild[1-IsFront] );	
-}
-
 void URender::OccludeBsp( FSceneNode* Frame )
 {
 	UModel*				Model;
-	FSpanBuffer			ZoneSpanBuffer[UBspNodes::MAX_ZONES];
+	FSpanBuffer			ZoneSpanBuffer[FBspNode::MAX_ZONES];
 	FSpanBuffer*		SpanBuffer;
 	FBspDrawList*		TempDrawList;
 	FBspDrawList**		AllPolyDrawLists;
@@ -1281,44 +1932,16 @@ void URender::OccludeBsp( FSceneNode* Frame )
 	INT                 NumActiveZones;
 	BYTE                ActiveZones[64];
 	guard(URender::OccludeBsp);
-	check(Frame->Level->Model->Nodes->Max()<MAX_NODES);
-	check(Frame->Level->Model->Points->Max()<MAX_POINTS);
+	check(Frame->Level->Model->Nodes.Num()<=MAX_NODES);
+	check(Frame->Level->Model->Points.Num()<=MAX_POINTS);
 
 	// If unrenderable.
 	Model = Frame->Level->Model;
-	if( !Model->Nodes->Num() )
+	if( !Model->Nodes.Num() )
 		return;
-
-///////////////////////////////////////////////////////////////////////////////
-#if 0
-	{
-		Stamp++;
-		UModel* Model = Frame->Level->Model;
-		appMemset( Frame->Screen(0,0), 0, Frame->X*Frame->Y*4 );
-		_Verts = &Model->Verts->Element(0);
-		_Nodes = &Model->Nodes->Element(0);
-		uclock(GStat.ExtraTime);
-		Traverse( Frame, 0 );
-		/*
-		static FTransform V;
-		for( INT i=0; i<Model->Points->Num(); i++ )
-		{
-			Pipe( V, Frame, Model->Points->Element(i) );
-			if( !V.Flags )
-			{
-				INT X = Clamp( appFloor( V.ScreenX ), 0, Frame->X-1 );
-				INT Y = Clamp( V.IntY, 0, Frame->Y-1 );
-				*Frame->Screen(X,Y) = 0xfe;
-			}
-		}*/
-		uunclock(GStat.ExtraTime);
-		return;
-	}
-#endif
-///////////////////////////////////////////////////////////////////////////////
 
 	// Start clocking stats.
-	STAT(uclock(GStat.OcclusionTime));
+	STAT(clock(GStat.OcclusionTime));
 
 	// Init temporary caches.
 	Stamp++;
@@ -1327,9 +1950,15 @@ void URender::OccludeBsp( FSceneNode* Frame )
 	UViewport* Viewport = Frame->Viewport;
 	URenderDevice* RenDev = Viewport->RenDev;
 	TempDrawList		= new(GMem)FBspDrawList;
-	AllPolyDrawLists    = new(GMem,MEM_Zeroed,Model->Surfs->Max())FBspDrawList*;
+	AllPolyDrawLists    = new(GMem,MEM_Zeroed,Model->Surfs.Num())FBspDrawList*;
 	Origin				= Frame->Coords.Origin;
+#if defined(LEGEND) //LEGEND
+	// initialize the PlayerPawn Render Control Interface (RCI)
+	APlayerPawn* Player = Viewport->Actor->IsA( APlayerPawn::StaticClass() ) ? Viewport->Actor : NULL;
+	iViewZone			= Player ? Player->GetViewZone( Frame->ZoneNumber, Model ) : Frame->ZoneNumber;
+#else
 	iViewZone			= Frame->ZoneNumber;
+#endif
 	ViewZoneMask		= iViewZone ? ~0 : 0;
 	NumActiveZones      = 1;
 	ActiveZones[0]      = iViewZone;
@@ -1339,16 +1968,16 @@ void URender::OccludeBsp( FSceneNode* Frame )
 	ExtraPolyFlags		= Viewport->ExtraPolyFlags;
 	FirstVolumetric		= NULL;
 	GFrame              = Frame;
-	GNodes				= &Model->Nodes->Element(0);
-	GSurfs				= &Model->Surfs->Element(0);
-	GVerts				= &Model->Verts->Element(0);
-	GPoints				= &Model->Points->Element(0);
+	GNodes				= &Model->Nodes(0);
+	GSurfs				= &Model->Surfs(0);
+	GVerts				= &Model->Verts(0);
+	GPoints				= &Model->Points;
 	FLOAT TimeSeconds   = Frame->Level->GetLevelInfo()->TimeSeconds;
-	Model->Nodes->Zones[iViewZone].LastRenderTime = TimeSeconds;
+	Model->Zones[iViewZone].LastRenderTime = TimeSeconds;
 
 	// If inside a warp zone, skip out and give this span buffer to the other side.
-	AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Nodes->Zones[iViewZone].ZoneActor;
-	if( Warp && Warp->IsA(AWarpZoneInfo::StaticClass) && Warp->OtherSideActor && Warp->OtherSideLevel )
+	AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Zones[iViewZone].ZoneActor;
+	if( Warp && Warp->IsA(AWarpZoneInfo::StaticClass()) && Warp->OtherSideActor && Warp->OtherSideLevel )
 	{
 		guard(HandleInWarp);
 		CreateChildFrame
@@ -1363,14 +1992,13 @@ void URender::OccludeBsp( FSceneNode* Frame )
 			Frame->Coords * Warp->WarpCoords * Warp->OtherSideActor->WarpCoords.Transpose(),
 			NULL
 		);
-		STAT(uunclock(GStat.OcclusionTime));
+		STAT(unclock(GStat.OcclusionTime));
 		unguard;
 		return;
 	}
 
 	// Init zone span buffers.
-	INT i;
-	for( i=0; i<UBspNodes::MAX_ZONES; i++ )
+	for( INT i=0; i<FBspNode::MAX_ZONES; i++ )
 		ZoneSpanBuffer[i].AllocIndex(0,0,&GDynMem);
 	ZoneSpanBuffer[iViewZone] = *Frame->Span;
 
@@ -1397,40 +2025,48 @@ void URender::OccludeBsp( FSceneNode* Frame )
 				goto PopStack;
 			}
 
-			// Bound rejection.
-			if
-			(	Node->iRenderBound!=INDEX_NONE
-			&&	iNode<Model->Nodes->Num() 
-			&&	((Node->NodeFlags&NF_BoxOccluded) || !((iNode^GFrameStamp)&15)) )
+#if defined(LEGEND) //LEGEND -- poly-specific disabling of bound rejection
+			Poly		= &GSurfs[Node->iSurf];
+			PolyFlags	= Poly->PolyFlags | ExtraPolyFlags;
+			if( !( PolyFlags & PF_NoBoundRejection ) )
 			{
-				// Use bounding box rejection.
-				Node->NodeFlags &= ~NF_BoxOccluded;
-				FScreenBounds Results;
-				if( !BoundVisible(Frame,&Model->Bounds(Node->iRenderBound),iViewZone?NULL:&ZoneSpanBuffer[0],Results) )
+#endif
+				// Bound rejection.
+				if
+				(	Node->iRenderBound!=INDEX_NONE
+				&&	(!Frame->Level->BrushTracker || !Frame->Level->BrushTracker->SurfIsDynamic(Node->iSurf))
+				&&	((Node->NodeFlags&NF_BoxOccluded) || !((iNode^GFrameStamp)&15)) )
 				{
-					Node->NodeFlags |= NF_BoxOccluded;
-					goto PopStack;
-				}
-				if( iViewZone )
-				{
-					INT i;
-					for( i=0; i<NumActiveZones; i++ )
+					// Use bounding box rejection.
+					Node->NodeFlags &= ~NF_BoxOccluded;
+					FScreenBounds Results;
+					if( !BoundVisible(Frame,&Model->Bounds(Node->iRenderBound),iViewZone?NULL:&ZoneSpanBuffer[0],Results) )
 					{
-						BYTE iZone = ActiveZones[i];
-						if
-						(	(Node->ZoneMask & ((QWORD)1<<iZone))
-						&&	(ZoneSpanBuffer[iZone].BoxIsVisible(Results.MinX,Results.MinY,Results.MaxX,Results.MaxY)) )
-							break;
-					}
-					if( i==NumActiveZones )
-					{
-						STAT(GStat.BoxSpanOccluded++;);
 						Node->NodeFlags |= NF_BoxOccluded;
 						goto PopStack;
 					}
+					if( iViewZone )
+					{
+						INT i;
+						for( i=0; i<NumActiveZones; i++ )
+						{
+							BYTE iZone = ActiveZones[i];
+							if
+							(	(Node->ZoneMask & ((QWORD)1<<iZone))
+							&&	(ZoneSpanBuffer[iZone].BoxIsVisible(Results.MinX,Results.MinY,Results.MaxX,Results.MaxY)) )
+								break;
+						}
+						if( i==NumActiveZones )
+						{
+							STAT(GStat.BoxSpanOccluded++;);
+							Node->NodeFlags |= NF_BoxOccluded;
+							goto PopStack;
+						}
+					}
 				}
+#if defined(LEGEND) //LEGEND
 			}
-
+#endif
 			// Filter dynamics.
 			for( FDynamicItem* Item = Dynamic(iNode,0); Item; Item=Item->FilterNext )
 				Item->Filter( Viewport, Frame, iNode, Outside );
@@ -1503,8 +2139,21 @@ void URender::OccludeBsp( FSceneNode* Frame )
 				if( (PolyFlags & PF_Portal) && iViewZone==0 )
 					goto NextCoplanar;
 
+#if defined(LEGEND) //LEGEND
+				// check with PlayerPawn rendering-control interface (RCI) regarding visisble polys
+				if( Player && !Player->IsSurfVisible( Node, Node->iZone[IsFront], Poly ) )
+				{
+					goto NextCoplanar;
+				}
+#endif
+
 				// Get zones.
 				iZone         = Node->iZone[IsFront  ] & ViewZoneMask;
+#if defined(LEGEND) //LEGEND
+				// render the poly regardless of its zone mapping (tool to patch permanent holes)
+				if( PolyFlags & PF_ForceViewZone )
+					iZone = iViewZone;
+#endif
 				SpanBuffer    = &ZoneSpanBuffer[iZone];
 
 				// Span reject.
@@ -1512,26 +2161,57 @@ void URender::OccludeBsp( FSceneNode* Frame )
 					goto NextCoplanar;
 
 				// Clip it.
-				uclock(GStat.ClipTime);
+				STAT(clock(GStat.ClipTime));
 				STAT(GStat.NodesDone++);
 				NumPts = ClipBspSurf( iNode, Pts );
-				uunclock(GStat.ClipTime);
+				STAT(unclock(GStat.ClipTime));
 				if( !NumPts )
 					goto NextCoplanar;
 
+				//begin code to force rendering of "sliver" polygons
+				/*ForceRender=0;
+				Area=0.f;
+				{for( INT j=1,i=2; i<NumPts; j=i++ )
+				{
+					FLOAT DX0 = Pts[i]->ScreenX-Pts[0]->ScreenX;
+					FLOAT DY0 = Pts[i]->ScreenY-Pts[0]->ScreenY;
+
+					FLOAT DX1 = Pts[j]->ScreenX-Pts[0]->ScreenX;
+					FLOAT DY1 = Pts[j]->ScreenY-Pts[0]->ScreenY;
+
+					Area += (DX0*DY1-DX1*DY0);
+				}}
+				if( Area<5.f && SoftStats )
+					ForceRender=1;
+				{for( INT i=0,j=NumPts-1,k=NumPts-2; i<NumPts; k=j, j=i, i++ )
+				{
+					FLOAT DX0 = Pts[i]->ScreenX - Pts[j]->ScreenX;
+					FLOAT DY0 = Pts[i]->ScreenY - Pts[j]->ScreenY;
+					FLOAT N0  = appSqrt(DX0*DX0+DY0*DY0+0.001);
+
+					FLOAT DX1 = Pts[j]->ScreenX - Pts[k]->ScreenX;
+					FLOAT DY1 = Pts[j]->ScreenY - Pts[k]->ScreenY;
+					FLOAT N1  = appSqrt(DX1*DX1+DY1*DY1+0.001);
+
+					FLOAT Cross = (DX0*DY1-DX1*DY0)/(N0*N1);
+					if( Cross<-0.9 && SoftStats )
+						ForceRender=1;
+				}}*/
+				//end code to force rendering of "sliver" polygons
+
 				// Fix facing.
-				if( (!IsFront && (PolyFlags & (PF_TwoSided | PF_Portal))) ^ Frame->Mirror==-1.f )
+				if( (!IsFront && (PolyFlags & (PF_TwoSided | PF_Portal))) ^ (Frame->Mirror==-1.f) )
 					for( INT i=0; i<NumPts/2; i++ )
 						Exchange( Pts[i], Pts[NumPts-i-1] );
 
 				// Setup.
-				uclock(GStat.RasterTime);
+				STAT(clock(GStat.RasterTime));
 				if( !SetupRaster( Pts, NumPts, (Node->NodeFlags & NF_PolyOccluded) ? SpanBuffer : NULL, Frame->Y ) )
 				{
-					uunclock(GStat.RasterTime);
+					STAT(unclock(GStat.RasterTime));
 					goto NextCoplanar;
 				}
-				uunclock(GStat.RasterTime);
+				STAT(unclock(GStat.RasterTime));
 
 				// Assimilate the texture's flags.
 				if( Poly->Texture )
@@ -1553,7 +2233,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 				TempDrawList->Span.AllocIndex( RasterStartY, RasterEndY, (Merge || !RenDev->SpanBased) ? &GMem : &GDynMem );
 
 				// Perform the span buffer clipping and updating.
-				uclock(GStat.SpanTime);
+				STAT(clock(GStat.SpanTime));
 				if
 				(	!(PolyFlags & PF_NoOcclude)
 				||	(PolyFlags&(PF_Portal|PF_Invisible))==(PF_Portal|PF_Invisible) 
@@ -1561,7 +2241,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 					Visible = TempDrawList->Span.CopyFromRasterUpdate( *SpanBuffer, RasterStartY, RasterEndY, HackRaster+RasterStartY );
 				else		
 					Visible = TempDrawList->Span.CopyFromRaster( *SpanBuffer, RasterStartY, RasterEndY, HackRaster+RasterStartY );
-				uunclock(GStat.SpanTime);
+				STAT(unclock(GStat.SpanTime));
 
 				// Process the spans.
 				DrawBin = 1 + ((PolyFlags & PF_NoOcclude)!=0);
@@ -1655,8 +2335,8 @@ void URender::OccludeBsp( FSceneNode* Frame )
 					BYTE iOppositeZone = Node->iZone[1-IsFront] & ViewZoneMask;
 					if( iOppositeZone!=0 && (PolyFlags&PF_NoOcclude) )
 					{
-						AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Nodes->Zones[iOppositeZone].ZoneActor;
-						if( !Warp || !Warp->IsA(AWarpZoneInfo::StaticClass) || Frame->Recursion>=MAX_FRAME_RECURSION-1 )
+						AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Zones[iOppositeZone].ZoneActor;
+						if( !Warp || !Warp->IsA(AWarpZoneInfo::StaticClass()) || Frame->Recursion>=MAX_FRAME_RECURSION-1 )
 						{
 							// Normal zone.
 							NormalZone:;
@@ -1664,13 +2344,13 @@ void URender::OccludeBsp( FSceneNode* Frame )
 							ActiveZoneMask |= ((QWORD)1)<<iOppositeZone;
 							if( ActiveZoneMask != OldMask )
 								ActiveZones[NumActiveZones++] = iOppositeZone;
-							uclock(GStat.SpanTime);
+							STAT(clock(GStat.SpanTime));
 							if( RenderPortal )
 								ZoneSpanBuffer[iOppositeZone].MergeWith( FSpanBuffer( TempDrawList->Span, GDynMem) );
 							else
 								ZoneSpanBuffer[iOppositeZone].MergeWith( TempDrawList->Span );
-							Model->Nodes->Zones[iOppositeZone].LastRenderTime = TimeSeconds;
-							uunclock(GStat.SpanTime);
+							Model->Zones[iOppositeZone].LastRenderTime = TimeSeconds;
+							STAT(unclock(GStat.SpanTime));
 						}
 						else
 						{
@@ -1758,6 +2438,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 						{
 							FSavedPoly* Saved   = (FSavedPoly*)New<BYTE>(GDynMem,sizeof(FSavedPoly)+NumPts*sizeof(FTransform*));
 							Saved->Next         = NULL;
+							Saved->iNode        = iNode;
 							TempDrawList->Polys = Saved;
 							Saved->NumPts       = NumPts;
 							for( INT i=0; i<NumPts; i++ )
@@ -1786,6 +2467,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 							// Save stuff out for hardware rendering.
 							FSavedPoly* Saved   = (FSavedPoly*)New<BYTE>(GDynMem,sizeof(FSavedPoly)+NumPts*sizeof(FTransform*));
 							Saved->Next         = Merge->Polys;
+							Saved->iNode        = iNode;
 							Merge->Polys        = Saved;
 							Saved->NumPts       = NumPts;
 							for( INT i=0; i<NumPts; i++ )
@@ -1793,9 +2475,9 @@ void URender::OccludeBsp( FSceneNode* Frame )
 						}
 						else
 						{
-							uclock(GStat.SpanTime);
+							STAT(clock(GStat.SpanTime));
 							Merge->Span.MergeWith( TempDrawList->Span );
-							uunclock(GStat.SpanTime);
+							STAT(unclock(GStat.SpanTime));
 						}
 						TempDrawList->Span.Release();
 
@@ -1816,8 +2498,8 @@ void URender::OccludeBsp( FSceneNode* Frame )
 					// See if filled up.
 					if( SpanBuffer->ValidLines <= 0 )
 					{
-						INT j=0;
-						for( INT i=0; i<NumActiveZones; j+=ActiveZones[i++]!=iZone )
+						INT i,j;
+						for( i=0,j=0; i<NumActiveZones; j+=ActiveZones[i++]!=iZone )
 							ActiveZones[j] = ActiveZones[i];
 						NumActiveZones=j;
 						ActiveZoneMask &= ~(((QWORD)1)<<iZone);
@@ -1871,13 +2553,14 @@ void URender::OccludeBsp( FSceneNode* Frame )
 	DoneRendering:
 
 	// Update stats.
-	STAT(GStat.NumZones += Model->Nodes->NumZones);
+	STAT(GStat.NumZones += Model->NumZones);
 	STAT(GStat.CurZone=iViewZone);
-	for( i=0; i<UBspNodes::MAX_ZONES; i++ )
+	INT i;
+	for( i=0; i<FBspNode::MAX_ZONES; i++ )
 		if( ZoneSpanBuffer[i].EndY )
 			STAT(GStat.VisibleZones++);
 
-	STAT(uunclock(GStat.OcclusionTime));
+	STAT(unclock(GStat.OcclusionTime));
 	unguard;
 }
 
@@ -1891,8 +2574,10 @@ void URender::OccludeBsp( FSceneNode* Frame )
 struct FBspDrawListPtr
 {
 	FBspDrawList *Ptr;
-	friend inline INT Compare( const FBspDrawListPtr &A, const FBspDrawListPtr &B )
-		{ return A.Ptr->Key - B.Ptr->Key; }
+	friend INT Compare( const FBspDrawListPtr& A, const FBspDrawListPtr& B )
+	{
+		return A.Ptr->Key - B.Ptr->Key;
+	}
 };
 
 //
@@ -1914,7 +2599,7 @@ static void GAddCorona( FSceneNode* Frame, FCoronaLight* CoronaLights, INT& iFre
 	&& !Light->bDeleteMe
 	&&  Frame->Level->SingleLineCheck( Hit, NULL, Light->Location, Frame->Coords.Origin, TRACE_VisBlocking, FVector(0,0,0) ) )
 	{
-		int i;
+		INT i;
 		for( i=0; i<MAX_CORONA_LIGHTS; i++ )
 			if( CoronaLights[i]._Actor == Light )
 				break;
@@ -1929,7 +2614,7 @@ static void GAddCorona( FSceneNode* Frame, FCoronaLight* CoronaLights, INT& iFre
 			if( iFree<MAX_CORONA_LIGHTS )
 			{
 				CoronaLights[iFree]._Actor = Light;
-				CoronaLights[iFree].iActor = Light->XLevel->GetActorIndex(Light);
+				CoronaLights[iFree].iActor = Light->GetLevel()->GetActorIndex(Light);
 				CoronaLights[iFree].Bright = Min(1.f,2.f*Delta);
 			}
 		}
@@ -1941,37 +2626,36 @@ static void GAddCorona( FSceneNode* Frame, FCoronaLight* CoronaLights, INT& iFre
 //
 void URender::OccludeFrame( FSceneNode* Frame )
 {
-	guard(URender::DrawLevel);
+	guard(URender::OccludeFrame);
 	UViewport* Viewport = Frame->Viewport;
 	ULevel*    Level    = Frame->Level;
 	UModel*	   Model    = Level->Model;
-	check(Model->Nodes->Num()>0);
+	check(Model->Nodes.Num()>0);
 
 	// Init rendering info.
-	if( SurfLights==NULL || Level->Model->Surfs->Max()>MaxSurfLights )
+	if( SurfLights==NULL || Level->Model->Surfs.Num()>MaxSurfLights )
 	{
-		MaxSurfLights = Level->Model->Surfs->Max();
-		SurfLights    = (FActorLink**)appRealloc( SurfLights, MaxSurfLights * sizeof(FActorLink*), "SurfLights" );
-		appMemset( SurfLights, 0, MaxSurfLights * sizeof(FActorLink*) );
+		MaxSurfLights = Level->Model->Surfs.Num();
+		SurfLights    = (FActorLink**)appRealloc( SurfLights, MaxSurfLights * sizeof(FActorLink*), TEXT("SurfLights") );
+		appMemzero( SurfLights, MaxSurfLights * sizeof(FActorLink*) );
 	}
 	if( Level->Model->Leaves.Num() && (LeafLights==NULL || Level->Model->Leaves.Num()>MaxLeafLights) )
 	{
 		MaxLeafLights = Level->Model->Leaves.Num();
-		LeafLights    = (FVolActorLink**)appRealloc( LeafLights, MaxLeafLights * sizeof(FActorLink*), "LeafLights" );
-		appMemset( LeafLights, 0, MaxLeafLights * sizeof(FVolActorLink*) );
+		LeafLights    = (FVolActorLink**)appRealloc( LeafLights, MaxLeafLights * sizeof(FActorLink*), TEXT("LeafLights") );
+		appMemzero( LeafLights, MaxLeafLights * sizeof(FVolActorLink*) );
 	}
 	NumDynLightSurfs  = 0;
 	NumDynLightLeaves = 0;
 	NumPostDynamics   = 0;
-	PostDynamics      = new(GDynMem,Level->Model->Nodes->Max())URender::FDynamicsCache*;
+	PostDynamics      = new(GDynMem,Level->Model->Nodes.Num())URender::FDynamicsCache*;
 
 	// Perform occlusion checking.
 	SetupDynamics( Frame, (Viewport->Actor->bBehindView || Frame->Parent!=NULL) ? NULL : Viewport->Actor->ViewTarget ?  Viewport->Actor->ViewTarget : Viewport->Actor );
 	OccludeBsp( Frame );
 
 	// Remember surface lights.
-	INT i;
-	for( i=0; i<3; i++ )
+	for( INT i=0; i<3; i++ )
 		for( FBspDrawList* Draw=Frame->Draw[i]; Draw; Draw=Draw->Next )
 			Draw->SurfLights = SurfLights[Draw->iSurf];
 
@@ -1982,6 +2666,7 @@ void URender::OccludeFrame( FSceneNode* Frame )
 				Sprite->LeafLights = LeafLights[ Sprite->Actor->Region.iLeaf ];
 
 	// Cleanup rendering info.
+	INT i;
 	for( i=0; i<NumPostDynamics; i++ )
 	{
 		PostDynamics[i]->Dynamics[0] = NULL;
@@ -2008,7 +2693,8 @@ void URender::DrawFrame( FSceneNode* Frame )
 	guard(URender::DrawFrame);
 	UViewport* Viewport = Frame->Viewport;
 	UModel*	   Model    = Frame->Level->Model;
-	check(Model->Nodes->Num()>0);
+	check(Model->Nodes.Num()>0);
+	//FLOAT LodBias = appTan( Frame->Viewport->Actor->FovAngle*(PI/360.f) );
 
 	// First, draw children.
 	for( FSceneNode* F=Frame->Child; F; F=F->Sibling )
@@ -2020,14 +2706,17 @@ void URender::DrawFrame( FSceneNode* Frame )
 
 	// Count surfaces to draw.
 	INT Num[3]={0,0,0};
-	INT Pass;
-	for( Pass=0; Pass<3; Pass++ )
+	for( INT Pass=0; Pass<3; Pass++ )
 		for( FBspDrawList* Draw = Frame->Draw[Pass]; Draw; Draw = Draw->Next )
 			Num[Pass]++;
 
 	// Group surfaces into solid (draw-order invariant) and transparent.
-	FBspDrawListPtr* FirstDraw [3] = {new(GMem,Num[0])FBspDrawListPtr,new(GMem,Num[1])FBspDrawListPtr,new(GMem,Num[2])FBspDrawListPtr};
+	FBspDrawListPtr* FirstDraw [3];
+	FirstDraw[0] = new(GMem,Num[0])FBspDrawListPtr;
+	FirstDraw[1] = new(GMem,Num[1])FBspDrawListPtr;
+	FirstDraw[2] = new(GMem,Num[2])FBspDrawListPtr;
 	FBspDrawListPtr* LastDraw  [3] = {FirstDraw[0],FirstDraw[1],FirstDraw[2]};
+	INT Pass;
 	for( Pass=0; Pass<3; Pass++ )
 		for( FBspDrawList* Draw = Frame->Draw[Pass]; Draw; Draw = Draw->Next )
 			(LastDraw[Pass]++)->Ptr = Draw;
@@ -2035,7 +2724,7 @@ void URender::DrawFrame( FSceneNode* Frame )
 		Exchange( FirstDraw[0][i], FirstDraw[0][Num[0]-i-1] );
 
 	// Sort solid surfaces by texture and then by palette for cache coherence.
-	appSort( FirstDraw[1], Num[1] );
+	Sort( FirstDraw[1], Num[1] );
 
 	// Render everything.
 	for( Pass=0; Pass<3; Pass++ )
@@ -2045,7 +2734,21 @@ void URender::DrawFrame( FSceneNode* Frame )
 		{
 			// Setup for this surface.
 			FBspDrawList*	Draw = DrawPtr->Ptr;
-			FBspSurf*		Surf = &Model->Surfs->Element( Draw->iSurf );
+			FBspSurf*		Surf = &Model->Surfs( Draw->iSurf );
+
+			// Compute texture LOD.
+			UTexture* Texture = Surf->Texture ? Surf->Texture->Get(Viewport->CurrentTime) : Viewport->Actor->Level->DefaultTexture;
+			/*INT TextureLOD=0;
+			if( !Viewport->RenDev->SpanBased )
+			{
+				FLOAT Scale = appSqrt(Max(Model->Vectors(Surf->vTextureU).SizeSquared(),Model->Vectors(Surf->vTextureV).SizeSquared()));
+				FLOAT MinZ = 65536.0;
+				for( FSavedPoly* PolyIt=Draw->Polys; PolyIt; PolyIt=PolyIt->Next )
+					for( INT i=0; i<PolyIt->NumPts; i++ )
+						MinZ = Min(MinZ,PolyIt->Pts[i]->Point.Z);
+				TextureLOD = Clamp<INT>( appCeilLogTwo(1.3 * LodBias * Scale * MinZ / Frame->FX), Texture->DefaultLOD(), MAX_TEXTURE_LOD-1 );
+			}*/
+			INT TextureLOD=-1;
 
 			// Setup panning.
 			FLOAT PanU = Surf->PanU;
@@ -2058,7 +2761,7 @@ void URender::DrawFrame( FSceneNode* Frame )
 			{
 				PanV += ((INT)(Frame->Level->GetLevelInfo()->TimeSeconds * 35.f * Draw->Zone->TexVPanSpeed * 256.0)&0x3ffff)/256.0;
 			}
-			if( Surf->PolyFlags & (PF_SmallWavy | PF_BigWavy) )
+			if( Surf->PolyFlags & PF_SmallWavy )
 			{
 				FLOAT T = Frame->Level->GetLevelInfo()->TimeSeconds;
 				PanU += 8.0 * appSin(T) + 4.0 * appCos(2.3*T);
@@ -2073,28 +2776,18 @@ void URender::DrawFrame( FSceneNode* Frame )
 			Surface.MacroTexture	= NULL;
 			Surface.DetailTexture	= NULL;
 			Surface.FogMap			= NULL;
-			Surface.BumpMap			= NULL;
 
 			// Make TextureMap.
 			FTextureInfo TextureMap;
-			UTexture* Texture		= Surf->Texture ? Surf->Texture->Get(Viewport->CurrentTime) : Viewport->Actor->Level->DefaultTexture;
-			Texture->GetInfo( TextureMap, Viewport->CurrentTime );
+			Texture->LockForDraw( TextureMap, Viewport->CurrentTime, TextureLOD, Viewport->RenDev, Surface.PolyFlags );
 			TextureMap.Pan			= FVector( -PanU, -PanV, 0 );
 			Surface.Texture			= &TextureMap;
 
-			// Make BumpMap.
-			FTextureInfo BumpMap;
-			if( Texture->BumpMap )
-			{
-				Texture->BumpMap->GetInfo( BumpMap, Viewport->CurrentTime );
-				Surface.BumpMap = &BumpMap;
-			}
-
 			// Make DetailTexture.
 			FTextureInfo DetailTexture;
-			if( Texture->DetailTexture && !(Surface.PolyFlags & PF_Portal) )
+			if( Texture->DetailTexture && !(Surface.PolyFlags & PF_Portal) && TextureLOD<2 && UTexture::__Client && UTexture::__Client->TextureLODSet[LODSET_World]==0 )
 			{
-				Texture->DetailTexture->GetInfo( DetailTexture, Viewport->CurrentTime );
+				Texture->DetailTexture->Lock( DetailTexture, Viewport->CurrentTime, -1, Viewport->RenDev );
 				Surface.DetailTexture = &DetailTexture;
 			}
 
@@ -2102,7 +2795,7 @@ void URender::DrawFrame( FSceneNode* Frame )
 			FTextureInfo MacroTexture;
 			if( Texture->MacroTexture )
 			{
-				Texture->MacroTexture->GetInfo( MacroTexture, Viewport->CurrentTime );
+				Texture->MacroTexture->Lock( MacroTexture, Viewport->CurrentTime, -1, Viewport->RenDev );
 				Surface.MacroTexture = &MacroTexture;
 			}
 
@@ -2112,10 +2805,10 @@ void URender::DrawFrame( FSceneNode* Frame )
 			Facet.Span = &Draw->Span;
 			Facet.MapCoords = FCoords
 			(
-				Model->Points->Element (Surf->pBase),
-				Model->Vectors->Element(Surf->vTextureU),
-				Model->Vectors->Element(Surf->vTextureV),
-				Model->Vectors->Element(Surf->vNormal)
+				Model->Points (Surf->pBase),
+				Model->Vectors(Surf->vTextureU),
+				Model->Vectors(Surf->vTextureV),
+				Model->Vectors(Surf->vNormal)
 			);
 
 			// Setup lighting for this surface.
@@ -2123,7 +2816,7 @@ void URender::DrawFrame( FSceneNode* Frame )
 			(	Surf->iLightMap!=INDEX_NONE
 			&&	Viewport->Actor->RendMap==REN_DynLight
 			&&	Model->LightMap.Num() 
-			&&	!Viewport->Client->NoLighting )
+			&&	!Viewport->GetOuterUClient()->NoLighting )
 				GLightManager->SetupForSurf
 				(
 					Frame,
@@ -2131,7 +2824,6 @@ void URender::DrawFrame( FSceneNode* Frame )
 					Draw,
 					Surface.LightMap,
 					Surface.FogMap,
-					Surface.BumpMap,
 					Pass==0
 				);
 
@@ -2144,12 +2836,17 @@ void URender::DrawFrame( FSceneNode* Frame )
 			||	Viewport->Actor->RendMap==REN_PolyCuts
 			||	Viewport->Actor->RendMap==REN_Zones )
 			{
-				UModel*		Model		= Viewport->Actor->XLevel->Model;
-				FBspNode*	Node 		= &Model->Nodes->Element( Draw->iNode );
-				FBspSurf*	Surf 		= &Model->Surfs->Element( Node->iSurf );
+				UModel*		Model		= Viewport->Actor->GetLevel()->Model;
+				FBspNode*	Node 		= &Model->Nodes( Draw->iNode );
+				FBspSurf*	Surf 		= &Model->Surfs( Node->iSurf );
 				UTexture*	Texture		= Surf->Texture ? Surf->Texture->Get(Viewport->CurrentTime) : Viewport->Actor->Level->DefaultTexture;
 				FVector Color;
-				if( Viewport->Actor->RendMap!=REN_Zones || Model->Nodes->NumZones==0 )
+				if( Viewport->Actor->RendMap==REN_Polys )
+				{
+					INT Index = Texture->GetIndex();
+					Color = FVector( (Index*67)&255, (Index*1371)&255, (Index*1991)&255 )/256.0;
+				}
+				else if( Viewport->Actor->RendMap!=REN_Zones || Model->NumZones==0 )
 				{
 					INT Index = Viewport->Actor->RendMap==REN_Polys ? Node->iSurf : Draw->iNode;
 					Color = Texture->MipZero.Plane() * (0.5 + (Index&7)/16.0);
@@ -2167,19 +2864,84 @@ void URender::DrawFrame( FSceneNode* Frame )
 			}
 
 			// Draw the surface.
-			PUSH_HIT(Frame,HBspSurf, Draw->iSurf);
-			uclock(GStat.PolyVTime);
+			PUSH_HIT(Frame,HBspSurf(Draw->iSurf));
+			STAT(clock(GStat.PolyVTime));
 			Viewport->RenDev->DrawComplexSurface( Frame, Surface, Facet );
-			uunclock(GStat.PolyVTime);
+			STAT(unclock(GStat.PolyVTime));
 			POP_HIT(Frame);
 
+#ifndef NODECALS
+			guard(DrawDecals);
+			STAT(clock(GStat.DecalTime));
+			if( !Viewport->RenDev->SpanBased && Viewport->GetOuterUClient()->Decals )	//!! FIXME - add support for software
+			{
+				UBOOL LockedTexture=0;
+				// Draw any decals
+				for( INT i=0; i < Surf->Decals.Num(); i++ )
+				{
+					FDecal* DecalIt = &Surf->Decals(i);
+					checkSlow(DecalIt->Actor);
+					UTexture* DecalTexture;
+					FTextureInfo DecalTextureInfo;
+					if( !LockedTexture )
+					{
+						guardSlow(LockDecalTexture);
+						DecalTexture = DecalIt->Actor->Texture ? DecalIt->Actor->Texture->Get(Viewport->CurrentTime) : Viewport->Actor->Level->DefaultTexture;
+						DecalTexture->Lock( DecalTextureInfo, Viewport->CurrentTime, -1, Viewport->RenDev );
+						unguardSlow;
+					}
+					guardSlow(ActuallyDrawDecals);
+					for( FSavedPoly* PolyIt=Facet.Polys; PolyIt; PolyIt = PolyIt->Next )
+					{
+						INT Found;
+						if(DecalIt->Nodes.Num() > 0 && !DecalIt->Nodes.FindItem(PolyIt->iNode, Found))
+							continue;
+						INT	DecalNumPoints = 0;
+						FTransTexture**	DecalPoints = NULL;
+						STAT(clock(GStat.DecalClipTime));
+						ClipDecal( Frame, DecalIt, Model, Surf, PolyIt, DecalPoints, DecalNumPoints );
+						STAT(unclock(GStat.DecalClipTime));
+						if(DecalNumPoints != 0)
+						{
+							DecalIt->Actor->LastRenderedTime = DecalIt->Actor->Level->TimeSeconds;
+							Viewport->RenDev->DrawGouraudPolygon( Frame, DecalTextureInfo, DecalPoints, DecalNumPoints, PF_Modulated, &Draw->Span );
+							STAT(GStat.DecalCount++);
+						}
+					}
+					unguardSlow;
+					if( i<Surf->Decals.Num()-1 && (DecalIt->Actor->Texture==Surf->Decals(i+1).Actor->Texture) )
+						LockedTexture = 1;	
+					else
+					{
+						DecalTexture->Unlock( DecalTextureInfo );
+						LockedTexture = 0;
+					}
+				}
+			}
+			STAT(unclock(GStat.DecalTime));
+			unguard;
+#endif /*NODECALS*/
+
 			// Finish up.
+			Texture->Unlock( TextureMap );
+			if( Surface.DetailTexture )
+				Texture->DetailTexture->Unlock( DetailTexture );
+			if( Surface.MacroTexture )
+				Texture->MacroTexture->Unlock( MacroTexture );
 			if( Surface.LightMap || Surface.FogMap )
 				GLightManager->FinishSurf();
 		}
-		if( Viewport->RenDev->SpanBased ? Pass==2 : Pass==1 )
-			for( FDynamicSprite* Sprite = Frame->Sprite; Sprite; Sprite=Sprite->RenderNext )
+
+		// Sort transparent sprites in front of masked and transparent geometry;
+		// sort all others in back of masked/transparent geometry.
+		for( FDynamicSprite* Sprite = Frame->Sprite; Sprite; Sprite=Sprite->RenderNext )
+		{
+			UBOOL bTranslucent = Sprite->Actor && Sprite->Actor->Style==STY_Translucent;
+			if
+			(	(Pass==2 && bTranslucent)
+			||	(Viewport->RenDev->SpanBased ? Pass==2 : (Pass==1 && !bTranslucent) ) )
 				DrawActorSprite( Frame, Sprite );
+		}
 	}
 
 	// Optics.
@@ -2190,8 +2952,8 @@ void URender::DrawFrame( FSceneNode* Frame )
 	&&	Frame->Recursion==0 )
 	{
 		// Do coronas.
-		FCacheItem* Item;
-		QWORD CacheID = MakeCacheID( CID_CoronaCache, (UObject*)0 );
+		FCacheItem*   Item         = NULL;
+		QWORD         CacheID      = MakeCacheID( CID_CoronaCache, (UObject*)0 );
 		FCoronaLight* CoronaLights = (FCoronaLight*)GCache.Get( CacheID, Item );
 		if( !CoronaLights )
 		{
@@ -2204,24 +2966,27 @@ void URender::DrawFrame( FSceneNode* Frame )
 		static DOUBLE LastTime = appSeconds();
 		FLOAT Delta            = 3.0 * (appSeconds() - LastTime);
 		LastTime               = appSeconds();
-		int i;
-		for( i=0; i<MAX_CORONA_LIGHTS; i++ )
+		for( INT i=0; i<MAX_CORONA_LIGHTS; i++ )
 			if( CoronaLights[i]._Actor && (CoronaLights[i].Bright-=Delta)<0 )
 				CoronaLights[i]._Actor = NULL;
 		INT iFree=0;
-		INT iPermeating = Viewport->Actor->XLevel->Model->Leaves(Viewport->Actor->Region.iLeaf).iPermeating;
+		INT iPermeating = Viewport->Actor->GetLevel()->Model->Leaves(Viewport->Actor->Region.iLeaf).iPermeating;
 		if( iPermeating!=INDEX_NONE )
 		{
-			AActor** LightPtr = &Viewport->Actor->XLevel->Model->Lights(iPermeating);
+			AActor** LightPtr = &Viewport->Actor->GetLevel()->Model->Lights(iPermeating);
 			while( *LightPtr )
 				GAddCorona( Frame, CoronaLights, iFree, *LightPtr++, Delta );
 		}
 		for( FVolActorLink* Link=LeafLights[Viewport->Actor->Region.iLeaf]; Link; Link=Link->Next )
 			GAddCorona( Frame, CoronaLights, iFree, Link->Actor, Delta );
+		INT i;
 		for( i=0; i<MAX_CORONA_LIGHTS; i++ )
 		{
 			AActor* Light = CoronaLights[i]._Actor;
-			if( Light && CoronaLights[i].iActor<=Viewport->Actor->XLevel->Num() && Viewport->Actor->XLevel->Actors(CoronaLights[i].iActor)==Light )
+			if
+			(	Light
+			&&	CoronaLights[i].iActor<=Viewport->Actor->GetLevel()->Actors.Num()
+			&&	Viewport->Actor->GetLevel()->Actors(CoronaLights[i].iActor)==Light )
 			{
 				check(Light->IsValid());
 				FVector Loc = Light->Location.TransformPointBy( Frame->Coords );
@@ -2235,6 +3000,35 @@ void URender::DrawFrame( FSceneNode* Frame )
 					FLOAT   X     = Loc.X * RZ + Frame->FX2;
 					FLOAT   Y     = Loc.Y * RZ + Frame->FY2;
 					FLOAT   Scale = 512.f * Light->DrawScale * Frame->X/640;
+#if LEGEND
+					// adjust lens flare clipping effect by half of the size of the primary light skin
+					FLOAT	AdjustClipX = Scale / 2;
+					// adjust Y clipping to account for non-square display area
+					FLOAT	AdjustClipY = ( Scale - ( ( Frame->X - Frame->Y ) / 2 ) ) / 2 ;
+					if( Light->bLensFlare )
+					{
+						for( int j=0; j<ARRAY_COUNT(Light->Region.Zone->LensFlare); j++ )
+						{
+							if( Light->Region.Zone->LensFlare[j] == NULL )
+								break;
+							FLOAT A  = -Light->Region.Zone->LensFlareOffset[j];
+							FLOAT XX = X + (Viewport->Canvas->X/2-X)*A;
+							FLOAT YY = Y + (Viewport->Canvas->Y/2-Y)*A;
+							if( j == 0 
+								&& ( XX < AdjustClipX 
+									|| YY < AdjustClipY 
+									|| XX > Viewport->Canvas->ClipX - AdjustClipX 
+									|| YY > Viewport->Canvas->ClipY - AdjustClipY ) )
+							{
+								// abort render if primary light source isn't "inside the camera lens"
+								break;
+							}
+							FLOAT Sc = Scale * 0.2 * Light->Region.Zone->LensFlareScale[j];
+							Viewport->Canvas->DrawIcon( Light->Region.Zone->LensFlare[j], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, CoronaLights[i].Bright * RZ * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
+						}
+					}
+					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * RZ * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
+#else
 					/*for( int j=0; j<5; j++ )
 					{
 						FLOAT A  = (j-2)/1.3;
@@ -2244,6 +3038,7 @@ void URender::DrawFrame( FSceneNode* Frame )
 						GRend->DrawIcon( Viewport, Light->Region.Zone->LensFlares[Abs(j-2)], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, GCoronaLights[i].Bright * Color );
 					}*/
 					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
+#endif
 				}
 			}
 		}
@@ -2251,15 +3046,112 @@ void URender::DrawFrame( FSceneNode* Frame )
 	}
 
 	// Sky cleanup.
-	if( Cast<ASkyZoneInfo>(Frame->Level->Model->Nodes->Zones[Frame->ZoneNumber].ZoneActor) )
+	if( Cast<ASkyZoneInfo>(Frame->Level->Model->Zones[Frame->ZoneNumber].ZoneActor) )
 		Viewport->RenDev->ClearZ( Frame );
 
 	// Finish up.
 	STAT(GStat.GMem += GMem.GetByteCount());
 	STAT(GStat.GDynMem += GDynMem.GetByteCount());
-	STAT(GStat.NodesTotal += Frame->Level->Model->Nodes->Num());
+	STAT(GStat.NodesTotal += Frame->Level->Model->Nodes.Num());
 	unguard;
 }
+
+#ifndef NODECALS
+//
+// Clip decals
+//
+INT URender::ClipDecal( FSceneNode* Frame, FDecal *Decal, UModel* Model, FBspSurf* Surf, FSavedPoly* Poly, FTransTexture**& DecalPoints, INT& NumPts )
+{
+	guard(URender::ClipDecal);
+	static FVector			Pts[FBspNode::MAX_FINAL_VERTICES];
+	static FVector			PolyPts[FBspNode::MAX_FINAL_VERTICES];
+	static FTransTexture*	LocalDecalPointsArr[FBspNode::MAX_FINAL_VERTICES];
+	static FTransTexture	LocalDecalPoints[FBspNode::MAX_FINAL_VERTICES];
+	static FLOAT			Dots[FBspNode::MAX_FINAL_VERTICES];
+	FVector &SurfNormal = Model->Vectors(Surf->vNormal);
+	FVector &SurfBase = Model->Points(Surf->pBase);
+	NumPts = 4;
+	FVector Adj = SurfNormal;
+	Adj.Normalize();
+	INT i,j;
+	for( i=0;i<NumPts;i++ )
+		Pts[i] = Decal->Vertices[i] + SurfBase + Adj;
+	for( i=0;i<Poly->NumPts;i++)
+		PolyPts[i] = Poly->Pts[i]->Point.TransformPointBy( Frame->Uncoords );
+	guardSlow(ClipToPolyEdges);
+	INT Prev = Poly->NumPts - 1;
+	for( i=0;i<Poly->NumPts;i++)
+	{
+		// setup clipping plane for this polygon edge
+		FPlane ClipPlane = FPlane( PolyPts[i], (PolyPts[Prev] - PolyPts[i]) ^ (Frame->Coords.Origin - PolyPts[i]) ); 
+	
+		for( j=0;j<NumPts;j++)
+			Dots[j] = ClipPlane.PlaneDot( Pts[j] );
+		for( j=0;j<NumPts;j++)
+		{
+			// changed from (j+1)%NumPts
+			INT n = j+1;
+			if( n == NumPts )
+				n=0;
+			if(		(Dots[j] > 0 && Dots[n] < 0) 
+				||	(Dots[j] < 0 && Dots[n] > 0))
+			{
+				guardSlow(InsertClippingPoint);
+				FVector NewPoint = FLinePlaneIntersection( Pts[j], Pts[n], ClipPlane );
+				if(j < NumPts-1)
+				{	
+					// move Dots[] and Pts[] arrays along
+					appMemmove( &Dots[j+2], &Dots[j+1], sizeof(FLOAT) * (NumPts - j - 1));
+					appMemmove( &Pts[j+2], &Pts[j+1], sizeof(FVector) * (NumPts - j - 1));
+				}
+				Pts[j+1] = NewPoint;
+				Dots[j+1] = 0; 
+				NumPts++;
+				j++;
+				checkSlow(NumPts < FBspNode::MAX_FINAL_VERTICES);
+				unguardSlow;
+			}
+		}
+		guardSlow(DeleteClippedPoints);
+		for(j=0;j<NumPts;j++)
+		{
+			if( Dots[j] < 0 )
+			{
+				appMemmove( &Dots[j], &Dots[j+1], sizeof(FLOAT) * (NumPts - j - 1));
+				appMemmove( &Pts[j], &Pts[j+1], sizeof(FVector) * (NumPts - j - 1) );
+				j--;
+				NumPts--;
+			}
+		}
+		unguardSlow;
+		if( NumPts == 0 )
+			return 0;
+		Prev = i;
+	}
+	unguardSlow;
+	guardSlow(PipeAndTexturePts);
+	FLOAT Unlit  = Clamp( Decal->Actor->ScaleGlow*0.5f + Decal->Actor->AmbientGlow/256.f, 0.f, 1.f );
+	DecalPoints = LocalDecalPointsArr;
+	for(INT i=0;i<NumPts;i++)
+	{
+		DecalPoints[i] = &LocalDecalPoints[i];
+		Pipe( *DecalPoints[i], Frame, Pts[i] );
+		if(DecalPoints[i]->Flags)
+		{
+			DecalPoints[i]->Project( Frame );//!!
+			DecalPoints[i]->ScreenX = Clamp<FLOAT>(DecalPoints[i]->ScreenX, 0, Frame->X - 1);
+			DecalPoints[i]->ScreenY = Clamp<FLOAT>(DecalPoints[i]->ScreenY, 0, Frame->Y - 1);
+		}
+		DecalPoints[i]->U = ((Pts[i] - SurfBase - Decal->Vertices[0]) | (Decal->Vertices[1] - Decal->Vertices[0]) / (Decal->Vertices[1] - Decal->Vertices[0]).Size()) / Decal->Actor->DrawScale;
+		DecalPoints[i]->V = ((Pts[i] - SurfBase - Decal->Vertices[0]) | (Decal->Vertices[3] - Decal->Vertices[0]) / (Decal->Vertices[3] - Decal->Vertices[0]).Size()) / Decal->Actor->DrawScale;
+		DecalPoints[i]->Light = FVector( Unlit, Unlit, Unlit );
+		DecalPoints[i]->Fog   = FPlane(0,0,0,0);
+	}
+	unguardSlow;
+	return NumPts;
+	unguard;
+}
+#endif /*NODECALS*/
 
 //
 // Draw the entire world.
@@ -2273,49 +3165,72 @@ void URender::DrawWorld( FSceneNode* Frame )
 	FMemMark VectorMark( VectorMem );
 	GFrameStamp++;
 
-	// Occlude and render all scene frames.
-	OccludeFrame( Frame );
-	DrawFrame( Frame );
+	// Don't ask.
+	try
+	{
+		// Render mode.
+		if( !Frame->Viewport->Actor->bAdmin && Frame->Viewport->Actor->Level->bNoCheating && !GIsEditor )
+		{
+			Frame->Viewport->Actor->RendMap = REN_DynLight;
+			Frame->Viewport->GetOuterUClient()->NoLighting = 0;
+		}
 
-	// Draw the player's weapon on top.
-	APawn* Actor
-	= Frame->Viewport->Actor->ViewTarget ? Cast<APawn>( Frame->Viewport->Actor->ViewTarget )
-	: Frame->Viewport->Actor->bBehindView ? NULL 
+		// Give the audio subsystem a chance to process the listener's surrounding geometry.
+		if( Engine->Audio && !GIsEditor )
+			Engine->Audio->RenderAudioGeometry( Frame );
+
+		// adjust LOD if rendering too slowly
+		if ( Frame->Viewport->Actor->GetLevel()->GetLevelInfo()->bDropDetail )
+		{
+			if ( Frame->Viewport->Actor->GetLevel()->GetLevelInfo()->bAggressiveLOD )
+				GlobalShapeLODAdjust = Clamp(GlobalShapeLODAdjust+0.1f,1.f,1.6f);
+			else if ( GlobalShapeLODAdjust > 1.3f )
+				GlobalShapeLODAdjust -= 0.1f;
+			else
+				GlobalShapeLODAdjust = Clamp(GlobalShapeLODAdjust+0.1f,1.f,1.6f);
+		}
+		else if ( GlobalShapeLODAdjust > 1.0 )
+			GlobalShapeLODAdjust = Clamp(GlobalShapeLODAdjust-0.1f,1.f,1.6f);
+
+		// Occlude and render all scene frames.
+		OccludeFrame( Frame );
+		DrawFrame( Frame );
+	// Have HUD draw the player's weapon on top (and any other overlays which should happen before screen flashes). 
+	AActor* Actor
+	= Frame->Viewport->Actor->bBehindView ? NULL 
+	: Frame->Viewport->Actor->ViewTarget ? Frame->Viewport->Actor->ViewTarget
 	: Frame->Viewport->Actor;
 	if
 	(	!GIsEditor
 	&&	Actor
-	&&	Actor->Weapon
 	&&	(Frame->Viewport->Actor->ShowFlags & SHOW_Actors) )
 	{
-		Actor->Weapon->eventInvCalcView();
-		Actor->Weapon->bHidden = 0;
-		Actor->XLevel->SetActorZone( Actor->Weapon, 1, 0 );
+		GUglyHackFlags|=1;
+		// Script sees the base FOV while it places the viewmodel: Inventory.uc computes
+		//     DrawOffset = (0.9/PawnOwner.FOVAngle * PlayerViewOffset) >> ViewRotation
+		// with PlayerViewOffset's X forward, so a wider FOV would pull the weapon towards the camera. The
+		// corrected FOV it is projected with is UCanvas::execDrawActor's half; together the viewmodel keeps its
+		// 4:3 look at any aspect.
+		APlayerPawn* FovActor  = Frame->Viewport->Actor;
+		FLOAT        SavedFov  = FovActor->FovAngle;
+		UBOOL        bBaseSwap = Abs( SavedFov - GAutoFovFrameBase ) > 0.01f;
+		if( bBaseSwap )
+			FovActor->FovAngle = GAutoFovFrameBase;
 
-		// AutoFOV, viewmodel pass. The weapon shares the world's scene node, so by default it rides the
-		// corrected FOV, which preserves its reference-aspect proportions (ufrontWeaponFov returns the world
-		// value and this costs nothing). Only when WeaponScale is not 1.0 is it drawn at a different FOV:
-		// write the new value and refresh the frame, which is all the invalidation needed: the GL devices
-		// re-enter SetSceneNode at the top of each primitive and rebuild their projection when
-		// Viewport->Actor->FovAngle changed, and SoftDrv reads it directly. Do not "invalidate" with
-		// SetSceneNode(NULL): not every render device accepts a NULL frame.
-		FLOAT SavedWeaponFov = Frame->Viewport->Actor->FovAngle;
-		FLOAT WeaponFov      = ufrontWeaponFov( GAutoFovFrameBase, SavedWeaponFov );
-		UBOOL bWeaponFovPass = Abs( WeaponFov - SavedWeaponFov ) > 0.01f;
-		if( bWeaponFovPass )
+		Actor->eventRenderOverlays(Frame->Viewport->Canvas);
+
+		if( bBaseSwap )
 		{
-			Frame->Viewport->Actor->FovAngle = WeaponFov;
-			Frame->ComputeRenderSize();
+			FovActor->FovAngle = SavedFov;
+			Frame->ComputeRenderSize();   // leave the frame agreeing with the restored angle
 		}
+		GUglyHackFlags&=~1;
+	}
 
-		GRender->DrawActor( Frame, Actor->Weapon );
-
-		if( bWeaponFovPass )
-		{
-			Frame->Viewport->Actor->FovAngle = SavedWeaponFov;
-			Frame->ComputeRenderSize();
-		}
-		Actor->Weapon->bHidden = 1;
+	}
+	catch (...)
+	{
+		debugf(TEXT("Anomalous singularity in URender::DrawWorld"));
 	}
 
 	MemMark.Pop();

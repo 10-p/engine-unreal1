@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnName.h: Unreal global name types.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -10,7 +10,7 @@
 	Definitions.
 ----------------------------------------------------------------------------*/
 
-// Maximum size of name in characters.
+// Maximum size of name.
 enum {NAME_SIZE	= 64};
 
 // Name index.
@@ -35,33 +35,19 @@ struct FNameEntry
 {
 	// Variables.
 	NAME_INDEX	Index;				// Index of name in hash.
-	DWORD		Flags;				// RF_TagImp, RF_TagExp, RF_Intrinsic.
+	DWORD		Flags;				// RF_TagImp, RF_TagExp, RF_Native.
 	FNameEntry*	HashNext;			// Pointer to the next entry in this hash bin's linked list.
 
 	// The name string.
-	char		Name[NAME_SIZE];	// Name, variable-sized.
+	TCHAR		Name[NAME_SIZE];	// Name, variable-sized.
 
 	// Functions.
-	friend FArchive& operator<<( FArchive& Ar, FNameEntry& E )
-	{
-		guard(FNameEntry<<);
-		Ar.String( E.Name, NAME_SIZE );
-		return Ar << E.Flags;
-		unguard;
-	}
-	friend FNameEntry* AllocateNameEntry( const char* Name, DWORD Index, DWORD Flags, FNameEntry* HashNext )
-	{
-		guard(AllocateNameEntry);
-
-		FNameEntry *NameEntry = (FNameEntry*)appMalloc( sizeof(FNameEntry) + appStrlen(Name) + 1 - NAME_SIZE, "NameEntry" );
-		NameEntry->Index      = Index;
-		NameEntry->Flags      = Flags;
-		NameEntry->HashNext   = HashNext;
-		appStrcpy( NameEntry->Name, Name );
-		return NameEntry;
-
-		unguard;
-	}
+	CORE_API friend FArchive& operator<<( FArchive& Ar, FNameEntry& E );
+	CORE_API friend FNameEntry* AllocateNameEntry( const TCHAR* Name, DWORD Index, DWORD Flags, FNameEntry* HashNext );
+};
+template <> struct TTypeInfo<FNameEntry*> : public TTypeInfoBase<FNameEntry*>
+{
+	static UBOOL NeedsDestructor() {return 0;}
 };
 
 /*----------------------------------------------------------------------------
@@ -73,39 +59,39 @@ struct FNameEntry
 // into the name table and every name in Unreal is stored once
 // and only once in that table.  Names are case-insensitive.
 //
-enum EName : _WORD;
+#define checkName checkSlow
 class CORE_API FName 
 {
 public:
 	// Accessors.
-	const char* operator*() const
+	const TCHAR* operator*() const
 	{
-		debug(Index < Names.Num());
-		debug(Names(Index));
+		checkName(Index < Names.Num());
+		checkName(Names(Index));
 		return Names(Index)->Name;
 	}
 	NAME_INDEX GetIndex() const
 	{
-		debug(Index < Names.Num());
-		debug(Names(Index));
+		checkName(Index < Names.Num());
+		checkName(Names(Index));
 		return Index;
 	}
 	DWORD GetFlags() const
 	{
-		debug(Index < Names.Num());
-		debug(Names(Index));
+		checkName(Index < Names.Num());
+		checkName(Names(Index));
 		return Names(Index)->Flags;
 	}
-	void SetFlags( DWORD Set )
+	void SetFlags( DWORD Set ) const
 	{
-		debug(Index < Names.Num());
-		debug(Names(Index));
+		checkName(Index < Names.Num());
+		checkName(Names(Index));
 		Names(Index)->Flags |= Set;
 	}
-	void ClearFlags( DWORD Clear )
+	void ClearFlags( DWORD Clear ) const
 	{
-		debug(Index < Names.Num());
-		debug(Names(Index));
+		checkName(Index < Names.Num());
+		checkName(Names(Index));
 		Names(Index)->Flags &= ~Clear;
 	}
 	UBOOL operator==( const FName& Other ) const
@@ -122,22 +108,29 @@ public:
 	}
 
 	// Constructors.
-	FName( const char* Name, EFindName FindType=FNAME_Add );
-	FName() {}
-	FName( EName N )
-	{
-		Index = N;
-	}
+	FName( enum EName N )
+	: Index( N )
+	{}
+	FName()
+	{}
+	FName( const TCHAR* Name, EFindName FindType=FNAME_Add );
 
 	// Name subsystem.
-	static void InitTables();
-	static void InitSubsystem();
-	static void ExitSubsystem();
+	static void StaticInit();
+	static void StaticExit();
 	static void DeleteEntry( int i );
-	static void DisplayHash( class FOutputDevice* Out );
-	static void Hardcode( FNameEntry& AutoName );
+	static void DisplayHash( class FOutputDevice& Ar );
+	static void Hardcode( FNameEntry* AutoName );
 
 	// Name subsystem accessors.
+	static const TCHAR* SafeString( EName Index )
+	{
+		return Initialized ? Names(Index)->Name : TEXT("Uninitialized");
+	}
+	static UBOOL SafeSuppressed( EName Index )
+	{
+		return Initialized && (Names(Index)->Flags & 0x00001000);
+	}
 	static int GetMaxNames()
 	{
 		return Names.Num();
@@ -145,6 +138,10 @@ public:
 	static FNameEntry* GetEntry( int i )
 	{
 		return Names(i);
+	}
+	static UBOOL GetInitialized()
+	{
+		return Initialized;
 	}
 
 private:
@@ -154,10 +151,13 @@ private:
 	// Static subsystem variables.
 	static TArray<FNameEntry*>	Names;			 // Table of all names.
 	static TArray<INT>          Available;       // Indices of available names.
-	static FNameEntry*			NameHash[8192];  // Hashed names.
-	static INT					Duplicate;       // Duplicate name, if any.
-	static UBOOL				Initialized;     // Set by InitTables.
+	static FNameEntry*			NameHash[4096];  // Hashed names.
+	static UBOOL				Initialized;	 // Subsystem initialized.
 };
+inline DWORD GetTypeHash( const FName N )
+{
+	return N.GetIndex();
+}
 
 /*----------------------------------------------------------------------------
 	The End.

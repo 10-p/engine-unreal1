@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnMover.cpp: Keyframe mover actor code
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -35,7 +35,7 @@ void AMover::PostLoad()
 
 	// Fix brush poly iLinks which were broken.
 	if( Brush && Brush->Polys )
-		for( INT i=0; i<Brush->Polys->Num(); i++ )
+		for( INT i=0; i<Brush->Polys->Element.Num(); i++ )
 			Brush->Polys->Element(i).iLink = i;
 
 	unguard;
@@ -103,18 +103,18 @@ void AMover::SetWorldRaytraceKey()
 	guard(AMover::SetWorldRaytraceKey);
 	if( WorldRaytraceKey!=255 )
 	{
-		WorldRaytraceKey = Clamp((INT)WorldRaytraceKey,0,(INT)ARRAY_COUNT(KeyPos)-1);
-		if( bCollideActors && XLevel->Hash ) XLevel->Hash->RemoveActor( this );
+		WorldRaytraceKey = Clamp<INT>((INT)WorldRaytraceKey,0,(INT)ARRAY_COUNT(KeyPos)-1);
+		if( bCollideActors && GetLevel()->Hash ) GetLevel()->Hash->RemoveActor( this );
 		Location = BasePos + KeyPos[WorldRaytraceKey];
 		Rotation = BaseRot + KeyRot[WorldRaytraceKey];
-		if( bCollideActors && XLevel->Hash ) XLevel->Hash->AddActor( this );
-		if( XLevel->BrushTracker )
-			XLevel->BrushTracker->Update( this );
+		if( bCollideActors && GetLevel()->Hash ) GetLevel()->Hash->AddActor( this );
+		if( GetLevel()->BrushTracker )
+			GetLevel()->BrushTracker->Update( this );
 	}
 	else
 	{
-		if( XLevel->BrushTracker )
-			XLevel->BrushTracker->Flush( this );
+		if( GetLevel()->BrushTracker )
+			GetLevel()->BrushTracker->Flush( this );
 	}
 	unguard;
 }
@@ -122,13 +122,13 @@ void AMover::SetBrushRaytraceKey()
 {
 	guard(AMover::SetBrushRaytraceKey);
 
-	BrushRaytraceKey = Clamp((INT)BrushRaytraceKey,0,(INT)ARRAY_COUNT(KeyPos)-1);
-	if( bCollideActors && XLevel->Hash ) XLevel->Hash->RemoveActor( this );
+	BrushRaytraceKey = Clamp<INT>((INT)BrushRaytraceKey,0,(INT)ARRAY_COUNT(KeyPos)-1);
+	if( bCollideActors && GetLevel()->Hash ) GetLevel()->Hash->RemoveActor( this );
 	Location = BasePos + KeyPos[BrushRaytraceKey];
 	Rotation = BaseRot + KeyRot[BrushRaytraceKey];
-	if( bCollideActors && XLevel->Hash ) XLevel->Hash->AddActor( this );
-	if( XLevel->BrushTracker )
-		XLevel->BrushTracker->Update( this );
+	if( bCollideActors && GetLevel()->Hash ) GetLevel()->Hash->AddActor( this );
+	if( GetLevel()->BrushTracker )
+		GetLevel()->BrushTracker->Update( this );
 
 	unguard;
 }
@@ -138,14 +138,14 @@ void AMover::PostRaytrace()
 	ABrush::PostRaytrace();
 
 	// Called before/after raytracing session beings.
-	if( bCollideActors && XLevel->Hash ) XLevel->Hash->RemoveActor( this );
+	if( bCollideActors && GetLevel()->Hash ) GetLevel()->Hash->RemoveActor( this );
 	Location = BasePos + KeyPos[KeyNum];
 	Rotation = BaseRot + KeyRot[KeyNum];
-	if( bCollideActors && XLevel->Hash ) XLevel->Hash->AddActor( this );
+	if( bCollideActors && GetLevel()->Hash ) GetLevel()->Hash->AddActor( this );
 	SavedPos = FVector(0,0,0);
 	SavedRot = FRotator(0,0,0);
-	if( XLevel->BrushTracker )
-		XLevel->BrushTracker->Update( this );
+	if( GetLevel()->BrushTracker )
+		GetLevel()->BrushTracker->Update( this );
 
 	unguard;
 }

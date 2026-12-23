@@ -1,6 +1,6 @@
 /*===============================================================================
 	UnCache.h: Unreal fast memory cache support.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney.
@@ -16,22 +16,19 @@
 class CORE_API FMemCache
 {
 public:
-	//////////////////////
-	// Public interface //
-	//////////////////////
-
-	// Information about a cache item.
+	// Information about a cache item (32 bytes).
+	enum {COST_INFINITE=0x1000000};
 	class CORE_API FCacheItem
 	{
 	public:
 		friend class FMemCache;
 		void Unlock()
 		{
-#if CHECK_ALL
+#if DO_GUARD_SLOW
 			if( this == NULL )
-				appError( "Unlock: Null cache item" );
+				appErrorf( TEXT("Unlock: Null cache item") );
 			if( Cost < COST_INFINITE )
-				appErrorf( "Unlock: Item %08X.%08X is not locked", (DWORD)(Id>>32), (DWORD)Id );
+				appErrorf( TEXT("Unlock: Item %08X.%08X is not locked"), (DWORD)(Id>>32), (DWORD)Id );
 #endif
 			Cost -= COST_INFINITE;
 		}
@@ -45,7 +42,6 @@ public:
 		}
 		INT GetSize()
 		{
-			debug(LinearNext);
 			return LinearNext->Data - Data;
 		}
 		BYTE GetExtra()
@@ -57,8 +53,17 @@ public:
 			Extra = B;
 		}
 		typedef _WORD TCacheTime;
+		INT GetCost()
+		{
+			return Cost;
+		}
+		TCacheTime GetTime()
+		{
+			return Time;
+		}
+
+		// Implementation.
 	private:
-		// Private variables: Note 32-byte alignment.
 		QWORD		Id;				// This item's cache id, 0=unused.
 		BYTE*		Data;			// Pointer to the item's data.
 		TCacheTime	Time;			// Last Get() time.
@@ -78,11 +83,23 @@ public:
 	BYTE* Create( QWORD Id, FCacheItem *&Item, INT CreateSize, INT Alignment=DEFAULT_ALIGNMENT, INT SafetyPad=0 );
 	void Tick();
 	void CheckState();
-	UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem );
-	void Status( char* Msg );
+	UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
+	void Status( TCHAR* Msg );
 	INT GetTime() {return Time;}
 
-	// FMemCache inlines.
+	// Accessors.
+	FCacheItem* First()
+	{
+		return CacheItems;
+	}
+	FCacheItem* Last()
+	{
+		return LastItem;
+	}
+	FCacheItem* Next( FCacheItem* Item )
+	{
+		return Item->LinearNext;
+	}
 	DWORD GHash( DWORD Val )
 	{
 		return (Val ^ (Val>>12) ^ (Val>>24)) & (HASH_COUNT-1);
@@ -91,7 +108,9 @@ public:
 	{	
 		guardSlow(FMemCache::Get);
 		clockSlow(GetCycles);
+#if DO_SLOW_CLOCK
 		NumGets++;
+#endif
 		if( Id==MruId )
 		{
 			Item = MruItem;
@@ -119,34 +138,32 @@ public:
 
 private:
 	// Constants.
-	enum {COST_INFINITE=0x1000000};
+#ifdef PLATFORM_LOW_MEMORY
+	enum {HASH_COUNT=8192};
+#else
 	enum {HASH_COUNT=16384};
+#endif
 	enum {IGNORE_SIZE=256};
 
 	// Variables.
-	INT Initialized;
-	INT Time;
-	QWORD MruId;
+	UBOOL		Initialized;
+	INT			Time;
+	QWORD		MruId;
 	FCacheItem* MruItem;
-
-	// Stats.
-	INT NumGets,NumCreates,CreateCycles,GetCycles,TickCycles;
-	INT ItemsFresh,ItemsStale,ItemsTotal,ItemGaps;
-	INT MemFresh,MemStale,MemTotal;
-
-	// Linked list of item associated with cache memory, linked via LinearNext and
-	// LinearPrev order of memory.
-	void*       ItemMemory;
+	FCacheItem* ItemMemory;
 	FCacheItem* CacheItems;
 	FCacheItem* LastItem;
-	void CreateNewFreeSpace( BYTE* Start, BYTE* End, FCacheItem* Prev, FCacheItem* Next, INT Segment );
-
-	// First item in unused item list (these items are not associated with cache
-	// memory). Linked via LinearNext in FIFO order.
 	FCacheItem* UnusedItems;
-
-	// The hash table.
 	FCacheItem* HashItems[HASH_COUNT];
+	BYTE*       CacheMemory;
+
+	// Stats.
+	INT			NumGets, NumCreates, CreateCycles, GetCycles, TickCycles;
+	INT			ItemsFresh, ItemsStale, ItemsTotal, ItemGaps;
+	INT			MemFresh, MemStale, MemTotal;
+
+	// Internal functions.
+	void CreateNewFreeSpace( BYTE* Start, BYTE* End, FCacheItem* Prev, FCacheItem* Next, INT Segment );
 	void Unhash( QWORD Id )
 	{
 		for( FCacheItem** PrevLink=&HashItems[GHash(Id)]; *PrevLink; PrevLink=&(*PrevLink)->HashNext )
@@ -157,26 +174,18 @@ private:
 				return;
 			}
 		}
-		appErrorf( "%s", "Unhashed item" );
+		appErrorf( TEXT("Unhashed item") );
 	}
-
-	// Merging items.
 	FCacheItem* MergeWithNext( FCacheItem* First );
-
-	// Flushing individual items.
 	FCacheItem* FlushItem( FCacheItem* Item, UBOOL IgnoreLocked=0 );
-
-	// Original memory allocations.
-	FCacheItem *UnusedItemMemory;
-	BYTE       *CacheMemory;
-
-	// State checking.
 	void ConditionalCheckState()
 	{
-#if CHECK_ALL || defined(_DEBUG)
+#if DO_GUARD_SLOW
 		CheckState();
 #endif
 	}
+
+	// Friends.
 	friend class FCacheItem;
 };
 

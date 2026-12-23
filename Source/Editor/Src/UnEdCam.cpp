@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEdCam.cpp: Unreal editor camera movement/selection functions
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -35,6 +35,11 @@ INT GForceXSnap=0, GForceYSnap=0, GForceZSnap=0;
 UBOOL GPivotShown=0, GSnapping=0;
 FVector GPivotLocation, GSnappedLocation, GGridBase;
 FRotator GPivotRotation, GSnappedRotation;
+
+// Temporary.
+static TArray<INT> OriginalUVectors;
+static TArray<INT> OriginalVVectors;
+static INT OrigNumVectors=0;
 
 /*-----------------------------------------------------------------------------
    Primitive mappings of input to axis movement and rotation.
@@ -103,7 +108,7 @@ void CalcFreeMoveRot
 		}
 		else
 		{
-			appErrorf( "Invalid rendering mode" );
+			appErrorf( TEXT("Invalid rendering mode") );
 			return;
 		}
 
@@ -204,7 +209,7 @@ void CalcAxialMoveRot
 		}
 		else
 		{
-			appErrorf("Invalid rendering mode");
+			appErrorf( TEXT("Invalid rendering mode") );
 			return;
 		}
 
@@ -347,32 +352,32 @@ UBOOL ScaleIsWithinBounds( FVector* V, FLOAT Min, FLOAT Max )
 void UEditorEngine::NoteActorMovement( ULevel* Level )
 {
 	guard(NoteActorMovement);
+	INT i;
 	UBOOL Found=0;
 	if( !GUndo && !(GEditor->ClickFlags & CF_MOVE_ACTOR) )
 	{
 		GEditor->ClickFlags |= CF_MOVE_ACTOR;
-		GEditor->Trans->Begin( Level, "Actor movement" );
+		GEditor->Trans->Begin( TEXT("Actor movement") );
 		GSnapping=0;
-		INT i;
-		for( i=0; i<Level->Num(); i++ )
+		for( INT i=0; i<Level->Actors.Num(); i++ )
 		{
 			AActor* Actor = Level->Actors(i);
 			if( Actor && Actor->bSelected )
 				break;
 		}
-		if( i==Level->Num() )
+		if( i==Level->Actors.Num() )
 		{
 			Level->Brush()->Modify();
 			Level->Brush()->bSelected = 1;
 			GEditor->NoteSelectionChange( Level );
 		}
-		for( i=0; i<Level->Num(); i++ )
+		for( i=0; i<Level->Actors.Num(); i++ )
 		{
 			AActor* Actor = Level->Actors(i);
 			if( Actor && Actor->bSelected && Actor->bEdShouldSnap )
-				GSnapping=1;
+				GSnapping = 1;
 		}
-		for( i=0; i<Level->Num(); i++ )
+		for( i=0; i<Level->Actors.Num(); i++ )
 		{
 			AActor* Actor = Level->Actors(i);
 			if( Actor && Actor->bSelected )
@@ -394,7 +399,7 @@ void UEditorEngine::FinishAllSnaps( ULevel* Level )
 {
 	guard(UEditorEngine::FinishAllSnaps);
 	ClickFlags &= ~CF_MOVE_ACTOR;
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 		if( Level->Actors(i) && Level->Actors(i)->bSelected )
 			Level->Actors(i)->PostEditMove();
 	unguard;
@@ -433,7 +438,7 @@ void UEditorEngine::SetPivot( FVector NewPivot, UBOOL SnapPivotToGrid, UBOOL DoM
 	// Check all actors.
 	INT Count=0, SnapCount=0;
 	AActor* SingleActor=NULL;
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		if( Level->Actors(i) && Level->Actors(i)->bSelected )
 		{
@@ -518,7 +523,7 @@ void MoveActors( ULevel* Level, FVector Delta, FRotator DeltaRot, UBOOL Constrai
 	// Move the actors.
 	if( Delta!=FVector(0,0,0) || DeltaRot!=FRotator(0,0,0) )
 	{
-		for( INT i=0; i<Level->Num(); i++ )
+		for( INT i=0; i<Level->Actors.Num(); i++ )
 		{
 			AActor* Actor = Level->Actors(i);
 			if( Actor && (Actor->bSelected || Actor==ViewActor) )
@@ -533,7 +538,7 @@ void MoveActors( ULevel* Level, FVector Delta, FRotator DeltaRot, UBOOL Constrai
 	unguard;
 }
 
-#if 1 //WOT
+#if 1 //LEGEND
 /*-----------------------------------------------------------------------------
    Vertex editing functions.
 -----------------------------------------------------------------------------*/
@@ -553,13 +558,14 @@ static TArray<FPolyVertex> VertexEditList;
 void GrabVertex( ULevel* Level )
 {
 	guard(GrabVertex);
+	INT i;
 
 	if( VertexEditActor!=NULL )
 		return;
 
 	// Find the selected brush -- abort if none is found.
 	AActor* Actor=NULL;
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		Actor = Level->Actors(i);
 		if( Actor && Actor->bSelected && Actor->IsBrush() )
@@ -571,12 +577,12 @@ void GrabVertex( ULevel* Level )
 	if( VertexEditActor==NULL )
 		return;
 
-	//!! Tim, Undo doesn't seem to work for vertex editing.  Do I need to set RF_Transactional? MWP
+	//!! Tim, Undo doesn't seem to work for vertex editing.  Do I need to set RF_Transactional? LEGEND
 	VertexEditActor->Brush->Modify();
 
 	// examine all the points and grab those that are within range of the pivot location
 	UPolys* Polys = VertexEditActor->Brush->Polys;
-	for( INT i=0; i<Polys->Num(); i++ ) 
+	for( i=0; i<Polys->Element.Num(); i++ ) 
 	{
 		FCoords BrushC(VertexEditActor->ToWorld());
 		for( INT j=0; j<Polys->Element(i).NumVertices; j++ ) 
@@ -592,6 +598,28 @@ void GrabVertex( ULevel* Level )
 	unguard;
 }
 
+void RecomputePoly( FPoly* Poly, INT i )
+{
+	// force recalculation of normal, and texture U and V coordinates in FPoly::Finalize()
+	Poly->Normal = FVector(0,0,0);
+	Poly->TextureU = FVector(0,0,0);
+	Poly->TextureV = FVector(0,0,0);
+#if 1
+	// catch normalization exceptions to warn about non-planar polys
+	try
+	{
+		Poly->Finalize( 0 );
+	}
+	catch(...)
+	{
+		debugf( TEXT("WARNING: FPoly::Finalize() failed on Poly %d  (You broke the poly!)"), i );
+	}
+#else
+	// ignore non-planar polys
+	Poly->Finalize( 1 );
+#endif
+}
+
 //
 // Release the vertex when <Alt> is released, then update the brush
 //
@@ -602,26 +630,10 @@ void ReleaseVertex( ULevel* Level )
 	if( VertexEditActor==NULL )
 		return;
 
+	// finalize all the polys in the brush (recompute poly surface and TextureU/V normals)
 	UPolys* Polys = VertexEditActor->Brush->Polys;
-	for( INT i=0; i<Polys->Num(); i++ ) 
-	{
-		// force recalculation of normal, and texture U and V coordinates in FPoly::Finalize()
-		Polys->Element(i).Normal = FVector(0,0,0);
-		Polys->Element(i).TextureU = FVector(0,0,0);
-		Polys->Element(i).TextureV = FVector(0,0,0);
-#if 1
-		// catch normalization exceptions to warn about non-planar polys
-		try {
-			Polys->Element(i).Finalize( 0 );
-		}
-		catch(...) {
-			debugf( "WARNING: FPoly::Finalize() failed on Poly %d  (You broke the poly!)", i );
-		}
-#else
-		// ignore non-planar polys
-		Polys->Element(i).Finalize( 1 );
-#endif
-	}
+	for( INT i=0; i<Polys->Element.Num(); i++ ) 
+		RecomputePoly( &Polys->Element(i), i );
 
 	VertexEditActor->Brush->BuildBound();
 
@@ -647,11 +659,14 @@ void MoveVertex( ULevel* Level, FVector Delta, UBOOL Constrained )
 	// Update global pivot.
 	if( Constrained )
 	{
-		FVector   OldLocation = GSnappedLocation;
-		GSnappedLocation      = (GPivotLocation += Delta   );
+		FVector OldLocation = GSnappedLocation;
+		GSnappedLocation = ( GPivotLocation += Delta );
 		if( GSnapping )
+		{
+			GGridBase = FVector(0,0,0);
 			GEditor->Constraints.Snap( Level, GSnappedLocation, GGridBase, GSnappedRotation );
-		Delta                 = GSnappedLocation - OldLocation;
+		}
+		Delta = GSnappedLocation - OldLocation;
 	}
 
 	// Move the vertex.
@@ -660,15 +675,18 @@ void MoveVertex( ULevel* Level, FVector Delta, UBOOL Constrained )
 		// examine all the points
 		UPolys* Polys = VertexEditActor->Brush->Polys;
 
-		Polys->ModifyAllItems();
+		Polys->Element.ModifyAllItems();
 
-		FCoords BrushC(VertexEditActor->ToWorld());
+		FModelCoords Uncoords;
+		((ABrush*)VertexEditActor)->BuildCoords( NULL, &Uncoords );
+		VertexEditActor->Brush->Modify();
 		for( INT k=0; k<VertexEditList.Num(); k++ ) 
 		{
 			INT i = VertexEditList(k).PolyIndex;
 			INT j = VertexEditList(k).VertexIndex;
-			Polys->Element(i).Vertex[j] += Delta.TransformVectorBy(BrushC); //!! rotation transform is backwards MWP
+			Polys->Element(i).Vertex[j] += Delta.TransformVectorBy( Uncoords.PointXform );
 		}
+		VertexEditActor->Brush->PostEditChange();
 	}
 
 	unguard;
@@ -689,8 +707,8 @@ void NoteTextureMovement( ULevel* Level )
 	guard(NoteTextureMovement);
 	if( !GUndo && !(GEditor->ClickFlags & CF_MOVE_TEXTURE) )
 	{
-		GEditor->Trans->Begin( Level, "Texture movement" );
-		Level->Model->Surfs->ModifySelected(1);
+		GEditor->Trans->Begin( TEXT("Texture movement") );
+		Level->Model->ModifySelectedSurfs(1);
 		GEditor->Trans->End ();
 		GEditor->ClickFlags |= CF_MOVE_TEXTURE;
 	}
@@ -718,8 +736,8 @@ void UEditorEngine::MouseDelta
 	FRotator		DeltaRot;
 	FLOAT			TempFloat,TempU,TempV,Speed;
 	int				Temp;
+	int				i;
 	static FLOAT	TextureAngle=0.0;
-	static INT	*OriginalUVectors = NULL,*OriginalVVectors = NULL,OrigNumVectors=0;
 
 	if( Viewport->Actor->RendMap==REN_TexView )
 	{
@@ -738,8 +756,7 @@ void UEditorEngine::MouseDelta
 		return;
 	}
 
-	ABrush* BrushActor = Viewport->Actor->XLevel->Brush();
-	UModel* Brush      = BrushActor->Brush;
+	ABrush* BrushActor = Viewport->Actor->GetLevel()->Brush();
 
 	Delta.X    		= 0.0;  Delta.Y  		= 0.0;  Delta.Z   		= 0.0;
 	DeltaRot.Pitch	= 0.0;  DeltaRot.Yaw	= 0.0;  DeltaRot.Roll	= 0.0;
@@ -761,28 +778,25 @@ void UEditorEngine::MouseDelta
 		{
 			// Guarantee that each texture u and v vector on each selected polygon
 			// is unique in the world.
-			if( OriginalUVectors ) appFree(OriginalUVectors);
-			if( OriginalVVectors ) appFree(OriginalVVectors);
-			INT Size = Viewport->Actor->XLevel->Model->Surfs->Num() * sizeof(INT);
-			OriginalUVectors = (INT *)appMalloc(Size,"OriginalUVectors");
-			OriginalVVectors = (INT *)appMalloc(Size,"OriginalVVectors");
-			OrigNumVectors = Viewport->Actor->XLevel->Model->Vectors->Num();
-			for( INT i=0; i<Viewport->Actor->XLevel->Model->Surfs->Num(); i++ )
+			OriginalUVectors.Empty( Viewport->Actor->GetLevel()->Model->Surfs.Num() );
+			OriginalVVectors.Empty( Viewport->Actor->GetLevel()->Model->Surfs.Num() );
+			OrigNumVectors = Viewport->Actor->GetLevel()->Model->Vectors.Num();
+			for( INT i=0; i<Viewport->Actor->GetLevel()->Model->Surfs.Num(); i++ )
 			{
-				FBspSurf *Surf = &Viewport->Actor->XLevel->Model->Surfs->Element(i);
-				OriginalUVectors[i] = Surf->vTextureU;
-				OriginalVVectors[i] = Surf->vTextureV;
+				FBspSurf* Surf = &Viewport->Actor->GetLevel()->Model->Surfs(i);
+				OriginalUVectors.AddItem( Surf->vTextureU );
+				OriginalVVectors.AddItem( Surf->vTextureV );
 				if( Surf->PolyFlags & PF_Selected )
 				{
-					int n			= Viewport->Actor->XLevel->Model->Vectors->Add();
-					FVector *V		= &Viewport->Actor->XLevel->Model->Vectors->Element(n);
-					*V				= Viewport->Actor->XLevel->Model->Vectors->Element(Surf->vTextureU);
+					INT n			=  Viewport->Actor->GetLevel()->Model->Vectors.Add();
+					FVector *V		= &Viewport->Actor->GetLevel()->Model->Vectors(n);
+					*V				=  Viewport->Actor->GetLevel()->Model->Vectors(Surf->vTextureU);
 					Surf->vTextureU = n;
-					n				= Viewport->Actor->XLevel->Model->Vectors->Add();
-					V				= &Viewport->Actor->XLevel->Model->Vectors->Element(n);
-					*V				= Viewport->Actor->XLevel->Model->Vectors->Element(Surf->vTextureV);
+					n				=  Viewport->Actor->GetLevel()->Model->Vectors.Add();
+					V				= &Viewport->Actor->GetLevel()->Model->Vectors(n);
+					*V				=  Viewport->Actor->GetLevel()->Model->Vectors(Surf->vTextureV);
 					Surf->vTextureV = n;
-					Surf->iLightMap = INDEX_NONE; // Invalidate lighting mesh
+					Surf->iLightMap = INDEX_NONE;
 				}
 			}
 			TextureAngle = 0.0;
@@ -791,52 +805,48 @@ void UEditorEngine::MouseDelta
 	if( Buttons & MOUSE_LastRelease )
 	{
 		Viewport->SetMouseCapture( 0, 0 );
-		FinishAllSnaps( Viewport->Actor->XLevel );
-		if( OriginalUVectors )
+		FinishAllSnaps( Viewport->Actor->GetLevel() );
+		if( OriginalUVectors.Num() )
 		{
 			// Finishing up texture rotate mode.  Go through and minimize the set of
 			// vectors we've been adjusting by merging the new vectors in and eliminating
 			// duplicates.
 			FMemMark Mark(GMem);
-			int Count = Viewport->Actor->XLevel->Model->Vectors->Num();
-			FVector *AllVectors = new(GMem,Count)FVector;
-			appMemcpy( AllVectors, &Viewport->Actor->XLevel->Model->Vectors->Element(0), Count*sizeof(FVector) );
-			Viewport->Actor->XLevel->Model->Vectors->SetNum( OrigNumVectors );
-			for( INT i=0; i<Viewport->Actor->XLevel->Model->Surfs->Num(); i++ )
+			for( INT i=0; i<Viewport->Actor->GetLevel()->Model->Surfs.Num(); i++ )
 			{
-				FBspSurf *Surf = &Viewport->Actor->XLevel->Model->Surfs->Element(i);
+				FBspSurf *Surf = &Viewport->Actor->GetLevel()->Model->Surfs(i);
 				if( Surf->PolyFlags & PF_Selected )
 				{
 					// Update master texture coordinates but not base.
-					polyUpdateMaster (Viewport->Actor->XLevel->Model,i,1,0);
+					polyUpdateMaster (Viewport->Actor->GetLevel()->Model,i,1,0);
 
 					// Add this poly's vectors, merging with the level's existing vectors.
-					Surf->vTextureU = bspAddVector(Viewport->Actor->XLevel->Model,&AllVectors[Surf->vTextureU],0);
-					Surf->vTextureV = bspAddVector(Viewport->Actor->XLevel->Model,&AllVectors[Surf->vTextureV],0);
+					Surf->vTextureU = bspAddVector(Viewport->Actor->GetLevel()->Model,&Viewport->Actor->GetLevel()->Model->Vectors(Surf->vTextureU),0);
+					Surf->vTextureV = bspAddVector(Viewport->Actor->GetLevel()->Model,&Viewport->Actor->GetLevel()->Model->Vectors(Surf->vTextureV),0);
 				}
 			}
 			Mark.Pop();
-			appFree(OriginalUVectors); OriginalUVectors=NULL;
-			appFree(OriginalVVectors); OriginalVVectors=NULL;
+			OriginalUVectors.Empty();
+			OriginalVVectors.Empty();
 		}
 	}
 	switch( Mode )
 	{
 		case EM_None:
-			debugf( NAME_Warning, "Editor is disabled" );
+			debugf( NAME_Warning, TEXT("Editor is disabled") );
 			break;
 		case EM_ViewportMove:
-#if 1 //WOT
+#if 1
 			// only enable <Alt> (vertex editing) while mode == EM_ViewportMove 
 			// (not available from Zoom or other modes due to "goto")
 			//
 			// call always because MOUSE_FirstHit can come before or after MOUSE_Alt
 			if( Buttons & MOUSE_Alt ) {
-				GrabVertex( Viewport->Actor->XLevel );
+				GrabVertex( Viewport->Actor->GetLevel() );
 
 			// release the vertex if either the mouse button or <Alt> key is released
 			} else if( Buttons & MOUSE_LastRelease || !( Buttons & MOUSE_Alt ) ) {
-				ReleaseVertex( Viewport->Actor->XLevel );
+				ReleaseVertex( Viewport->Actor->GetLevel() );
 			}
 #endif
 		case EM_ViewportZoom:
@@ -847,7 +857,7 @@ void UEditorEngine::MouseDelta
 			}
 			else
 			{
-#if 1 //WOT
+#if 1
 				if( Buttons & MOUSE_Alt )
 				{
 					// Move selected vertex.
@@ -878,7 +888,7 @@ void UEditorEngine::MouseDelta
 				{
 					Delta = (Viewport->Actor->Velocity += Delta);
 				}
-#if 1 //WOT
+#if 1
 				if( Buttons & MOUSE_Alt )
 				{
 					// Move selected vertex.
@@ -912,23 +922,86 @@ void UEditorEngine::MouseDelta
 			if( !(Buttons&MOUSE_Ctrl) )
 				goto ViewportMove;
 			NoteActorMovement( Level );
+#if 1 //LEGEND
+			for( i=0; i<Level->Actors.Num(); i++ )
+			{
+				AActor* Actor = Level->Actors(i);
+				if( Actor && Actor->IsBrush() && Actor->bSelected ) {
+		   			((ABrush*)Actor)->Modify();
+					((ABrush*)Actor)->MainScale.SheerRate = Clamp( ((ABrush*)Actor)->MainScale.SheerRate + (FLOAT)(-MouseY) / 240.0, -4.0, 4.0 );
+				}
+			}
+#else
    			BrushActor->Modify();
 			BrushActor->MainScale.SheerRate = Clamp( BrushActor->MainScale.SheerRate + (FLOAT)(-MouseY) / 240.0, -4.0, 4.0 );
+#endif
 			break;
 		case EM_BrushScale:
 			if( !(Buttons&MOUSE_Ctrl) )
 				goto ViewportMove;
 			NoteActorMovement( Level );
+#if 1 //LEGEND
+			for( i=0; i<Level->Actors.Num(); i++ )
+			{
+				AActor* Actor = Level->Actors(i);
+				if( Actor && Actor->bSelected )
+				{
+					if( Actor->IsBrush() )
+					{
+						ABrush* Brush = Cast<ABrush>(Actor);
+		   				Brush->Modify();
+						Vector = Brush->MainScale.Scale * (1 + (FLOAT)(-MouseY) / 256.0);
+						if( ScaleIsWithinBounds(&Vector,0.05,400.0) )
+						{
+							Brush->MainScale.Scale = Vector;
+						}
+					}
+					if( Buttons&MOUSE_Alt )
+					{
+						Actor->Location *= (1 + (FLOAT)(-MouseY) / 256.0);
+					}
+				}
+			}
+#else
    			BrushActor->Modify();
 			Vector = BrushActor->MainScale.Scale * (1 + (FLOAT)(-MouseY) / 256.0);
 			if( ScaleIsWithinBounds(&Vector,0.05,400.0) )
 				BrushActor->MainScale.Scale = Vector;
+#endif
 			break;
 		case EM_BrushStretch:
 			if (!(Buttons&MOUSE_Ctrl))
 				goto ViewportMove;
 			NoteActorMovement( Level );
-   			BrushActor->Modify();
+#if 1 //LEGEND
+			CalcAxialMoveRot( Viewport, MouseX, MouseY, Buttons, Delta, DeltaRot );
+			for( i=0; i<Level->Actors.Num(); i++ )
+			{
+				AActor* Actor = Level->Actors(i);
+				if( Actor && Actor->bSelected ) {
+					if( Actor->IsBrush() )
+					{
+						ABrush* Brush = Cast<ABrush>(Actor);
+						Brush->Modify();
+						Vector = Brush->MainScale.Scale;
+						Vector.X *= (1 + Delta.X / 256.0);
+						Vector.Y *= (1 + Delta.Y / 256.0);
+						Vector.Z *= (1 + Delta.Z / 256.0);
+						if( ScaleIsWithinBounds( &Vector, 0.05, 400.0 ) )
+						{
+							Brush->MainScale.Scale = Vector;
+						}
+					}
+					if( Buttons&MOUSE_Alt )
+					{
+						Actor->Location.X *= (1 + Delta.X / 256.0);
+						Actor->Location.Y *= (1 + Delta.Y / 256.0);
+						Actor->Location.Z *= (1 + Delta.Z / 256.0);
+					}
+				}
+			}
+#else
+			BrushActor->Modify();
 			CalcAxialMoveRot( Viewport, MouseX, MouseY, Buttons, Delta, DeltaRot );
 			Vector = BrushActor->MainScale.Scale;
 			Vector.X *= (1 + Delta.X / 256.0);
@@ -936,12 +1009,81 @@ void UEditorEngine::MouseDelta
 			Vector.Z *= (1 + Delta.Z / 256.0);
 			if( ScaleIsWithinBounds(&Vector,0.05,400.0) )
 				BrushActor->MainScale.Scale = Vector;
+#endif
 			break;
 		case EM_BrushSnap:
 			if( !(Buttons&MOUSE_Ctrl) )
 				goto ViewportMove;
 			NoteActorMovement( Level );
-   			BrushActor->Modify();
+#if 1 //LEGEND
+			CalcAxialMoveRot( Viewport, MouseX, MouseY, Buttons, Delta, DeltaRot );
+			for( i=0; i<Level->Actors.Num(); i++ )
+			{
+				AActor* Actor = Level->Actors(i);
+				if( Actor && Actor->IsBrush() && Actor->bSelected ) {
+		   			((ABrush*)Actor)->Modify();
+					Vector = ((ABrush*)Actor)->TempScale.Scale;
+					Vector.X *= (1 + Delta.X / 400.0);
+					Vector.Y *= (1 + Delta.Y / 400.0);
+					Vector.Z *= (1 + Delta.Z / 400.0);
+					if( ScaleIsWithinBounds(&Vector,0.05,400.0) )
+					{
+						((ABrush*)Actor)->TempScale.Scale = Vector;
+						((ABrush*)Actor)->PostScale.Scale = Vector;
+						if( Viewport->Actor->GetLevel()->Brush()->Brush->Polys->Element.Num()==0 )
+							break;
+						FBox Box = ((ABrush*)Actor)->Brush->GetRenderBoundingBox( Actor, 1 );
+
+						SnapMin   = Box.Min; Constraints.Snap(SnapMin,FVector(0,0,0));
+						DeltaMin  = ((ABrush*)Actor)->Location - SnapMin;
+						DeltaFree = ((ABrush*)Actor)->Location - Box.Min;
+						SnapMin.X = ((ABrush*)Actor)->PostScale.Scale.X * DeltaMin.X/DeltaFree.X;
+						SnapMin.Y = ((ABrush*)Actor)->PostScale.Scale.Y * DeltaMin.Y/DeltaFree.Y;
+						SnapMin.Z = ((ABrush*)Actor)->PostScale.Scale.Z * DeltaMin.Z/DeltaFree.Z;
+
+						SnapMax   = Box.Max; Constraints.Snap(SnapMax,FVector(0,0,0));
+						DeltaMax  = ((ABrush*)Actor)->Location - SnapMax;
+						DeltaFree = ((ABrush*)Actor)->Location - Box.Max;
+						SnapMax.X = ((ABrush*)Actor)->PostScale.Scale.X * DeltaMax.X/DeltaFree.X;
+						SnapMax.Y = ((ABrush*)Actor)->PostScale.Scale.Y * DeltaMax.Y/DeltaFree.Y;
+						SnapMax.Z = ((ABrush*)Actor)->PostScale.Scale.Z * DeltaMax.Z/DeltaFree.Z;
+
+						// Set PostScale so brush extents are grid snapped in all directions of movement.
+						if( GForceXSnap || Delta.X!=0 )
+						{
+							GForceXSnap = 1;
+							if( (SnapMin.X>0.05) &&
+								((SnapMax.X<=0.05) ||
+								(Abs(SnapMin.X-((ABrush*)Actor)->PostScale.Scale.X) < Abs(SnapMax.X-((ABrush*)Actor)->PostScale.Scale.X))))
+								((ABrush*)Actor)->PostScale.Scale.X = SnapMin.X;
+							else if( SnapMax.X>0.05 )
+								((ABrush*)Actor)->PostScale.Scale.X = SnapMax.X;
+						}
+						if( GForceYSnap || Delta.Y!=0 )
+						{
+							GForceYSnap = 1;
+							if( (SnapMin.Y>0.05) &&
+								((SnapMax.Y<=0.05) ||
+								(Abs(SnapMin.Y-((ABrush*)Actor)->PostScale.Scale.Y) < Abs(SnapMax.Y-((ABrush*)Actor)->PostScale.Scale.Y))))
+								((ABrush*)Actor)->PostScale.Scale.Y = SnapMin.Y;
+							else if( SnapMax.Y>0.05 )
+								((ABrush*)Actor)->PostScale.Scale.Y = SnapMax.Y;
+						}
+						if( GForceZSnap || Delta.Z!=0 )
+						{
+							GForceZSnap = 1;
+							if( (SnapMin.Z>0.05) &&
+								((SnapMax.Z<=0.05) ||
+								(Abs(SnapMin.Z-((ABrush*)Actor)->PostScale.Scale.Z) < Abs(SnapMax.Z-((ABrush*)Actor)->PostScale.Scale.Z))) )
+								((ABrush*)Actor)->PostScale.Scale.Z = SnapMin.Z;
+							else if( SnapMax.Z>0.05 )
+								((ABrush*)Actor)->PostScale.Scale.Z = SnapMax.Z;
+						}
+					}
+				}
+			}
+#else
+			BrushActor->Modify();
 			CalcAxialMoveRot( Viewport, MouseX, MouseY, Buttons, Delta, DeltaRot );
 			Vector = BrushActor->TempScale.Scale;
 			Vector.X *= (1 + Delta.X / 400.0);
@@ -951,7 +1093,7 @@ void UEditorEngine::MouseDelta
 			{
 				BrushActor->TempScale.Scale = Vector;
 				BrushActor->PostScale.Scale = Vector;
-				if( Viewport->Actor->XLevel->Brush()->Brush->Polys->Num()==0 )
+				if( Viewport->Actor->GetLevel()->Brush()->Brush->Polys->Element.Num()==0 )
 					break;
 				FBox Box = BrushActor->Brush->GetRenderBoundingBox( BrushActor, 1 );
 
@@ -1001,8 +1143,10 @@ void UEditorEngine::MouseDelta
 						BrushActor->PostScale.Scale.Z = SnapMax.Z;
 				}
 			}
+#endif
 			break;
 		case EM_TexturePan:
+		{
 			if( !(Buttons&MOUSE_Ctrl) )
 				goto ViewportMove;
 			NoteTextureMovement( Level );
@@ -1018,37 +1162,40 @@ void UEditorEngine::MouseDelta
 				if( Buttons & MOUSE_Right ) TempV = TempFloat; else TempV = 1.0;
 
 				if( TempU!=1.0 || TempV!=1.0 )
-					polyTexScale(Viewport->Actor->XLevel->Model,TempU,0.0,0.0,TempV,0);
+					polyTexScale(Viewport->Actor->GetLevel()->Model,TempU,0.0,0.0,TempV,0);
 				GFixScale &= 0xffff;
 			}
 			else if( Buttons & MOUSE_Left )
 			{
 				GFixPanU += Fix(MouseX)/16;  GFixPanV += Fix(MouseY)/16;
-				polyTexPan(Viewport->Actor->XLevel->Model,Unfix(GFixPanU),Unfix(0),0);
+				polyTexPan(Viewport->Actor->GetLevel()->Model,Unfix(GFixPanU),Unfix(0),0);
 				GFixPanU &= 0xffff; GFixPanV &= 0xffff;
 			}
 			else
 			{
 				GFixPanU += Fix(MouseX)/16;  GFixPanV += Fix(MouseY)/16;
-				polyTexPan(Viewport->Actor->XLevel->Model,Unfix(0),Unfix(GFixPanV),0);
+				polyTexPan(Viewport->Actor->GetLevel()->Model,Unfix(0),Unfix(GFixPanV),0);
 				GFixPanU &= 0xffff; GFixPanV &= 0xffff;
 			}
 			break;
+		}
 		case EM_TextureRotate:
 		{
 			if( !(Buttons&MOUSE_Ctrl) )
 				goto ViewportMove;
+			check(OriginalUVectors.Num()==Viewport->Actor->GetLevel()->Model->Surfs.Num());
+			check(OriginalVVectors.Num()==Viewport->Actor->GetLevel()->Model->Surfs.Num());
 			NoteTextureMovement( Level );
 			TextureAngle += (FLOAT)MouseX / 256.0;
-			for( INT i=0; i<Viewport->Actor->XLevel->Model->Surfs->Num(); i++ )
+			for( INT i=0; i<Viewport->Actor->GetLevel()->Model->Surfs.Num(); i++ )
 			{
-				FBspSurf* Surf = &Viewport->Actor->XLevel->Model->Surfs->Element(i);
+				FBspSurf* Surf = &Viewport->Actor->GetLevel()->Model->Surfs(i);
 				if( Surf->PolyFlags & PF_Selected )
 				{
-					FVector U		= Viewport->Actor->XLevel->Model->Vectors->Element(OriginalUVectors[i]);
-					FVector V		= Viewport->Actor->XLevel->Model->Vectors->Element(OriginalVVectors[i]);
-					FVector *NewU	= &Viewport->Actor->XLevel->Model->Vectors->Element(Surf->vTextureU);
-					FVector *NewV	= &Viewport->Actor->XLevel->Model->Vectors->Element(Surf->vTextureV);
+					FVector U		=  Viewport->Actor->GetLevel()->Model->Vectors(OriginalUVectors(i));
+					FVector V		=  Viewport->Actor->GetLevel()->Model->Vectors(OriginalVVectors(i));
+					FVector* NewU	= &Viewport->Actor->GetLevel()->Model->Vectors(Surf->vTextureU);
+					FVector* NewV	= &Viewport->Actor->GetLevel()->Model->Vectors(Surf->vTextureV);
 					*NewU			= U * appCos(TextureAngle) + V * appSin(TextureAngle);
 					*NewV			= V * appCos(TextureAngle) - U * appSin(TextureAngle);
 				}
@@ -1056,17 +1203,17 @@ void UEditorEngine::MouseDelta
 			break;
 		}
 		default:
-			debugf( NAME_Warning, "Unknown editor mode %i",Mode );
+			debugf( NAME_Warning, TEXT("Unknown editor mode %i"), Mode );
 			goto ViewportMove;
 			break;
 	}
 	if( Viewport->Actor->RendMap != REN_MeshView )
 	{
 		Viewport->Actor->Rotation = Viewport->Actor->ViewRotation;
-		Viewport->Actor->XLevel->SetActorZone( Viewport->Actor, 0, 0 );
+		Viewport->Actor->GetLevel()->SetActorZone( Viewport->Actor, 0, 0 );
 	}
 
-	unguardf(( "(Mode=%i)", Mode ));
+	unguardf(( TEXT("(Mode=%i)"), Mode ));
 }
 
 //
@@ -1097,38 +1244,81 @@ void UEditorEngine::MousePosition( UViewport* Viewport, DWORD Buttons, FLOAT X, 
 INT UEditorEngine::Key( UViewport* Viewport, EInputKey Key )
 {
 	guard(UEditorEngine::Key);
+	if( Viewport->Input->KeyDown(IK_Alt) )
+	{
+		switch( Key )
+		{
+			case IK_1:	return Viewport->Exec( TEXT("RMODE 1") );
+			case IK_2:	return Viewport->Exec( TEXT("RMODE 2") );
+			case IK_3:	return Viewport->Exec( TEXT("RMODE 3") );
+			case IK_4:	return Viewport->Exec( TEXT("RMODE 4") );
+			case IK_5:	return Viewport->Exec( TEXT("RMODE 5") );
+			default:	break;
+		}
+	}
 	if( UEngine::Key( Viewport, Key ) )
 	{
 		return 1;
 	}
-	else if( Viewport->Actor->RendMap==REN_TexView || Viewport->Actor->RendMap==REN_TexBrowser || Viewport->Actor->RendMap==REN_MeshView )
+	else if( Viewport->Actor->RendMap==REN_TexView )
+	{
+		return 0;
+	}
+	else if( Viewport->Actor->RendMap==REN_TexBrowser )
+	{
+		if( appToUpper(Key)=='Q' && CurrentTexture )
+		{
+			debugf(TEXT("Removing texture %s from level"),CurrentTexture->GetFullName());
+			for( TArray<AActor*>::TIterator ItA(Viewport->Actor->GetLevel()->Actors); ItA; ++ItA )
+			{
+				AActor* Actor = *ItA;
+				if( Actor )
+				{
+					UModel* M = Actor->IsA(ALevelInfo::StaticClass()) ? Actor->GetLevel()->Model : Actor->Brush;
+					if( M )
+					{
+						for( TArray<FBspSurf>::TIterator ItS(M->Surfs); ItS; ++ItS )
+							if( ItS->Texture==CurrentTexture )
+								ItS->Texture = NULL;
+						if( M->Polys )
+							for( TArray<FPoly>::TIterator ItP(M->Polys->Element); ItP; ++ItP )
+								if( ItP->Texture==CurrentTexture )
+									ItP->Texture = NULL;
+					}
+				}
+			}
+			RedrawLevel(NULL);
+		}
+		return 0;
+	}
+	else if( Viewport->Actor->RendMap==REN_MeshView )
 	{
 		return 0;
 	}
 	else if( Viewport->Input->KeyDown(IK_Shift) )
 	{
-		switch( appToUpper( Key ) )
+		switch( appToUpper(Key) )
 		{
-			case 'A': Exec( "ACTOR SELECT ALL" ); return 1;
-			case 'B': Exec( "POLY SELECT MATCHING BRUSH" ); return 1;
-			case 'C': Exec( "POLY SELECT ADJACENT COPLANARS" ); return 1;
-			case 'D': Exec( "ACTOR DUPLICATE" ); return 1;
-			case 'F': Exec( "POLY SELECT ADJACENT FLOORS" ); return 1;
-			case 'G': Exec( "POLY SELECT MATCHING GROUPS" ); return 1;
-			case 'I': Exec( "POLY SELECT MATCHING ITEMS" ); return 1;
-			case 'J': Exec( "POLY SELECT ADJACENT ALL" ); return 1;
-			case 'M': Exec( "POLY SELECT MEMORY SET" ); return 1;
-			case 'N': Exec( "SELECT NONE" ); return 1;
-			case 'O': Exec( "POLY SELECT MEMORY INTERSECT" ); return 1;
-			case 'Q': Exec( "POLY SELECT REVERSE" ); return 1;
-			case 'R': Exec( "POLY SELECT MEMORY RECALL" ); return 1;
-			case 'S': Exec( "POLY SELECT ALL" ); return 1;
-			case 'T': Exec( "POLY SELECT MATCHING TEXTURE" ); return 1;
-			case 'U': Exec( "POLY SELECT MEMORY UNION" ); return 1;
-			case 'W': Exec( "POLY SELECT ADJACENT WALLS" ); return 1;
-			case 'Y': Exec( "POLY SELECT ADJACENT SLANTS" ); return 1;
-			case 'X': Exec( "POLY SELECT MEMORY XOR" ); return 1;
-			case 'Z': Exec( "SELECT NONE" ); return 1;
+			case 'A': Exec( TEXT("ACTOR SELECT ALL") ); return 1;
+			case 'B': Exec( TEXT("POLY SELECT MATCHING BRUSH") ); return 1;
+			case 'C': Exec( TEXT("POLY SELECT ADJACENT COPLANARS") ); return 1;
+			case 'D': Exec( TEXT("ACTOR DUPLICATE") ); return 1;
+			case 'F': Exec( TEXT("POLY SELECT ADJACENT FLOORS") ); return 1;
+			case 'G': Exec( TEXT("POLY SELECT MATCHING GROUPS") ); return 1;
+			case 'I': Exec( TEXT("POLY SELECT MATCHING ITEMS") ); return 1;
+			case 'J': Exec( TEXT("POLY SELECT ADJACENT ALL") ); return 1;
+			case 'M': Exec( TEXT("POLY SELECT MEMORY SET") ); return 1;
+			case 'N': Exec( TEXT("SELECT NONE") ); return 1;
+			case 'O': Exec( TEXT("POLY SELECT MEMORY INTERSECT") ); return 1;
+			case 'Q': Exec( TEXT("POLY SELECT REVERSE") ); return 1;
+			case 'R': Exec( TEXT("POLY SELECT MEMORY RECALL") ); return 1;
+			case 'S': Exec( TEXT("POLY SELECT ALL") ); return 1;
+			case 'T': Exec( TEXT("POLY SELECT MATCHING TEXTURE") ); return 1;
+			case 'U': Exec( TEXT("POLY SELECT MEMORY UNION") ); return 1;
+			case 'W': Exec( TEXT("POLY SELECT ADJACENT WALLS") ); return 1;
+			case 'Y': Exec( TEXT("POLY SELECT ADJACENT SLANTS") ); return 1;
+			case 'X': Exec( TEXT("POLY SELECT MEMORY XOR") ); return 1;
+			case 'Z': Exec( TEXT("SELECT NONE") ); return 1;
 			default: return 0;
 		}
 	}
@@ -1136,9 +1326,9 @@ INT UEditorEngine::Key( UViewport* Viewport, EInputKey Key )
 	{
 		switch( appToUpper( Key ) )
 		{
-			case 'C': Exec( "EDIT COPY" ); return 1;
-			case 'V': Exec( "EDIT PASTE" ); return 1;
-			case 'X': Exec( "EDIT CUT" ); return 1;
+			case 'C': Exec( TEXT("EDIT COPY") ); return 1;
+			case 'V': Exec( TEXT("EDIT PASTE") ); return 1;
+			case 'X': Exec( TEXT("EDIT CUT") ); return 1;
 			case 'L': Viewport->Actor->ViewRotation.Pitch = 0; Viewport->Actor->ViewRotation.Roll  = 0; return 1;
 			default: return 0;
 		}
@@ -1147,7 +1337,7 @@ INT UEditorEngine::Key( UViewport* Viewport, EInputKey Key )
 	{
 		switch( appToUpper(Key) )
 		{
-			case IK_Delete: Exec( "ACTOR DELETE" ); return 1;
+			case IK_Delete: Exec( TEXT("ACTOR DELETE") ); return 1;
 			case '1': MovementSpeed = 1; return 1;
 			case '2': MovementSpeed = 4; return 1;
 			case '3': MovementSpeed = 16; return 1;
@@ -1210,14 +1400,14 @@ void DrawTextureBrowser( FSceneNode* Frame )
 	if( YL > 0 )
 	{
 		INT YOfs = -((Frame->Viewport->Actor->Misc2*Frame->Y)/512);
-		for( int i=0; i<n; i++ )
+		for( INT i=0; i<n; i++ )
 		{
 			UTexture* Texture = List[i];
 			INT X = (Size+Space)*(i%PerRow);
 			INT Y = (Size+Space+VSkip)*(i/PerRow)+YOfs;
 			if( Y+Size+Space+VSkip>0 && Y<Frame->Y )
 			{
-				PUSH_HIT(Frame,HBrowserTexture, Texture);
+				PUSH_HIT(Frame,HBrowserTexture(Texture));
 				if( Texture==GEditor->CurrentTexture )
 					Frame->Viewport->Canvas->DrawPattern( GEditor->BkgndHi, X+1, Y+1, Size+Space*2-2, Size+Space*2+VSkip-2, 1.0, 0.0, 0.0, NULL, 1.0, FPlane(1.,1.,1.,0), FPlane(0,0,0,0), 0 );
 				FLOAT Scale=0.125;
@@ -1226,14 +1416,12 @@ void DrawTextureBrowser( FSceneNode* Frame )
 				Frame->Viewport->Canvas->DrawPattern( Texture, X+Space, Y+Space, Size, Size, Scale, X+Space, Y+Space, NULL, 1.0, FPlane(1.,1.,1.,0), FPlane(0,0,0,0), 0 );
 				if( Size>=64 )
 				{
-					char Temp[80];
-					appStrcpy( Temp, Texture->GetName() );
+					FString Temp = Texture->GetName();
 					if( Size>=128 )
-						appSprintf( Temp + appStrlen(Temp), " (%ix%i)", Texture->USize, Texture->VSize );
-					INT XL, YL;
-					Frame->Viewport->Canvas->StrLen( Frame->Viewport->Canvas->MedFont, XL, YL, Temp );
-					X = X+Space+(Size-XL)/2;
-					Frame->Viewport->Canvas->Printf( Frame->Viewport->Canvas->MedFont, X, Y+Size+1, Temp );
+						Temp += FString::Printf( TEXT(" (%ix%i)"), Texture->USize, Texture->VSize );
+					Frame->Viewport->Canvas->SetClip( X, Y+Size+1, Size, Frame->Y-Y-Size-1 );
+					Frame->Viewport->Canvas->WrappedPrintf( Frame->Viewport->Canvas->MedFont, 1, TEXT("%s"), *Temp );
+					Frame->Viewport->Canvas->SetClip( 0, 0, Frame->X, Frame->Y );
 				}
 				POP_HIT(Frame);
 			}
@@ -1254,7 +1442,7 @@ struct HMenuToggleButton : public HHitProxy
 	void Click( const FHitCause& Cause )
 	{
 		Cause.Viewport->Actor->ShowFlags ^= SHOW_Menu;
-		Cause.Viewport->UpdateWindow();
+		Cause.Viewport->UpdateWindowFrame();
 	}
 };
 
@@ -1264,7 +1452,7 @@ struct HPlayerControlButton : public HHitProxy
 	void Click( const FHitCause& Cause )
 	{
 		Cause.Viewport->Actor->ShowFlags ^= SHOW_PlayerCtrl;
-		Cause.Viewport->Logf( NAME_Log, "Player controls are %s", (Cause.Viewport->Actor->ShowFlags&SHOW_PlayerCtrl) ? "On" : "Off" );
+		Cause.Viewport->Logf( NAME_Log, TEXT("Player controls are %s"), (Cause.Viewport->Actor->ShowFlags&SHOW_PlayerCtrl) ? TEXT("On") : TEXT("Off") );
 	}
 };
 
@@ -1284,12 +1472,12 @@ static void DrawButtons( FSceneNode* Frame )
 	INT ButtonX=2;
 
 	// Menu toggle button.
-	PUSH_HIT(Frame,HMenuToggleButton);
+	PUSH_HIT(Frame,HMenuToggleButton());
 	ButtonX += DrawButton( Frame, (Frame->Viewport->Actor->ShowFlags&SHOW_Menu) ? GEditor->MenuUp : GEditor->MenuDn, ButtonX, 2 );
 	POP_HIT(Frame);
 
 	// Player control button.
-	PUSH_HIT(Frame,HPlayerControlButton);
+	PUSH_HIT(Frame,HPlayerControlButton());
 	if( !Frame->Viewport->IsOrtho() )
 		ButtonX += DrawButton( Frame, (Frame->Viewport->Actor->ShowFlags&SHOW_PlayerCtrl) ? GEditor->PlyrOn : GEditor->PlyrOff, ButtonX, 2 );
 	POP_HIT(Frame);
@@ -1301,7 +1489,7 @@ static void DrawButtons( FSceneNode* Frame )
    Viewport frame drawing.
 -----------------------------------------------------------------------------*/
 
-#if 1 //WOT
+#if 1
 //!! hack to avoid modifying EditorEngine.uc, and rebuilding Editor.u
 // (see UnEdRend.cpp for further details).
 extern FLOAT EdClipZ;
@@ -1310,18 +1498,14 @@ extern FLOAT EdClipZ;
 //
 // Draw the camera view.
 //
-void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
+void UEditorEngine::Draw( UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitCount )
 {
 	FVector			OriginalLocation;
 	FRotator		OriginalRotation;
 	DWORD			ShowFlags=0;
-	int				Mode=0;
 	guard(UEditorEngine::Draw);
 	APlayerPawn* Actor = Viewport->Actor;
 	ShowFlags = Actor->ShowFlags;
-
-	if( !Viewport->SizeX || !Viewport->SizeY || Viewport->OnHold )
-		return;
 
 	// Lock the camera.
 	DWORD LockFlags = 0;
@@ -1339,13 +1523,8 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 	}
 	if( !Viewport->Lock(FVector(.5,.5,.5),FVector(0,0,0),ScreenClear,LockFlags,HitData,HitCount) )
 	{
-		debugf( NAME_Warning, "Couldn't lock camera for drawing" );
 		return;
 	}
-
-	FMemMark MemMark(GMem);
-	FMemMark DynMark(GDynMem);
-	FMemMark SceneMark(GSceneMem);
 
 	FSceneNode* Frame = Render->CreateMasterFrame( Viewport, Viewport->Actor->Location, Viewport->Actor->ViewRotation, NULL );
 	Render->PreRender( Frame );
@@ -1359,7 +1538,7 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 			Actor->bHiddenEd = 1;
 			Actor->bHidden   = 1;
 			UTexture* Texture = (UTexture*)Viewport->MiscRes;
-			PUSH_HIT(Frame,HTextureView, Texture, Frame->X, Frame->Y);
+			PUSH_HIT(Frame,HTextureView(Texture,Frame->X,Frame->Y));
 			Viewport->Canvas->DrawIcon( Texture->Get(Viewport->CurrentTime), 0, 0, Frame->X, Frame->Y, NULL, 1.0, FPlane(1,1,1,0), FPlane(0,0,0,0), PF_TwoSided );
 			POP_HIT(Frame);
 			unguard;
@@ -1399,7 +1578,7 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 
 			// Do coordinates.
 			Frame->ComputeRenderCoords( Viewport->Actor->Location, Viewport->Actor->ViewRotation );
-			PUSH_HIT(Frame,HCoords, Frame);
+			PUSH_HIT(Frame,HCoords(Frame));
 
 			// Remember.
 			OriginalLocation		= Actor->Location;
@@ -1432,15 +1611,16 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 
 			// Draw it.
 			Render->DrawActor( Frame, Viewport->Actor );
-			Viewport->Canvas->Printf
+			Viewport->Canvas->CurX = 4;
+			Viewport->Canvas->CurY = Frame->Y-12;
+			Viewport->Canvas->WrappedPrintf//!!can bottom-justify.
 			(
 				Viewport->Canvas->MedFont,
-				4,
-				Frame->Y-12,
- 				"%s, Seq %i, Frame %i",
+				1,
+ 				TEXT("%s, Seq %i, Frame %i"),
 				Viewport->MiscRes->GetName(),
 				Viewport->Actor->Misc1,
-				(int)(Actor->AnimFrame / NumFrames)
+				(INT)(Actor->AnimFrame / NumFrames)
 			);
 			Viewport->Actor->RendMap = REN_MeshView;
 			Actor->Location		   = OriginalLocation;
@@ -1451,7 +1631,6 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 		}
 		default:
 		{
-			INT Mode = edcamMode( Viewport );
 			Actor->bHiddenEd = Viewport->IsOrtho();
 
 			// Draw background.
@@ -1461,7 +1640,7 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 			|| !(Viewport->Actor->ShowFlags & SHOW_Backdrop) )
 				DrawWireBackground( Frame );
 
-			PUSH_HIT(Frame,HCoords, Frame);
+			PUSH_HIT(Frame,HCoords(Frame));
 
 			// Draw the level.
 			UBOOL bStaticBrushes = Viewport->IsWire();
@@ -1473,14 +1652,14 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 				DrawLevelBrushes( Frame, bStaticBrushes, bMovingBrushes, bActiveBrush );
 
 			// Draw all paths.
-			if( (Viewport->Actor->ShowFlags&SHOW_Paths) && Viewport->Actor->XLevel->ReachSpecs.Num() )
+			if( (Viewport->Actor->ShowFlags&SHOW_Paths) && Viewport->Actor->GetLevel()->ReachSpecs.Num() )
 			{
-				for( INT i=0; i<Viewport->Actor->XLevel->ReachSpecs.Num(); i++ )
+				for( INT i=0; i<Viewport->Actor->GetLevel()->ReachSpecs.Num(); i++ )
 				{
-					FReachSpec& ReachSpec = Viewport->Actor->XLevel->ReachSpecs( i );
+					FReachSpec& ReachSpec = Viewport->Actor->GetLevel()->ReachSpecs( i );
 					if( ReachSpec.Start && ReachSpec.End && !ReachSpec.bPruned )
 					{
-						Render->Draw3DLine
+						Viewport->RenDev->Draw3DLine
 						(
 							Frame,
 							ReachSpec.MonsterPath() ? C_GroundHighlight.Plane() : C_ActorArrow.Plane(),
@@ -1496,12 +1675,12 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 			if( Viewport->Actor->ShowFlags & SHOW_Actors )
 			{
 				// Draw actor extras.
-				for( INT iActor=0; iActor<Viewport->Actor->XLevel->Num(); iActor++ )
+				for( INT iActor=0; iActor<Viewport->Actor->GetLevel()->Actors.Num(); iActor++ )
 				{
-					AActor* Actor = Viewport->Actor->XLevel->Actors(iActor);
+					AActor* Actor = Viewport->Actor->GetLevel()->Actors(iActor);
 					if( Actor && !Actor->bHiddenEd )
 					{
-#if 1 //WOT
+#if 1
 						// if far-plane (Z) clipping is enabled, consider aborting this actor
 						if( EdClipZ > 0.0 && !Frame->Viewport->IsOrtho() )
 						{
@@ -1513,23 +1692,24 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 								continue;
 						}
 #endif
-						PUSH_HIT(Frame,HActor, Actor);
+						PUSH_HIT(Frame,HActor(Actor));
 						// If this actor is an event source, draw event lines connecting it to
 						// all corresponding event sinks.
 						if
 						(	Actor->Event!=NAME_None
 						&&	Viewport->IsWire() )//SHOW_Events!!
 						{
-							for( INT iOther=0; iOther<Viewport->Actor->XLevel->Num(); iOther++ )
+							for( INT iOther=0; iOther<Viewport->Actor->GetLevel()->Actors.Num(); iOther++ )
 							{
-								AActor* OtherActor = Viewport->Actor->XLevel->Actors( iOther );
+								AActor* OtherActor = Viewport->Actor->GetLevel()->Actors( iOther );
 								if
 								(	(OtherActor)
 								&&	(OtherActor->Tag == Actor->Event) 
 								&&	(GIsEditor ? !Actor->bHiddenEd : !Actor->bHidden)
-								&&  (!Actor->bOnlyOwnerSee || Actor->IsOwnedBy(Viewport->Actor)) )
+								&&  (!Actor->bOnlyOwnerSee || Actor->IsOwnedBy(Viewport->Actor))
+								&&	(!Actor->IsOwnedBy(Frame->Viewport->Actor) || !Actor->bOwnerNoSee || (Actor->IsOwnedBy(Frame->Viewport->Actor) && Frame->Viewport->Actor->bBehindView)) )
 								{
-									Render->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, Actor->Location, OtherActor->Location );
+									Viewport->RenDev->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, Actor->Location, OtherActor->Location );
 								}
 							}
 						}
@@ -1576,16 +1756,16 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 						if
 						(	Viewport->IsOrtho()
 						&&	Actor->bDirectional
-						&&	(Actor->IsA(ACamera::StaticClass) || Actor->bSelected) )
+						&&	(Cast<ACamera>(Actor) || Actor->bSelected) )
 						{
-							PUSH_HIT(Frame,HActor, Actor);
+							PUSH_HIT(Frame,HActor(Actor));
 							FVector V = Actor->Location, A(0,0,0), B(0,0,0);
 							FCoords C = GMath.UnitCoords / Actor->Rotation;
-							Render->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V );
-							Render->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 + C.YAxis * 16 );
-							Render->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 - C.YAxis * 16 );
-							Render->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 + C.ZAxis * 16 );
-							Render->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 - C.ZAxis * 16 );
+							Viewport->RenDev->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V );
+							Viewport->RenDev->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 + C.YAxis * 16 );
+							Viewport->RenDev->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 - C.YAxis * 16 );
+							Viewport->RenDev->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 + C.ZAxis * 16 );
+							Viewport->RenDev->Draw3DLine( Frame, C_ActorArrow.Plane(), LINE_None, V + C.XAxis * 48, V + C.XAxis * 16 - C.ZAxis * 16 );
 							POP_HIT(Frame);
 						}
 						POP_HIT(Frame);
@@ -1604,16 +1784,16 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 				FVector Location = GSnappedLocation;
 				if( Render->Project( Frame, Location, X, Y, NULL ) )
 				{
-					PUSH_HIT(Frame,HGlobalPivot, Location);
-         			Frame->Viewport->RenDev->Draw2DPoint( Frame, C_BrushWire.Plane(), LINE_None, X-1, Y-1, X+1, Y+1 );
-        			Frame->Viewport->RenDev->Draw2DPoint( Frame, C_BrushWire.Plane(), LINE_None, X,   Y-4, X,   Y+4 );
-         			Frame->Viewport->RenDev->Draw2DPoint( Frame, C_BrushWire.Plane(), LINE_None, X-4, Y,   X+4, Y   );
+					PUSH_HIT(Frame,HGlobalPivot(Location));
+         			Viewport->RenDev->Draw2DPoint( Frame, C_BrushWire.Plane(), LINE_None, X-1, Y-1, X+1, Y+1, Location.Z );
+        			Viewport->RenDev->Draw2DPoint( Frame, C_BrushWire.Plane(), LINE_None, X,   Y-4, X,   Y+4, Location.Z );
+         			Viewport->RenDev->Draw2DPoint( Frame, C_BrushWire.Plane(), LINE_None, X-4, Y,   X+4, Y,   Location.Z );
 					POP_HIT(Frame);
 				}
 			}
 
 			// Draw buttons.
-			if( !Client->FullscreenViewport && !(Viewport->Actor->ShowFlags & SHOW_NoButtons) )
+			if( !(Viewport->Actor->ShowFlags & SHOW_NoButtons) && !Viewport->IsFullscreen() )
 				DrawButtons( Frame );
 
 			POP_HIT(Frame);
@@ -1622,12 +1802,10 @@ void UEditorEngine::Draw( UViewport* Viewport, BYTE* HitData, INT* HitCount )
 	}
 
 	Render->PostRender( Frame );
-	Viewport->Unlock( !HitData );
+	Viewport->Unlock( Blit );
+	Render->FinishMasterFrame();
 
-	SceneMark.Pop();
-	DynMark.Pop();
-	MemMark.Pop();
-	unguardf(( "(Cam=%s,Mode=%i,Flags=%i", Viewport->GetName(), Mode, ShowFlags ));
+	unguardf(( TEXT("(Cam=%s,Flags=%i"), Viewport->GetName(), ShowFlags ));
 }
 
 /*-----------------------------------------------------------------------------
@@ -1656,7 +1834,7 @@ void UEditorEngine::Click
 	// Draw with hit-testing.
 	BYTE HitData[1024];
 	INT HitCount=ARRAY_COUNT(HitData);
-	Draw( Viewport, HitData, &HitCount );
+	Draw( Viewport, 0, HitData, &HitCount );
 
 	// Update buttons.
 	if( Viewport->Input->KeyDown(IK_Shift) )
@@ -1735,7 +1913,7 @@ void UEditorEngine::NoteSelectionChange( ULevel* Level )
 	// Pick a new common pivot, or not.
 	INT Count=0;
 	AActor* SingleActor=NULL;
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		if( Level->Actors(i) && Level->Actors(i)->bSelected )
 		{
@@ -1758,9 +1936,10 @@ void UEditorEngine::NoteSelectionChange( ULevel* Level )
 void UEditorEngine::SelectNone( ULevel *Level, UBOOL Notify )
 {
 	guard(UEditorEngine::SelectNone);
+	INT i;
 
 	// Unselect all actors.
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		AActor* Actor = Level->Actors(i);
 		if( Actor && Actor->bSelected )
@@ -1771,12 +1950,12 @@ void UEditorEngine::SelectNone( ULevel *Level, UBOOL Notify )
 	}
 
 	// Unselect all surfaces.
-	for( INT i=0; i<Level->Model->Surfs->Num(); i++ )
+	for( i=0; i<Level->Model->Surfs.Num(); i++ )
 	{
-		FBspSurf& Surf = Level->Model->Surfs->Element(i);
+		FBspSurf& Surf = Level->Model->Surfs(i);
 		if( Surf.PolyFlags & PF_Selected )
 		{
-			Level->Model->Surfs->ModifyItem( i, 0 );
+			Level->Model->ModifySurf( i, 0 );
 			Surf.PolyFlags &= ~PF_Selected;
 		}
 	}
@@ -1790,17 +1969,17 @@ void UEditorEngine::SelectNone( ULevel *Level, UBOOL Notify )
 	Ed link topic function.
 -----------------------------------------------------------------------------*/
 
-AUTOREGISTER_TOPIC("Ed",EdTopicHandler);
-void EdTopicHandler::Get( ULevel* Level, const char* Item, FOutputDevice& Out )
+AUTOREGISTER_TOPIC(TEXT("Ed"),EdTopicHandler);
+void EdTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(EdTopicHandler::Get);
 
-	if		(!appStricmp(Item,"LASTSCROLL"))	Out.Logf("%i",GLastScroll);
-	else if (!appStricmp(Item,"CURTEX"))		Out.Log(GEditor->CurrentTexture ? GEditor->CurrentTexture->GetName() : "None");
+	if		(!appStricmp(Item,TEXT("LASTSCROLL")))	Ar.Logf(TEXT("%i"),GLastScroll);
+	else if (!appStricmp(Item,TEXT("CURTEX")))		Ar.Log(GEditor->CurrentTexture ? GEditor->CurrentTexture->GetName() : TEXT("None"));
 
 	unguard;
 }
-void EdTopicHandler::Set( ULevel* Level, const char* Item, const char* Data )
+void EdTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {}
 
 /*-----------------------------------------------------------------------------

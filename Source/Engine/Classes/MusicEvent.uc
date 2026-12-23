@@ -1,7 +1,7 @@
 //=============================================================================
 // MusicEvent.
 //=============================================================================
-class MusicEvent expands Triggers;
+class MusicEvent extends Triggers;
 
 // Variables.
 var() music            Song;

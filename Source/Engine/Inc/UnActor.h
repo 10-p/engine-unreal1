@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnActor.h: AActor class inlines.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -34,9 +34,9 @@ struct FActorLink
 //
 // Brush checking.
 //
-inline UBOOL AActor::IsBrush()       const {return Brush!=NULL && IsA(ABrush::StaticClass);}
-inline UBOOL AActor::IsStaticBrush() const {return Brush!=NULL && IsA(ABrush::StaticClass) &&  bStatic;}
-inline UBOOL AActor::IsMovingBrush() const {return Brush!=NULL && IsA(ABrush::StaticClass) && !bStatic;}
+inline UBOOL AActor::IsBrush()       const {return Brush!=NULL && IsA(ABrush::StaticClass());}
+inline UBOOL AActor::IsStaticBrush() const {return Brush!=NULL && IsA(ABrush::StaticClass()) &&  bStatic;}
+inline UBOOL AActor::IsMovingBrush() const {return Brush!=NULL && IsA(ABrush::StaticClass()) && !bStatic;}
 
 //
 // See if this actor is owned by TestOwner.
@@ -80,7 +80,7 @@ inline APlayerPawn* AActor::GetPlayerPawn() const
 	guardSlow(AActor::GetPlayerPawn);
 
 	// Only descendents of the pawn class may be players.
-	if( !IsA(APlayerPawn::StaticClass) )
+	if( !IsA(APlayerPawn::StaticClass()) )
 		return NULL;
 
 	// Players must have player objects.
@@ -95,16 +95,16 @@ inline APlayerPawn* AActor::GetPlayerPawn() const
 
 //
 // Return whether this actor looks like a player.
+// Note - it could be a bot, so it may not have a viewport
 //
 inline UBOOL AActor::IsPlayer() const
 {
 	guardSlow(AActor::IsPlayer);
 
 	// Only descendents of the pawn class may be players.
-	if( !IsA(APawn::StaticClass) )
+	if( !IsA(APawn::StaticClass()) )
 		return 0;
 
-	// Players must have viewports.
 	return ((APawn*)this)->bIsPlayer;
 
 	unguardSlow;
@@ -118,8 +118,8 @@ inline UBOOL AActor::IsPlayer() const
 inline UBOOL AActor::IsBlockedBy( const AActor* Other ) const
 {
 	guardSlow(AActor::IsBlockedBy);
-	debug(this!=NULL);
-	debug(Other!=NULL);
+	checkSlow(this!=NULL);
+	checkSlow(Other!=NULL);
 
 	if( Other==Level )
 		return bCollideWorld;
@@ -128,8 +128,8 @@ inline UBOOL AActor::IsBlockedBy( const AActor* Other ) const
 	else if ( IsBrush() )
 		return Other->bCollideWorld && (Other->GetPlayerPawn() ? bBlockPlayers : bBlockActors);
 	else
-		return ( (GetPlayerPawn() || IsA(AProjectile::StaticClass)) ? Other->bBlockPlayers : Other->bBlockActors)
-		&&	   ( (Other->GetPlayerPawn() || Other->IsA(AProjectile::StaticClass)) ? bBlockPlayers : bBlockActors);
+		return ( (GetPlayerPawn() || IsA(AProjectile::StaticClass())) ? Other->bBlockPlayers : Other->bBlockActors)
+		&&	   ( (Other->GetPlayerPawn() || Other->IsA(AProjectile::StaticClass())) ? bBlockPlayers : bBlockActors);
 
 	unguardSlow;
 }
@@ -161,7 +161,7 @@ inline class ULevel* AActor::GetLevel() const
 inline FRotator AActor::GetViewRotation()
 {
 	guardSlow(AActor::GetViewRotation);
-	return IsA(APawn::StaticClass) ? ((APawn*)this)->ViewRotation : Rotation;
+	return IsA(APawn::StaticClass()) ? ((APawn*)this)->ViewRotation : Rotation;
 	unguardSlow;
 }
 
@@ -177,10 +177,16 @@ inline UPrimitive* AActor::GetPrimitive() const
 	guardSlow(AActor::GetPrimitive);
 	if     ( Brush  ) return Brush;
 	else if( Mesh   ) return Mesh;
-	else              return XLevel->Engine->Cylinder;
+	else              return GetLevel()->Engine->Cylinder;
 	unguardSlow;
 }
 
 /*-----------------------------------------------------------------------------
 	The End.
 -----------------------------------------------------------------------------*/
+
+
+
+
+
+

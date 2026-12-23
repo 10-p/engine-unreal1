@@ -30,9 +30,22 @@
 #define ROLLOFF_FACTOR 1.1f
 #define DESPATIALIZE_FACTOR 0.1f
 
+// The libxmp music decoder is pumped from Update(), on the game thread, so there is no cross-thread music
+// state. v400's Core has no FMutex/FScopedLock: these no-op equivalents keep the music-locking call sites.
+struct FMutex
+{
+	FMutex( const TCHAR* = NULL ) {}
+	void Lock() {}
+	void Unlock() {}
+};
+struct FScopedLock
+{
+	FScopedLock( FMutex& ) {}
+};
+
 class DLL_EXPORT UNOpenALAudioSubsystem : public UAudioSubsystem
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UNOpenALAudioSubsystem, UAudioSubsystem, CLASS_Config)
+	DECLARE_CLASS(UNOpenALAudioSubsystem, UAudioSubsystem, CLASS_Config)
 
 	// Options
 	char DeviceName[256];
@@ -45,32 +58,34 @@ class DLL_EXPORT UNOpenALAudioSubsystem : public UAudioSubsystem
 	FLOAT DopplerFactor;
 	UBOOL UseReverb;
 	UBOOL UseHRTF;
-	// REVERB_NONE: no reverb, because the OpenAL has no EFX (a core 1.1 library) or the build had no EFX headers.
-	// Decided at Init.
+	// REVERB_NONE: an OpenAL without EFX (a core 1.1 library). Decided at Init from the linked library.
 	enum EReverbKind { REVERB_EAX=0, REVERB_NONE=1 };
 	INT ReverbKind;			// resolved at Init
 
 	// Constructors.
-	static void InternalClassInitializer( UClass* Class );
+	void StaticConstructor();
 	UNOpenALAudioSubsystem();
 
 	// UObject interface.
-	virtual void Destroy() override;
-	virtual void PostEditChange() override;
-	virtual void ShutdownAfterError() override;
+	virtual void Destroy();
+	virtual void PostEditChange();
+	virtual void ShutdownAfterError();
 
-	// UAudioSubsystem interface.
-	virtual UBOOL Init() override;
-	virtual void SetViewport( UViewport* Viewport ) override;
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out = GSystem ) override;
-	virtual void Update( FPointRegion Region, FCoords& Listener ) override;
-	virtual void RegisterMusic( UMusic* Music ) override;
-	virtual void RegisterSound( USound* Music ) override;
-	virtual void UnregisterSound( USound* Sound ) override;
-	virtual void UnregisterMusic( UMusic* Music ) override;
-	virtual UBOOL PlaySound( AActor* Actor, INT Id, USound* Sound, FVector Location, FLOAT Volume, FLOAT Radius, FLOAT Pitch ) override;
+	// UAudioSubsystem interface (UT99 v400, Engine/Inc/UnAudio.h).
+	virtual UBOOL Init();
+	virtual void SetViewport( UViewport* Viewport );
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
+	virtual void Update( FPointRegion Region, FCoords& Listener );
+	virtual void RegisterMusic( UMusic* Music );
+	virtual void RegisterSound( USound* Music );
+	virtual void UnregisterSound( USound* Sound );
+	virtual void UnregisterMusic( UMusic* Music );
+	virtual UBOOL PlaySound( AActor* Actor, INT Id, USound* Sound, FVector Location, FLOAT Volume, FLOAT Radius, FLOAT Pitch );
 	virtual void NoteDestroy( AActor* Actor );
-	virtual UBOOL GetLowQualitySetting() override { return false; };
+	virtual UBOOL GetLowQualitySetting() { return false; };
+	virtual UViewport* GetViewport() { return Viewport; }
+	virtual void RenderAudioGeometry( FSceneNode* Frame ) {}
+	virtual void PostRender( FSceneNode* Frame ) {}
 
 	// Internals.
 private:
@@ -101,9 +116,8 @@ private:
 	ALuint FreeMusicBuffers[NUM_MUSIC_BUFFERS];
 	INT NumFreeMusicBuffers;
 
-	volatile UBOOL MusicThreadRunning;
+	// Music is pumped from Update() on the game thread; see the FMutex note above.
 	FMutex MusicMutex { "MusicMutex" };
-	UTHREAD MusicThread;
 
 	enum ENVoiceOp
 	{
@@ -139,9 +153,6 @@ private:
 	void UpdateMusicBuffers();
 	void ClearMusicBuffers();
 
-	void StartMusicThread();
-	void StopMusicThread();
-
 	inline FLOAT GetVoicePriority( const FVector& Location, FLOAT Volume, FLOAT Radius )
 	{
 		if( Radius && Viewport->Actor )
@@ -149,10 +160,4 @@ private:
 		else
 			return Volume;
 	}
-
-	#ifdef PLATFORM_WIN32
-	static DWORD __stdcall MusicThreadProc( void* Audio );
-	#else
-	static void* MusicThreadProc( void* Audio );
-	#endif
 };

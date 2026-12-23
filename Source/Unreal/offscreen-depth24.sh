@@ -1,16 +1,12 @@
 #!/bin/sh
-# 24-bit depth for Emscripten's emulated default framebuffer.
+# 24-bit depth for Emscripten's emulated default framebuffer. Usage: offscreen-depth24.sh <SDLLaunch.js>
 #
-# Under -sOFFSCREEN_FRAMEBUFFER the engine draws into a framebuffer Emscripten creates itself (libwebgl.js
-# createOffscreenFramebuffer / resizeOffscreenFramebuffer), whose depth attachment is GL_DEPTH_COMPONENT16
-# whatever the context's depth/stencil attributes say. NOpenGLESDrv draws into framebuffer 0, and with its
-# 1..65k frustum 16 bits of depth are whole units of z at mid distance: surfaces trade places in bands as the
-# player moves. This rewrites the emitted loader so the renderbuffer is DEPTH_STENCIL (D24S8 on every desktop
-# implementation) on the DEPTH_STENCIL_ATTACHMENT. The literals are Emscripten's GL
-# enums in decimal, as -O2 emits them; the counts are asserted so a toolchain change fails the build. Runs
-# POST_BUILD on SDLLaunch.js (the minified and the -g loader spell them the same, up to a space).
-#
-# Usage: sh offscreen-depth24.sh <path/to/SDLLaunch.js>
+# Under -sOFFSCREEN_FRAMEBUFFER Emscripten allocates the depth of its framebuffer 0 (libwebgl.js
+# createOffscreenFramebuffer / resizeOffscreenFramebuffer) as GL_DEPTH_COMPONENT16 whatever the context asks
+# for, which z-fights at mid distance for the render devices that draw into it (NOpenGLESDrv, UTGLR; XOpenGL
+# owns its FBO). This rewrites the emitted loader to a DEPTH_STENCIL renderbuffer (D24S8) on the
+# DEPTH_STENCIL_ATTACHMENT. The literals are GL enums in decimal, as the loader spells them; the
+# rewrite counts are checked, so a toolchain change fails the build. Run POST_BUILD by the launcher target.
 set -eu
 f="$1"
 [ -f "$f" ] || { echo "offscreen-depth24: no such file: $f" >&2; exit 1; }

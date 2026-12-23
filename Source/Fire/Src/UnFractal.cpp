@@ -1,20 +1,23 @@
 /*=============================================================================
 
     UnFractal.cpp: Unreal's  Animated Realtime Texture  engine  / main file
-	Copyright 1997,1998 by Epic MegaGames, Inc. and Evolution Software.
-	This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
     Revision history:
         * Created by Erik de Neve 1996,97
         * Major revised version; slow-fire and techbumps - July 97
 		* Tim merged with Unreal object classes.   Aug 97
 		* Erik - ongoing revisions & incorporating requests Sept 97 - Dec 97
-
 		* Erik - Jan4 - switched off palette copying - caused problems since
 		                non-unique palette names were generated for the 
 						duplicates - clashed on merging different UTX-es.
+		* Tim/Erik - Sept-Oct  98
+		  - Adapted for on-demand loading using GetInfo calls before all 
+		    referred-texture bitmap accesses (wet/ice textures);
+		  - Eliminated self-referencing textures recursive GetInfo() disasters.
+		  - Rescaling logic for wet/ice textures revised.
 
-		* Revision remarks
+		* Future revision remarks
 		  - Make sure all non-serialized vars are initialized in the constructors,
 		    and all serialized vars are set one-time only in the ::Init functions.
 		  - PostLoad gets called in the editor at edit-time, after properties are 
@@ -32,8 +35,8 @@
 		    checking the pointer for null and allocating inside PostLoad, not 
 			in the ctor because that's too early, some needed things like texture 
 			dimensions aren't set yet at ctor time.
-		  - Jump to processor-specific routines by evaluating (GSystem->Features & PLAT_PentiumPro) 
-		    and (GSystem->Features & PLAT_MMX)
+		  - Jump to processor-specific routines by evaluating (GIsPentiumPro) 
+		    and (GIsMMX)
           - Better intelligent in-editor awareness possible. ( UBOOL GIsEditor;)
  
 =============================================================================*/
@@ -44,12 +47,12 @@
 
 #define RANDASM         ASM
 
-#define FIREASM         0
-#define WATERASM        0 
+#define FIREASM         ASM
+#define WATERASM        ASM 
 #define WETASM          ASM    
-#define ICEASM          ASM
+#define ICEASM          ASM 
 
-// Copying palettes - warning: if activated, created non-unique palette names.
+// Copy palettes rather than refer to them when colorizing Fire and Wave textures.
 #define COPYPALETTE 1 
 
 /*----------------------------------------------------------------------------
@@ -143,29 +146,29 @@ void InitTables()
 	{
 		// Init 8-bit sine table.
 		INT t;
-		for( t=0; t < 256; t++ )
+		for( t=0; t<256; t++ )
 		{
 			PhaseTable[t] = appRound(127.45F + 127.5F*appSin( ((FLOAT)t/256.0F) * 6.2831853F ));
 		}
 
-		for( t=0; t < 256; t++ )
+		for( t=0; t<256; t++ )
 		{
 		 	  LightPhaseTable[t] = Clamp (PhaseTable[t] + LIGHTPHASEBIAS, 0, 255);
-			 SignedPhaseTable[t] = (BYTE)( -128 + (char)PhaseTable[t] );
+			 SignedPhaseTable[t] = (BYTE)( -128 + (SBYTE)PhaseTable[t] );
 		}
 
-		for( t = 0 ; t < 512 ; t++)
+		for( t=0 ; t<512 ; t++ )
 			SpeedRandArr[t] = (BYTE)(appRand() & 255);
 
 		// Speedy random number generator: initialize & align the index.
 
 #if     RANDASM
 		//SpeedRindex = ((DWORD)(&SpeedRandArr) +0xFF ) & 0xFFFFFF00;
-		SpeedRindex = 0;
+		SpeedRindex=0;
 #else
-		SpeedRindex = 0;
+		SpeedRindex=0;
 #endif
-		StaleRindex = 0;
+		StaleRindex=0;
 
 		// Now initialized;
 		Initialized=1;
@@ -195,7 +198,7 @@ extern "C" void  __cdecl CalcSlowFireP2 ( BYTE* BitmapAddr, BYTE* RenderTable, D
 void CalculateFire( BYTE* BitmapAddr, BYTE* RenderTable, DWORD Xdimension, DWORD Ydimension )
 {
 	guard(CalculateFire);
-    for  (DWORD Y = 0 ;Y < (Ydimension - 2) ; Y++ )
+    for  (DWORD Y=0; Y<(Ydimension - 2) ; Y++ )
     {
         BYTE* ThisLine  = BitmapAddr + Y * Xdimension;
         BYTE* BelowLine =   ThisLine +   Xdimension;
@@ -209,7 +212,7 @@ void CalculateFire( BYTE* BitmapAddr, BYTE* RenderTable, DWORD Xdimension, DWORD
             *(LowerLine    )
             ];
 
-        for (DWORD X=1; X < (Xdimension-1); X++ )
+        for( DWORD X=1; X<(Xdimension-1); X++ )
         {
         *(ThisLine + X ) = RenderTable[
             *(BelowLine + X   ) +
@@ -235,8 +238,8 @@ void CalculateFire( BYTE* BitmapAddr, BYTE* RenderTable, DWORD Xdimension, DWORD
 
 void CalcWrapFire(  BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Ydimension  )
 {
-		DWORD Y;
-    for  (Y = 0 ;Y < (Ydimension-2) ; Y++ )
+
+    for  (DWORD Y=0; Y<(Ydimension-2) ; Y++ )
     {
         BYTE* ThisLine  = BitmapAddr + Y * Xdimension;
         BYTE* BelowLine = ThisLine  +   Xdimension;
@@ -250,7 +253,7 @@ void CalcWrapFire(  BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Yd
 			*(LowerLine    )
 			];
 
-        for (DWORD X=1; X < (Xdimension-1); X++ )
+        for( DWORD X=1; X<(Xdimension-1); X++ )
         {
             *(ThisLine + X ) = RenderTable[
             *(BelowLine + X   ) +
@@ -273,7 +276,7 @@ void CalcWrapFire(  BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Yd
 
     // Special case: line-before-last -> lowest line wraps around.
 
-    Y = (Ydimension - 2);
+    DWORD Y = (Ydimension - 2);
     {
         BYTE* ThisLine  = BitmapAddr + Y * Xdimension;
         BYTE* BelowLine =   ThisLine +   Xdimension;
@@ -287,7 +290,7 @@ void CalcWrapFire(  BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Yd
 			*(LowerLine    )
 			];
 
-        for (DWORD X=1; X < (Xdimension-1); X++ )
+        for( DWORD X=1; X<(Xdimension-1); X++ )
         {
             *(ThisLine + X ) = RenderTable[
             *(BelowLine + X   ) +
@@ -324,7 +327,7 @@ void CalcWrapFire(  BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Yd
 			*(LowerLine    )
 			];
 
-        for (DWORD X=1; X < (Xdimension-1); X++ )
+        for( DWORD X=1; X<(Xdimension-1); X++ )
         {
 			*(ThisLine  + X ) = RenderTable[
 				*(BelowLine + X   ) +
@@ -358,13 +361,12 @@ void CalcSlowFire( BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Ydi
 	DWORD* BitmapSrc  = (DWORD*) &BitmapAddr[0];
 
 	// Copy upper line:
-	for (DWORD t = 0; t < ((Xdimension)>>2) ; t++ )
+	for( DWORD t=0; t<((Xdimension)>>2) ; t++ )
 	{
 		*StorePtr++ = *BitmapSrc++;
 	}
 
-		DWORD Y;
-    for  (Y = 0 ;Y < (Ydimension-1) ; Y++ )
+    for  (DWORD Y=0; Y<(Ydimension-1) ; Y++ )
     {
         BYTE* ThisLine  =  BitmapAddr + Y * Xdimension;
         BYTE* BelowLine =  ThisLine;
@@ -378,7 +380,7 @@ void CalcSlowFire( BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Ydi
 			*(LowerLine     )
 		    ];
 
-        for (DWORD X=1; X < (Xdimension-1); X++ )
+        for( DWORD X=1; X<(Xdimension-1); X++ )
         {
 		*(ThisLine  + X ) = RenderTable[
 			*(BelowLine + X   ) +
@@ -399,7 +401,7 @@ void CalcSlowFire( BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Ydi
     } //Y
 
     // Special case: last line -> lower line wraps around.
-    Y = (Ydimension - 1);
+    DWORD Y = (Ydimension - 1);
     {
         BYTE* ThisLine  = BitmapAddr + Y * Xdimension;
         BYTE* BelowLine = ThisLine;
@@ -413,7 +415,7 @@ void CalcSlowFire( BYTE* BitmapAddr,BYTE* RenderTable,DWORD Xdimension,DWORD Ydi
 			*(LowerLine    )
 			];
 
-        for (DWORD X=1; X < (Xdimension-1); X++ )
+        for( DWORD X=1; X<(Xdimension-1); X++ )
         {
 		*(ThisLine  + X ) = RenderTable[
 			*(BelowLine + X   ) +
@@ -465,8 +467,8 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 	guard(UFireTexture::AddSpark);
 
 	// Edit-time only.
-	static INT  LightPinX = 0;
-	static INT  LightPinY = 0;
+	static INT  LightPinX=0;
+	static INT  LightPinY=0;
 
 	// Return if out of bounds or out of sparks.
     if( MouseX<0 || MouseY<0 || MouseX>=USize || MouseY>=VSize || ActiveSparkNum>=SparksLimit )
@@ -528,31 +530,31 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 		case SPARK_Emit: // Spawn at angle , lifetime , linear movers.
 			Sparks(S).ByteA  = FX_HorizSpeed - 128;
 			Sparks(S).ByteB  = 127 ^ FX_VertSpeed;
-			Sparks(S).ByteD  = 255/( (int)FX_Size +1);
+			Sparks(S).ByteD  = 255/( (INT)FX_Size +1);
 			break;
 
 		case SPARK_Fountain: // As Emit, with gravity.
 			Sparks(S).ByteA  = FX_HorizSpeed - 128;
 			Sparks(S).ByteB  = 127 ^ FX_VertSpeed;
-			Sparks(S).ByteD  = 255/( (int)FX_Size + 1);
+			Sparks(S).ByteD  = 255/( (INT)FX_Size + 1);
 			break;
 	
 		case SPARK_Cylinder: // Twister (X=sin()) movement.
 		case SPARK_Cylinder3D: // Twister (X=sin()) movement.
 			{
-				int TempSize = FX_Size;
-				int TempSpeed = FX_HorizSpeed - 128;
-				int ThisIdx = S;
-				int Axis2 = PenDownX*2 + FX_Size;
+				INT TempSize = FX_Size;
+				INT TempSpeed = FX_HorizSpeed - 128;
+				INT ThisIdx = S;
+				INT Axis2 = PenDownX*2 + FX_Size;
 
 				// Scale to imaginary axis while mousebutton remains down.
-				if ((DrawMode > DRAW_Normal) && (PenDownX != 0))
+				if( (DrawMode > DRAW_Normal) && (PenDownX != 0) )
 				{
 					TempSize = Axis2 - MouseX*2;
 
 					// Axis = at PenDownX + 0.5 * FX_Size.
 
-					if (TempSize<0)  // Crossed the axis.
+					if( TempSize<0 )  // Crossed the axis.
 					{	
 						TempSize = MouseX*2 - Axis2;
 						Sparks(S).X = MouseX - TempSize;  // Minus total diameter.
@@ -565,7 +567,7 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 				Sparks(S).ByteD  = TempSpeed;
 				
 				// Draw second spark at +0.5 phase
-				if ((DrawMode == DRAW_Lathe_2) && (ActiveSparkNum < SparksLimit)) 
+				if( (DrawMode == DRAW_Lathe_2) && (ActiveSparkNum < SparksLimit) ) 
 				{
 					INT  S = ActiveSparkNum++; 
 					Sparks(S).Type = SparkType;
@@ -579,9 +581,9 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 				}
 				
 				// Draw 2 more sparks at   +.33/.67 phases.
-				if (( DrawMode == DRAW_Lathe_3 ) && ( (ActiveSparkNum+2) <= SparksLimit ) )
+				if( ( DrawMode == DRAW_Lathe_3 ) && ( (ActiveSparkNum+2) <= SparksLimit ) )
 				{
-					for(int t=1; t<3; t++)
+					for( INT t=1; t<3; t++ )
 					{
 						INT  S = ActiveSparkNum++; 
 						Sparks(S).Type   = SparkType;
@@ -596,9 +598,9 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 				}			
 
 				// Draw 2 more sparks at   +.33/.67 phases.
-				if (( DrawMode == DRAW_Lathe_4 ) && ( (ActiveSparkNum+3) <= SparksLimit ) )
+				if( ( DrawMode == DRAW_Lathe_4 ) && ( (ActiveSparkNum+3) <= SparksLimit ) )
 				{
-					for(int t=1; t<4; t++)
+					for( INT t=1; t<4; t++ )
 					{
 						INT  S = ActiveSparkNum++; 
 						Sparks(S).Type   = SparkType;
@@ -627,15 +629,15 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 			Sparks(S).ByteC = FX_HorizSpeed - 128;
 			Sparks(S).ByteD = FX_VertSpeed  - 128;
 			// Special-cases redirected to more efficient setters.
-			if (Sparks(S).ByteC == 0) Sparks(S).Type = SPARK_LissajY;
-			if (Sparks(S).ByteD == 0) Sparks(S).Type = SPARK_LissajX;
+			if( Sparks(S).ByteC == 0 ) Sparks(S).Type = SPARK_LissajY;
+			if( Sparks(S).ByteD == 0 ) Sparks(S).Type = SPARK_LissajX;
 			break;
 
         case SPARK_SphereLightning: // Spherical lightning.
             Sparks(S).Heat   = FX_Heat;  // heat
             Sparks(S).ByteC  = FX_Size;  // radius
             // minimal 8 (=radius 4)
-            if (Sparks(S).ByteC <8) Sparks(S).ByteC = 8;
+            if( Sparks(S).ByteC <8 ) Sparks(S).ByteC = 8;
 			Sparks(S).ByteD  = 96;  // Hardcoded chance.
             break;
 
@@ -685,7 +687,7 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
             do { S--; }
 			while( (S>=0) && !( (Sparks(S).Type == SparkType) && (Sparks(S).ByteD == 0))  );
 
-            if (S>=0)
+            if( S>=0 )
             // Open point found, draw it while being stretched.
             {
                 ActiveSparkNum--; // so don't allocate 'current' spark
@@ -700,16 +702,16 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 
                 Sparks(S).Heat = 3 | (FX_Heat); // Brightness.
 
-                INT  LenX = MouseX - (int)Sparks(S).X;
-                INT  LenY = MouseY - (int)Sparks(S).Y;
+                INT  LenX = MouseX - (INT)Sparks(S).X;
+                INT  LenY = MouseY - (INT)Sparks(S).Y;
 
-				if (LenX<0)		LenX  = (- LenX) | 1;
+				if( LenX<0 )	LenX  = (- LenX) | 1;
                 else			LenX &= 0xFFFFFFFE;
 				if( LenY<0 )	LenY  = (- LenY) | 1;
                 else			LenY &= 0xFFFFFFFE;
 
-                if ( (LenX == 0) && (LenY == 0) )
-                    Sparks(S).Heat = 0;  // too short!
+                if( (LenX == 0) && (LenY == 0) )
+                    Sparks(S).Heat=0;  // too short!
 
                 Sparks(S).ByteA = LenX;
                 Sparks(S).ByteB = LenY;
@@ -721,8 +723,8 @@ void UFireTexture::AddSpark( INT  MouseX, INT  MouseY )
 
             { // No open point found: new lightning thing.
                 S = ActiveSparkNum - 1;
-                Sparks(S).ByteD = 0; // Signify open bolt.
-				Sparks(S).Heat  = 0; //
+                Sparks(S).ByteD=0; // Signify open bolt.
+				Sparks(S).Heat =0; //
 				LightPinX = MouseX;
 				LightPinY = MouseY;
             }
@@ -745,12 +747,12 @@ void UFireTexture::CloseSpark( INT  MouseX, INT  MouseY)
 							    || (Sparks(S).Type == SPARK_RampLightning)
 								)
 								&& (Sparks(S).ByteD == 0))  );
-            if (S>=0)
+            if( S>=0 )
             // Open point found, closin' it.
             {
                 // ByteD, minimally 1...
 				Sparks(S).ByteD  = FX_Frequency;
-				if (Sparks(S).ByteD == 0)  Sparks(S).ByteD = 1; // Ensure != 0.
+				if( Sparks(S).ByteD == 0 ) Sparks(S).ByteD = 1; // Ensure != 0.
 			}
 	unguard;
 }
@@ -766,13 +768,13 @@ void UFireTexture::DeleteSparks( INT  SparkX, INT  SparkY, INT  AreaWidth)
 	guard(UFireTexture::DeleteSparks);
     if( ActiveSparkNum > 0 )
 	{
-		for( INT S = 0; S < ActiveSparkNum; S++ )
+		for( INT S=0; S<ActiveSparkNum; S++ )
 		{
 			// Diamond-shaped eraser.
 			if( AreaWidth >= Abs(SparkX - Sparks(S).X) + Abs(SparkY - Sparks(S).Y ) )
 			{
 				// Delete spark by replacing it with last one (+ delete last one).
-				int LastSpark = --ActiveSparkNum;
+				INT LastSpark = --ActiveSparkNum;
 				Sparks(S) =   Sparks(LastSpark);
 			}
 		}
@@ -793,27 +795,27 @@ void UFireTexture::DrawSparkLine( INT  StartX, INT  StartY, INT  DestX, INT  Des
     INT  DivX = DestX - StartX;
     INT  DivY = DestY - StartY;
 
-    if ((DivX == 0) && (DivY == 0))
+    if( (DivX == 0) && (DivY == 0) )
         return;
 
-    if (DivX<0)
+    if( DivX<0 )
         Xinc = -1;
     else
     {
-        if (DivX>0)
+        if( DivX>0 )
             Xinc = 1;
         else
-            Xinc = 0;
+            Xinc=0;
     }
 
-    if (DivY<0)
+    if( DivY<0 )
         Yinc = -1;
     else
     {
-        if (DivY>0)
+        if( DivY>0 )
             Yinc = 1;
         else
-            Yinc = 0;
+            Yinc=0;
     }
 
     DivX = Abs(DivX);
@@ -822,17 +824,17 @@ void UFireTexture::DrawSparkLine( INT  StartX, INT  StartY, INT  DestX, INT  Des
     INT  Xpoint = StartX;
     INT  Ypoint = StartY;
 
-    if (DivX >= DivY)   // Draw line based on X loop.
+    if( DivX>=DivY )   // Draw line based on X loop.
     {
         INT  DivY2  = DivY + DivY;
         INT  Diff   = DivY2 - DivX;
         INT  DivXY2 = DivY2 - DivX - DivX;
 
-        for (int LCount = 1; LCount <= DivX; LCount++)
+        for( INT LCount = 1; LCount<=DivX; LCount++ )
         {
             AddSpark(Xpoint,Ypoint);
 
-            if (Diff<0)
+            if( Diff<0 )
                 Diff += DivY2;
             else
             {
@@ -848,11 +850,11 @@ void UFireTexture::DrawSparkLine( INT  StartX, INT  StartY, INT  DestX, INT  Des
         INT  Diff   = DivX2 - DivY;
         INT  DivXY2 = DivX2 - DivY - DivY;
 
-        for (int LCount = 1; LCount <= DivY; LCount++)
+        for( INT LCount = 1; LCount<=DivY; LCount++ )
         {
             AddSpark(Xpoint,Ypoint);
 
-            if (Diff<0)
+            if( Diff<0 )
                 Diff += DivX2;
             else
             {
@@ -888,15 +890,15 @@ void UFireTexture::FirePaint( INT MouseX, INT MouseY, DWORD Buttons )
 
 
 	
-	if ( LeftChanged && LeftButton )
+	if( LeftChanged && LeftButton )
 	{
 		PenDownX = MouseX;
 		PenDownY = MouseY;
 	}
-	if ( LeftChanged && (!LeftButton) )
+	if( LeftChanged && (!LeftButton) )
 	{
-		PenDownX = 0;
-		PenDownY = 0;
+		PenDownX=0;
+		PenDownY=0;
 	}
     
     // Draws the kind of spark/linetype currently selected.
@@ -920,7 +922,7 @@ void UFireTexture::FirePaint( INT MouseX, INT MouseY, DWORD Buttons )
 	}
 
     // Lightning bolt close on non-moving re-clicking.
-	if ( (!LeftChanged) && (! PosChanged) && LeftButton )
+	if( (!LeftChanged) && (! PosChanged) && LeftButton )
 	{
 		CloseSpark( MouseX, MouseY );
 	}
@@ -948,10 +950,10 @@ void UFireTexture::FirePaint( INT MouseX, INT MouseY, DWORD Buttons )
 
 
 // Advance a spark stochastically using signed 8-bit speed.
-// Spark->ByteA, ByteB treated as signed (char) speed == probability of 1-pixel movement.
+// Spark->ByteA, ByteB treated as signed (SBYTE) speed == probability of 1-pixel movement.
 
-#if ASM 
-inline void UFireTexture::MoveSparkXY( FSpark* Spark, CHAR Xspeed, CHAR Yspeed )
+#if ASM && 0
+inline void UFireTexture::MoveSparkXY( FSpark* Spark, SBYTE Xspeed, SBYTE Yspeed )
 {
 	__asm
 		{
@@ -1029,34 +1031,34 @@ inline void UFireTexture::MoveSparkXY( FSpark* Spark, CHAR Xspeed, CHAR Yspeed )
 
 #else
 
-inline void UFireTexture::MoveSparkXY( FSpark* Spark, CHAR Xspeed, CHAR Yspeed )
+inline void UFireTexture::MoveSparkXY( FSpark* Spark, SBYTE Xspeed, SBYTE Yspeed )
 {
-    if (Xspeed<0) // move left
+    if( Xspeed<0 ) // move left
     {
-        if ((SpeedRand()&127) < -Xspeed )
+        if( (SpeedRand()&127) < -Xspeed )
             Spark->X = UMask & (Spark->X-1);
     }
     else // move right
     {
-        if ((SpeedRand()&127) <  Xspeed )
+        if( (SpeedRand()&127) <  Xspeed )
             Spark->X = UMask & (Spark->X+1);
     }
 
-    if (Yspeed<0) // move up
+    if( Yspeed<0 ) // move up
     {
-        if ((SpeedRand()&127) < -Yspeed )
+        if( (SpeedRand()&127) < -Yspeed )
             Spark->Y = VMask &(Spark->Y-1);
     }
     else // move down
     {
-        if ((SpeedRand()&127) <  Yspeed )
+        if( (SpeedRand()&127) <  Yspeed )
 			Spark->Y = VMask &(Spark->Y+1);
     }
 }
 #endif
 
 
-#if ASM
+#if ASM && 0
 
 inline void UFireTexture::MoveSpark( FSpark* Spark)
 {
@@ -1141,25 +1143,25 @@ inline void UFireTexture::MoveSpark( FSpark* Spark)
 
 inline void UFireTexture::MoveSpark( FSpark* Spark)
 {
-    if ((CHAR)Spark->ByteA<0) // move left
+    if( (SBYTE)Spark->ByteA<0 ) // move left
     {
-        if ((SpeedRand()&127) < -(CHAR)Spark->ByteA )
+        if( (SpeedRand()&127) < -(SBYTE)Spark->ByteA )
             Spark->X = UMask & (Spark->X-1);
     }
     else // move right
     {
-        if ((SpeedRand()&127) <  (CHAR)Spark->ByteA )
+        if( (SpeedRand()&127) <  (SBYTE)Spark->ByteA )
             Spark->X = UMask & (Spark->X+1);
     }
 
-    if ((CHAR)Spark->ByteB<0) // move up
+    if( (SBYTE)Spark->ByteB<0 ) // move up
     {
-        if ((SpeedRand()&127) < -(CHAR)Spark->ByteB )
+        if( (SpeedRand()&127) < -(SBYTE)Spark->ByteB )
             Spark->Y = VMask &(Spark->Y-1);
     }
     else // move down
     {
-        if ((SpeedRand()&127) <  (CHAR)Spark->ByteB )
+        if( (SpeedRand()&127) <  (SBYTE)Spark->ByteB )
 			Spark->Y = VMask &(Spark->Y+1);
     }
 }
@@ -1170,32 +1172,32 @@ inline void UFireTexture::MoveSpark( FSpark* Spark)
 inline void UFireTexture::MoveSparkAngle( FSpark* Spark, BYTE Angle)
 {
 
-	char Xdir = -127 + (CHAR)PhaseTable[ Angle ];
-    char Ydir = -127 + (CHAR)PhaseTable[ BYTE(Angle+64 ) ];
+	SBYTE Xdir = -127 + (SBYTE)PhaseTable[ Angle ];
+    SBYTE Ydir = -127 + (SBYTE)PhaseTable[ BYTE(Angle+64 ) ];
 
-    if ((CHAR) Xdir<0) 
+    if( (SBYTE)Xdir<0 ) 
     {
 		// Move left.
-        if ((SpeedRand()&127) < -(CHAR) Xdir )
+        if( (SpeedRand()&127) < -(SBYTE)Xdir )
              Spark->X = UMask & ( Spark->X-1);
     }
     else 
     {
 		// Move right.
-        if ((SpeedRand()&127) <  (CHAR) Xdir )
+        if( (SpeedRand()&127) <  (SBYTE)Xdir )
              Spark->X = UMask & ( Spark->X+1);
     }
 
-    if ((CHAR) Ydir<0) 
+    if( (SBYTE)Ydir<0 ) 
     {
 		// Move up.
-        if ((SpeedRand()&127) < -(CHAR) Ydir )
+        if( (SpeedRand()&127) < -(SBYTE)Ydir )
              Spark->Y = VMask &( Spark->Y-1);
     }
     else 
     {
 		// Move down.
-        if ((SpeedRand()&127) <  (CHAR) Ydir )
+        if( (SpeedRand()&127) <  (SBYTE)Ydir )
 			 Spark->Y = VMask &( Spark->Y+1);
     }
 }
@@ -1203,16 +1205,16 @@ inline void UFireTexture::MoveSparkAngle( FSpark* Spark, BYTE Angle)
 
 inline void UFireTexture::MoveSparkTwo( FSpark* Spark )
 {    
-    if ((CHAR)Spark->ByteA<0) 
+    if( (SBYTE)Spark->ByteA<0 ) 
     {
 		// Negative update.
-        if ((SpeedRand()&127) < -(CHAR)Spark->ByteA )
+        if( (SpeedRand()&127) < -(SBYTE)Spark->ByteA )
             Spark->X = UMask & (Spark->X-1);
     }
     else    
     {
 		// Positive update.
-        if ((SpeedRand()&127) <  (CHAR)Spark->ByteA )
+        if( (SpeedRand()&127) <  (SBYTE)Spark->ByteA )
             Spark->X = UMask & (Spark->X+1);
     }
     Spark->Y = VMask &(Spark->Y-2);
@@ -1228,7 +1230,7 @@ void UFireTexture::DrawFlashRamp( LineSeg LL, BYTE Color1, BYTE Color2 )
 
 	// Make writing cache-friendlier by drawing approximately to the right or downwards.
 
-	if ( ( ( LL.Ylen & 1 ) && ((LL.Ylen*2) >= LL.Xlen ) ) || 
+	if( ( ( LL.Ylen & 1 ) && ((LL.Ylen*2) >= LL.Xlen ) ) || 
 	     ( ( LL.Xlen & 1 ) && ((LL.Ylen*2) <  LL.Xlen ) ) )
     {
 		LL.Xpos = LL.Xpos + ((LL.Xlen & 1)? -LL.Xlen:LL.Xlen );
@@ -1240,17 +1242,16 @@ void UFireTexture::DrawFlashRamp( LineSeg LL, BYTE Color1, BYTE Color2 )
 		Color2 = Tcol;
     }
 
-	int MajorLen = 1 | ( (LL.Xlen >= LL.Ylen) ?  LL.Xlen : LL.Ylen );
+	INT MajorLen = 1 | ( (LL.Xlen >= LL.Ylen) ?  LL.Xlen : LL.Ylen );
 
     // Fill array for the specific length.
-    INT  FlashPos = 0;
-		int Flash;
-    for (Flash = 0; Flash < MajorLen; Flash++)
+    INT  FlashPos=0;
+    for( INT Flash=0; Flash<MajorLen; Flash++ )
     {
         FlashPos += ( FlashArray[Flash] = SpeedRand() );
     }
 
-	if (LL.Ylen & 1)
+	if( LL.Ylen & 1 )
 	{
 		Ystep = -1;
 		RealYlen = -LL.Ylen;
@@ -1262,7 +1263,7 @@ void UFireTexture::DrawFlashRamp( LineSeg LL, BYTE Color1, BYTE Color2 )
 	}
 
 
-	if (LL.Xlen & 1)
+	if( LL.Xlen & 1 )
 	{
 		Xstep = -1;
 		RealXlen = -LL.Xlen;
@@ -1275,26 +1276,27 @@ void UFireTexture::DrawFlashRamp( LineSeg LL, BYTE Color1, BYTE Color2 )
 
 
 	//  Setup color ramp.
-	int RampColor  =  Color1 << 23 ;
-	int ColorSlope =  ((Color2 - Color1 ) << 23 ) / MajorLen;
+	INT RampColor  =  Color1 << 23 ;
+	INT ColorSlope =  ((Color2 - Color1 ) << 23 ) / MajorLen;
     
 
-    if (LL.Xlen>=LL.Ylen)
+    if( LL.Xlen>=LL.Ylen )
     {
         // X major axis.
         // calculate BIAS:
         // Bias = (Ylen << 6) - FlashPos;
 
         INT  Ypoz = (LL.Ypos << 6);
-        INT  FlashBias = (( (int)RealYlen << 6) - FlashPos) / MajorLen;  
+        INT  FlashBias = (( (INT)RealYlen << 6) - FlashPos) / MajorLen;  
 
         //
-        for (Flash = 0; Flash < LL.Xlen; Flash++)
+        INT Flash;
+        for( Flash=0; Flash<LL.Xlen; Flash++ )
         {
 			Ypoz += FlashArray[Flash] + FlashBias;
 			SparkDest = (((Ypoz >> 6) & VMask) << UBits) + (LL.Xpos & UMask);
 			LL.Xpos += Xstep;   // increase X
-			GetMip(0)->DataArray(SparkDest) = ( (RampColor += ColorSlope) >> 23 );
+			Mips(0).DataArray(SparkDest) = ( (RampColor += ColorSlope) >> 23 );
         }
 
     }
@@ -1305,15 +1307,16 @@ void UFireTexture::DrawFlashRamp( LineSeg LL, BYTE Color1, BYTE Color2 )
         //  Bias = (Xlen << 6) - FlashPos;
 
         INT  Xpoz = (LL.Xpos << 6);
-        INT  FlashBias = (( (int)RealXlen << 6) - FlashPos) / MajorLen;   
+        INT  FlashBias = (( (INT)RealXlen << 6) - FlashPos) / MajorLen;   
 
         //
-        for (Flash = 0; Flash < LL.Ylen; Flash++)
+        INT Flash;
+        for( Flash=0; Flash<LL.Ylen; Flash++ )
         {
 			Xpoz += FlashArray[Flash] + FlashBias;
 			SparkDest = ( (LL.Ypos & VMask) << UBits) + ((Xpoz >> 6) & UMask);
 			LL.Ypos += Ystep;   // increase Y
-			GetMip(0)->DataArray(SparkDest) = ((RampColor += ColorSlope) >> 23);
+			Mips(0).DataArray(SparkDest) = ((RampColor += ColorSlope) >> 23);
 		}
     }
 }
@@ -1334,14 +1337,10 @@ void UFireTexture::RedrawSparks()
 	AuxPhase += FX_Frequency;  
 	GlobalPhase++;
 
-	int LocalUMask = UMask;
-	int LocalVMask = VMask;
-	int LocalUBits = UBits;
-	
 	// Warning: On any movement or new creation, the integrity of a spark's coordinates
     // must be assured by using UMask and VMask.
     
-    for (int S = 0; S < ActiveSparkNum; S++)
+    for( INT S=0; S<ActiveSparkNum; S++ )
 	{
         FSpark* ThisSpark = &(Sparks(S));
 
@@ -1351,7 +1350,7 @@ void UFireTexture::RedrawSparks()
         case SPARK_Burn:
 			{
 				DWORD SparkDest = (DWORD)(ThisSpark->X + (ThisSpark->Y << UBits) );
-				GetMip(0)->DataArray(SparkDest) = SpeedRand();  
+				Mips(0).DataArray(SparkDest) = SpeedRand();  
 				break;
 			}
 
@@ -1360,14 +1359,14 @@ void UFireTexture::RedrawSparks()
 				DWORD NewSparkX = ( ThisSpark->X + (( SpeedRand() * ThisSpark->ByteA ) >> 8 ) );
 				DWORD NewSparkY = ( ThisSpark->Y + (( SpeedRand() * ThisSpark->ByteB ) >> 8 ) );
 				DWORD SparkDest = (DWORD)( (UMask & NewSparkX) + ( (VMask & NewSparkY) << UBits  ) );
-				GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+				Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
 				break;
 			}
 
         case SPARK_Pulse: // Phased sparks.
 			{
 				DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
-				GetMip(0)->DataArray(SparkDest) = (BYTE) ThisSpark->Heat;
+				Mips(0).DataArray(SparkDest) = (BYTE) ThisSpark->Heat;
 				ThisSpark->Heat +=ThisSpark->ByteD;
 				break;
 			}
@@ -1376,10 +1375,10 @@ void UFireTexture::RedrawSparks()
 			{
 				DWORD SparkDest = (DWORD)(ThisSpark->X + ( ThisSpark->Y << UBits ));
 
-				if ( ThisSpark->Heat > ThisSpark->ByteC )
-					GetMip(0)->DataArray(SparkDest) = (BYTE) ThisSpark->Heat;
+				if( ThisSpark->Heat > ThisSpark->ByteC )
+					Mips(0).DataArray(SparkDest) = (BYTE) ThisSpark->Heat;
 
-				if ( (ThisSpark->Heat +=ThisSpark->ByteD) < ThisSpark->ByteD ) 
+				if( (ThisSpark->Heat +=ThisSpark->ByteD) < ThisSpark->ByteD ) 
 					ThisSpark->Heat = SpeedRand(); // Renew phase...
 				break;
 			}
@@ -1393,7 +1392,7 @@ void UFireTexture::RedrawSparks()
 				BYTE Htemp = Min( PhaseTable[ (ThisSpark->ByteA+64) & 255 ] +  ThisSpark->Heat, 255);
 				BYTE XTemp = ThisSpark->X + (( (PhaseTable[ ThisSpark->ByteA ]) * ThisSpark->ByteB ) >> 8);
 				DWORD SparkDest = (DWORD)( (XTemp & UMask) + ( ThisSpark->Y << UBits ) );
-				GetMip(0)->DataArray(SparkDest) = Htemp;			
+				Mips(0).DataArray(SparkDest) = Htemp;			
 
 				ThisSpark->ByteA += ThisSpark->ByteD; // Angle increment/decrement
             }
@@ -1405,12 +1404,12 @@ void UFireTexture::RedrawSparks()
 				// 'Z' distance suggested by brightness.
 				// DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
 
-				if ( ((ThisSpark->ByteA+64)&255) < 128 )
+				if( ((ThisSpark->ByteA+64)&255) < 128 )
 				{
 					BYTE Htemp = Min( PhaseTable[ (ThisSpark->ByteA+64) & 255 ] +  ThisSpark->Heat, 255);
 					BYTE XTemp = ThisSpark->X + (( (PhaseTable[ ThisSpark->ByteA ]) * ThisSpark->ByteB ) >> 8);
 					DWORD SparkDest = (DWORD)( (XTemp & UMask) + ( ThisSpark->Y << UBits ) );
-					GetMip(0)->DataArray(SparkDest) = Htemp;			
+					Mips(0).DataArray(SparkDest) = Htemp;			
 				}
 
 				ThisSpark->ByteA += ThisSpark->ByteD; // Angle increment/decrement
@@ -1426,7 +1425,7 @@ void UFireTexture::RedrawSparks()
 				BYTE Htemp = Min( PhaseTable[ (ThisSpark->ByteA+64) & 255 ] +  ThisSpark->Heat, 255 );
 				BYTE YTemp = ThisSpark->Y + (( (PhaseTable[ ThisSpark->ByteA ]) * ThisSpark->ByteB ) >> 8);
 				DWORD SparkDest = (DWORD)( ThisSpark->X + ( (YTemp & VMask) << UBits )  );
-				GetMip(0)->DataArray(SparkDest) = Htemp;
+				Mips(0).DataArray(SparkDest) = Htemp;
 				ThisSpark->ByteA += ThisSpark->ByteD; //
             }
             break;
@@ -1442,7 +1441,7 @@ void UFireTexture::RedrawSparks()
 				BYTE YTemp = ThisSpark->Y + (( PhaseTable[ ThisSpark->ByteB ] * ThisSpark->Heat ) >> 8);
 
 				DWORD SparkDest = (DWORD)( (XTemp & UMask) + ( (YTemp & VMask) << UBits )  );
-				GetMip(0)->DataArray(SparkDest) = Htemp;			
+				Mips(0).DataArray(SparkDest) = Htemp;			
 
 				ThisSpark->ByteA += ThisSpark->ByteC;
 				ThisSpark->ByteB += ThisSpark->ByteD;
@@ -1456,7 +1455,7 @@ void UFireTexture::RedrawSparks()
 				BYTE Htemp = LightPhaseTable[ (BYTE)(ThisSpark->ByteA+64) ]; // Light phase == B
 
 				DWORD SparkDest = (DWORD)( (XTemp & UMask) + ( ThisSpark->Y << UBits )  );
-				GetMip(0)->DataArray(SparkDest) = Htemp;			
+				Mips(0).DataArray(SparkDest) = Htemp;			
 
 				ThisSpark->ByteA += ThisSpark->ByteC;
             }
@@ -1468,14 +1467,14 @@ void UFireTexture::RedrawSparks()
 				BYTE Htemp = LightPhaseTable[ (BYTE)(ThisSpark->ByteB+64) ]; // Light phase == B
 
 				DWORD SparkDest = (DWORD)( ThisSpark->X + ( (YTemp & VMask) << UBits )  );
-				GetMip(0)->DataArray(SparkDest) = Htemp;
+				Mips(0).DataArray(SparkDest) = Htemp;
 
 				ThisSpark->ByteB += ThisSpark->ByteD;
             }
             break;
 
         case SPARK_Blaze: // Emit sparks pseudo-radially.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 128 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 128 > SpeedRand() ) )
             {   // create it..
                 INT  NS = ActiveSparkNum++;
 	            Sparks(NS).Type = ISPARK_Drifter;  // Dynamic type.
@@ -1490,7 +1489,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_OzHasSpoken: // V-shaped output.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 128 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 128 > SpeedRand() ) )
             {   // create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type  = ISPARK_DriftSlow;
@@ -1504,7 +1503,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_Cone: // Symmetric gravity-emitting - sparks of type 130.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
             {   // create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_Faller;
@@ -1519,7 +1518,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_BlazeRight: // Erupt to the right.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
             {   // Create it.
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_Faller; //
@@ -1533,7 +1532,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_BlazeLeft: // Erupt to the left.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
             {   // Create it.
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_Faller;
@@ -1547,7 +1546,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_Emit: // Erupt to a preset speed & direction.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
             {   // Create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_DriftSlow;
@@ -1561,7 +1560,7 @@ void UFireTexture::RedrawSparks()
             break;
 
 		case SPARK_Fountain: // Erupt to a preset speed & direction.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 64 > SpeedRand() ) )
             {   // Create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type  = ISPARK_Graviton;
@@ -1577,7 +1576,7 @@ void UFireTexture::RedrawSparks()
 
 		case SPARK_Organic: // Emitting - sparks of type SPARK_VShooter.
      						// Whirly-floaty fire sparks, go up & glow out.
-            if ( (ActiveSparkNum < (SparksLimit)) && ( 128 > SpeedRand() ) )
+            if( (ActiveSparkNum < (SparksLimit)) && ( 128 > SpeedRand() ) )
             {   // create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_VShooter; //
@@ -1590,7 +1589,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_WanderOrganic: // Emitting VShooters but randomly moves itself.
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {   // create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_VShooter;
@@ -1602,12 +1601,12 @@ void UFireTexture::RedrawSparks()
                 Sparks(NS).ByteC = 255;               // timer - steps --2, to 128
             }
             // move around a bit
-            if (SpeedRand() & 15 == 15) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
-            if (SpeedRand() & 15 == 15) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
             break;
 
         case SPARK_RandomCloud: // Emitting Drop but randomly moves itself eratically.
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {   // create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type =  ISPARK_Drop;
@@ -1618,8 +1617,8 @@ void UFireTexture::RedrawSparks()
                 Sparks(NS).ByteC =  0;                    // timer=HEAT
             }
             // move around a bit
-            if (SpeedRand() & 15 == 15) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
-            if (SpeedRand() & 15 == 15) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
             break;
 
         case SPARK_Eels: // Spawns some Eels.
@@ -1636,8 +1635,8 @@ void UFireTexture::RedrawSparks()
                 Sparks(NS).ByteC = ThisSpark->ByteC;  // Timer.
             }
             // move around a bit
-            if (SpeedRand() & 15 == 15) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
-            if (SpeedRand() & 15 == 15) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
             break;
 
 		case SPARK_Gametes: // Spawns a spermatozoid.
@@ -1654,12 +1653,12 @@ void UFireTexture::RedrawSparks()
 				Sparks(NS).ByteD = SpeedRand(); // Direction
             }
             // Move around a bit.
-            if (SpeedRand() & 15 == 15) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
-            if (SpeedRand() & 15 == 15) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->X = UMask & (ThisSpark->X+(SpeedRand()&15)-7);
+            if( SpeedRand() & 15 == 15 ) ThisSpark->Y = VMask & (ThisSpark->Y+(SpeedRand()&15)-7);
             break;
 
         case SPARK_CustomCloud:  // Custom CLOUDS that move at DrawByteA's speed.
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {
                 // Create it.
                 INT  NS = ActiveSparkNum++;
@@ -1677,7 +1676,7 @@ void UFireTexture::RedrawSparks()
             break;
 
 		case SPARK_LocalCloud: // Custom clouds that move at DrawByteA's speed.
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {
                 // create it..
                 INT  NS = ActiveSparkNum++;
@@ -1691,7 +1690,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_Flocks: // CLOUDS that move at DrawByteA's speed...
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {
                 // Create it..
                 INT  NS = ActiveSparkNum++;
@@ -1699,12 +1698,12 @@ void UFireTexture::RedrawSparks()
                 Sparks(NS).X     = UMask & (ThisSpark->X + (SpeedRand()&31));
                 Sparks(NS).Y     = VMask & (ThisSpark->Y + (SpeedRand()&31));
 				Sparks(NS).ByteB = ThisSpark->ByteA;  // Initial direction.
-				Sparks(NS).ByteA = 0;                 // low byte
+				Sparks(NS).ByteA=0;                 // low byte
                 Sparks(NS).ByteC = ThisSpark->ByteB;  // Timer / Size 
 				Sparks(NS).ByteD = ThisSpark->ByteD;  // Angle delta
 				Sparks(NS).Heat  = ThisSpark->Heat;
 
-				//if ( SpeedRand()<1 ) 
+				//if( SpeedRand()<1 ) 
 				//	ThisSpark->ByteA = SpeedRand(); // change about every XX sparks
 				//else
 				ThisSpark->ByteA += ThisSpark->ByteC; // Turn spawn direction.
@@ -1715,14 +1714,14 @@ void UFireTexture::RedrawSparks()
             break;
 
 		case SPARK_Wheel:  // CLOUDS that move at DrawByteA's speed.
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {   // Create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_SpawnedTwirl;
                 Sparks(NS).X = ThisSpark->X ;
                 Sparks(NS).Y = ThisSpark->Y ;
                 Sparks(NS).ByteB  = ThisSpark->ByteA;      // Initial Direction.
-				Sparks(NS).ByteA  = 0;                     // low byte
+				Sparks(NS).ByteA =0;                     // low byte
                 Sparks(NS).ByteC  = ThisSpark->ByteB;      // Timer/ Size
 				Sparks(NS).ByteD  = ThisSpark->ByteD;      // 2 << 3 ; //ThisSpark->ByteD;      // Angle delta.
 				Sparks(NS).Heat   = ThisSpark->Heat;
@@ -1731,7 +1730,7 @@ void UFireTexture::RedrawSparks()
             break;
 
 		case SPARK_Sprinkler:  
-            if ( (ActiveSparkNum < (SparksLimit)) )
+            if( (ActiveSparkNum < (SparksLimit)) )
             {   // Create it..
                 INT  NS = ActiveSparkNum++;
                 Sparks(NS).Type = ISPARK_SprinklerTwirl;
@@ -1751,15 +1750,15 @@ void UFireTexture::RedrawSparks()
             // called here just BEFORE update: so RESTORE original pixel.
             // ByteA has the star itself, ByteB the saved bckgrnd
 				DWORD SparkDest = (DWORD)(ThisSpark->X + (ThisSpark->Y << UBits ));
-				GetMip(0)->DataArray(SparkDest) = ThisSpark->ByteB;
+				Mips(0).DataArray(SparkDest) = ThisSpark->ByteB;
 			}
             break;
 
         case SPARK_LineLightning:     // Emitting lightning - random bursts, FIXED locations.
-            if (ThisSpark->Heat == 0) // Too-small bolts have Heat 0
+            if( ThisSpark->Heat == 0 ) // Too-small bolts have Heat 0
                 break;
             // Flash in progress ?
-            if (ThisSpark->ByteC  > 0)
+            if( ThisSpark->ByteC  > 0 )
             {
                 ThisSpark->ByteC--;  // Countdown effect
                 LineSeg LL;
@@ -1771,7 +1770,7 @@ void UFireTexture::RedrawSparks()
 				DrawFlashRamp(LL, HeatA, HeatA);
             }
             else
-            if (SpeedRand() >= ThisSpark->ByteD)
+            if( SpeedRand() >= ThisSpark->ByteD )
             // Initiate new flash ?
             {
                 ThisSpark->ByteC = 1+ SpeedRand() & 5;
@@ -1779,10 +1778,10 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_RampLightning:     // Emitting lightning - random bursts, FIXED locations.
-            if (ThisSpark->Heat == 0) // Too-small bolts have heat 0
+            if( ThisSpark->Heat == 0 ) // Too-small bolts have heat 0
                 break;
             // Flash in progress ?
-            if (ThisSpark->ByteC  > 0)
+            if( ThisSpark->ByteC  > 0 )
             {
                 ThisSpark->ByteC--; // Countdown.
                 LineSeg LL;
@@ -1795,7 +1794,7 @@ void UFireTexture::RedrawSparks()
                 DrawFlashRamp( LL, HeatA, HeatB);
             }
             else
-            if (SpeedRand() >= ThisSpark->ByteD)
+            if( SpeedRand() >= ThisSpark->ByteD )
             // Initiate new flash ?
             {
                 ThisSpark->ByteC = 1 + SpeedRand() & 5;
@@ -1803,7 +1802,7 @@ void UFireTexture::RedrawSparks()
             break;
 
         case SPARK_SphereLightning: // Radial lightning from source point.
-            if (SpeedRand() >= ThisSpark->ByteD) // Frequency.
+            if( SpeedRand() >= ThisSpark->ByteD ) // Frequency.
             {
                 INT  SparkAngle = SpeedRand();
                 INT  Radius = ThisSpark->ByteC;
@@ -1811,21 +1810,21 @@ void UFireTexture::RedrawSparks()
 				BYTE  Col1 = ThisSpark->Heat;
 				BYTE  Col2 = ThisSpark->Heat >> 2; // Taper off to (relative) darkness.
 
-                INT  SdispX = ( Radius * ( (int)PhaseTable[SparkAngle] ) ) >> 8;
-                INT  SdispY = ( Radius * ( (int)PhaseTable[(SparkAngle+64) & 255] ) ) >> 8;
+                INT  SdispX = ( Radius * ( (INT)PhaseTable[SparkAngle] ) ) >> 8;
+                INT  SdispY = ( Radius * ( (INT)PhaseTable[(SparkAngle+64) & 255] ) ) >> 8;
 
   				LineSeg LL;
 
-                INT  Xlen =  (int)SdispX - (int)(Radius/2);
-                INT  Ylen =  (int)SdispY - (int)(Radius/2);
+                INT  Xlen =  (INT)SdispX - (INT)(Radius/2);
+                INT  Ylen =  (INT)SdispY - (INT)(Radius/2);
 
 				LL.Xpos = ThisSpark->X;
 				LL.Ypos = ThisSpark->Y;
 
                 // Cram the sign bit into the lsbit.
-				if (Xlen<=0)	Xlen  = (- Xlen) | 1;
+				if( Xlen<=0 )   Xlen  = (- Xlen) | 1;
                     else		Xlen &= 0xFFFFFFFE;
-				if (Ylen<=0)	Ylen  = (- Ylen) | 1;
+				if( Ylen<=0 )   Ylen  = (- Ylen) | 1;
                     else		Ylen &= 0xFFFFFFFE;
 
 				LL.Xlen = Xlen;
@@ -1841,11 +1840,11 @@ void UFireTexture::RedrawSparks()
 
         //  Dynamic emitted sparks. General linear 'drifter', limited lifetime.
         case ISPARK_Drifter:
-            if ( (( ThisSpark->Heat -= 5 ) < 251 )  )  // Glow out fast.
+            if( (( ThisSpark->Heat -= 5 ) < 251 )  )  // Glow out fast.
             {
                 DWORD SparkDest = (DWORD) (ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
                 // Advance position.
                 MoveSpark( ThisSpark );
                 // No gravity.
@@ -1857,11 +1856,11 @@ void UFireTexture::RedrawSparks()
 
         // Dynamic emitted sparks. Linear movement, longer lifetime.
         case ISPARK_DriftSlow:
-            if (( ThisSpark->Heat -= ThisSpark->ByteD ) > ThisSpark->ByteD ) // Glow out.
+            if( ( ThisSpark->Heat -= ThisSpark->ByteD ) > ThisSpark->ByteD ) // Glow out.
             {
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ) );
                 // Set spark.
-                GetMip(0)->DataArray( SparkDest ) = ThisSpark->Heat;
+                Mips(0).DataArray( SparkDest ) = ThisSpark->Heat;
                 // Advance position.
                 MoveSpark( ThisSpark );
                 // No gravity.
@@ -1877,7 +1876,7 @@ void UFireTexture::RedrawSparks()
             {
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
                 // Advance position.
                 MoveSpark( ThisSpark );
                 // No gravity.
@@ -1889,15 +1888,15 @@ void UFireTexture::RedrawSparks()
 
         //  Dynamic falling ones: GRAVITY. if out of range, delete.
         case ISPARK_Faller:
-            if ( (( ThisSpark->ByteC -= 1 ) > 0 )  )  // Timeout.
+            if( (( ThisSpark->ByteC -= 1 ) > 0 )  )  // Timeout.
             {
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
                 // Advance position.
                 MoveSpark( ThisSpark );
                 // Gravity:
-                if ((CHAR)ThisSpark->ByteB < 122)
+                if( (SBYTE)ThisSpark->ByteB < 122 )
                     ThisSpark->ByteB +=3;
             }
             else  // Delete the spark.
@@ -1911,15 +1910,15 @@ void UFireTexture::RedrawSparks()
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
 
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest ) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest ) = ThisSpark->Heat;
 
                 // Advance position.
                 MoveSpark( ThisSpark ); 
 
                 // 1/2 Gravity.
-				if (GlobalPhase & 1)
+				if( GlobalPhase & 1 )
 				{					
-					if ((CHAR)ThisSpark->ByteB < 124)
+					if( (SBYTE)ThisSpark->ByteB < 124 )
 						ThisSpark->ByteB +=3;
 				}
             }
@@ -1934,7 +1933,7 @@ void UFireTexture::RedrawSparks()
             {
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = (BYTE) (ThisSpark->ByteC);
+                Mips(0).DataArray(SparkDest) = (BYTE) (ThisSpark->ByteC);
                 // Advance position.
                 MoveSparkTwo( ThisSpark );
             }
@@ -1945,11 +1944,11 @@ void UFireTexture::RedrawSparks()
 
         //  Whirly-floaty fire sparks, go up & glow out.
         case ISPARK_Drop:
-            if ((( ThisSpark->ByteC += 4 ) < 250 )  )  // Timeout.
+            if( (( ThisSpark->ByteC += 4 ) < 250 )  )  // Timeout.
             {
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->ByteC;
+                Mips(0).DataArray(SparkDest) = ThisSpark->ByteC;
                 // Advance position.
                 MoveSparkTwo( ThisSpark );
             }
@@ -1964,7 +1963,7 @@ void UFireTexture::RedrawSparks()
             {
                 DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->ByteC;
+                Mips(0).DataArray(SparkDest) = ThisSpark->ByteC;
                 // Advance position.
                 MoveSpark( ThisSpark );
             }
@@ -1979,7 +1978,7 @@ void UFireTexture::RedrawSparks()
             {
 	            DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ) );
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
                 // (BYTE) (ThisSpark->ByteC);
                 // Advance position.
                 MoveSpark( ThisSpark );
@@ -1991,15 +1990,15 @@ void UFireTexture::RedrawSparks()
 
 		//  Cruising sparks, long-lived and sparse.
         case ISPARK_SpawnedSperm:
-			if   ((( ThisSpark->ByteC -= 1 ) < 255 )  )  // Timeout
+			if( ( ( ThisSpark->ByteC -= 1 ) < 255 )  )  // Timeout
             {
 	            DWORD SparkDest = (DWORD)( ThisSpark->X + ( ThisSpark->Y << UBits ) );
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
 
 				// Jiggle direction = ByteD using a zigzaggy ByteA.
 				BYTE SawTooth = 127 & (ThisSpark->ByteA += 7);
-				if (SawTooth>63) SawTooth = 127-SawTooth;
+				if( SawTooth>63 ) SawTooth = 127-SawTooth;
 
                 // Advance position, in direction of angle SawTooth+ByteD.
 				MoveSparkAngle(ThisSpark, 255& (SawTooth + ThisSpark->ByteD) );
@@ -2015,10 +2014,10 @@ void UFireTexture::RedrawSparks()
             {
 	            DWORD SparkDest = (DWORD)(ThisSpark->X + ( ThisSpark->Y << UBits ) );
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat;
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat;
 
-				//BYTE TempSpeedX   =  -128 +  (CHAR)PhaseTable[(ThisSpark->ByteB+64 ) & 255];
-				//BYTE TempSpeedY   = (-128 + ((CHAR)PhaseTable[ ThisSpark->ByteB ]) );
+				//BYTE TempSpeedX   =  -128 +  (SBYTE)PhaseTable[(ThisSpark->ByteB+64 ) & 255];
+				//BYTE TempSpeedY   = (-128 + ((SBYTE)PhaseTable[ ThisSpark->ByteB ]) );
 
 				BYTE TempSpeedX = SignedPhaseTable[ (ThisSpark->ByteB+64 ) & 255 ];
 				BYTE TempSpeedY = SignedPhaseTable[  ThisSpark->ByteB ];
@@ -2039,8 +2038,8 @@ void UFireTexture::RedrawSparks()
             {
 	            DWORD SparkDest = (DWORD)(ThisSpark->X + ( ThisSpark->Y << UBits ));
                 // Set spark.
-                GetMip(0)->DataArray(SparkDest) = ThisSpark->Heat; 
-				BYTE TempSpeedX   =  -128 + (CHAR)PhaseTable[(ThisSpark->ByteA+64 ) & 255]; 
+                Mips(0).DataArray(SparkDest) = ThisSpark->Heat; 
+				BYTE TempSpeedX   =  -128 + (SBYTE)PhaseTable[(ThisSpark->ByteA+64 ) & 255]; 
 				BYTE TempSpeedY   =  ThisSpark->ByteB; 
 				ThisSpark->ByteA +=  ThisSpark->ByteD; 
 				// Rotate angle.
@@ -2065,11 +2064,11 @@ void UFireTexture::PostDrawSparks()
 
     DWORD SparkDest;
 
-	BYTE  FoundStar = 0;
+	BYTE  FoundStar=0;
 
-	if (StarStatus == 0) return; // No stars so don't search the array.
+	if( StarStatus == 0 ) return; // No stars so don't search the array.
 		
-	for( INT  S = 0; S < ActiveSparkNum; S++ )
+	for( INT S=0; S < ActiveSparkNum; S++ )
 	{
         if  (Sparks(S).Type == SPARK_Stars)
 		{
@@ -2082,16 +2081,16 @@ void UFireTexture::PostDrawSparks()
 			+ (Sparks(S).Y << UBits ) );
 
 			//  Save real sky value.
-			BYTE DimStar = GetMip(0)->DataArray(SparkDest);
+			BYTE DimStar = Mips(0).DataArray(SparkDest);
 			Sparks(S).ByteB = DimStar;
 
 			//  Put in the star if under cutoff.
-			if ( DimStar < STAR_CUTOFF )
-				GetMip(0)->DataArray(SparkDest) = Sparks(S).ByteA;
+			if( DimStar < STAR_CUTOFF )
+				Mips(0).DataArray(SparkDest) = Sparks(S).ByteA;
 		}
     }
 
-	if (FoundStar == 0)  StarStatus = 0;
+	if( FoundStar == 0 ) StarStatus=0;
 
 	unguard;
 }
@@ -2117,16 +2116,21 @@ extern "C" void  CalcWaterASM( BYTE* PBitmap, BYTE* PWavMap, BYTE* PRendTable, B
 void UWaterTexture::CalculateWater( )
 {
 	WaveParity++;
-	CalcWaterASM
-	(
-		&GetMip(0)->DataArray(0),
-		SourceFields,
-        RenderTable,
-        WaveTable,
-        USize,
-        VSize,
-        WaveParity
-    );
+	try
+	{
+		CalcWaterASM
+		(
+			&Mips(0).DataArray(0),
+			SourceFields,
+			RenderTable,
+			WaveTable,
+			USize,
+			VSize,
+			WaveParity
+		);
+	}
+	catch( ... )
+	{}
 }
 
 #else
@@ -2135,18 +2139,18 @@ void UWaterTexture::CalculateWater( )
 #define Output4Pix(SourceA,SourceC,SourceE,SourceG,SourceB,SourceD,SourceF,SourceH,DestCell,Dest1,Dest2,Dest3,Dest4)\
 {\
 *DestCell = *( WaveTable + 512 +\
-               ( (int)SourceE\
-               + (int)SourceG\
-               + (int)SourceF\
-               + (int)SourceH\
+               ( (INT)SourceE\
+               + (INT)SourceG\
+               + (INT)SourceF\
+               + (INT)SourceH\
                )\
-               - ( ((int)*DestCell)  << 1 )\
+               - ( ((INT)*DestCell)  << 1 )\
                );\
 \
-  INT  _EA = (int)SourceE-(int)SourceA;\
-  INT  _FB = (int)SourceF-(int)SourceB;\
-  INT  _GC = (int)SourceG-(int)SourceC;\
-  INT  _HD = (int)SourceH-(int)SourceD;\
+  INT  _EA = (INT)SourceE-(INT)SourceA;\
+  INT  _FB = (INT)SourceF-(INT)SourceB;\
+  INT  _GC = (INT)SourceG-(INT)SourceC;\
+  INT  _HD = (INT)SourceH-(INT)SourceD;\
  \
   *Dest2 = *( RenderTable + 512 +  _GC + _HD );\
   *Dest3 = *( RenderTable + 512 +  _FB + _HD );\
@@ -2164,7 +2168,7 @@ void UWaterTexture::CalculateWater()
 {
 	guard(UWaterTexture::CalculateWater);
 
-	BYTE* BitMapAddr  = &GetMip(0)->DataArray(0);   //pointer
+	BYTE* BitMapAddr  = &Mips(0).DataArray(0);   //pointer
 
     //BYTE* RenderTable = (BYTE*) &RenderTable;  // actual table
     //BYTE*   WaveTable = (BYTE*) &WaveTable;    // actual table
@@ -2184,7 +2188,7 @@ void UWaterTexture::CalculateWater()
     INT  DestPixel;
 
 
-    if ((WaveParity & 1) == 0)
+    if( (WaveParity & 1) == 0 )
     {
 
     // EVEN water: source =  cells on ODD lines, destin = EVEN lines
@@ -2192,7 +2196,7 @@ void UWaterTexture::CalculateWater()
     // Start with UPPER row of even, 2 wrap up+left at beginning, n-2 all wrap up.
 
     DestCell  = (WaterMap+0);
-    DestPixel = 0; // Always lower right pixel dest.
+    DestPixel=0; // Always lower right pixel dest.
 
     Output4Pix(
                   *(DestCell+TotalSize-3),
@@ -2251,7 +2255,7 @@ void UWaterTexture::CalculateWater()
 
     /// Because of way ASM works (saved results) ASM needs only 2 wrappers.
 
-    for (int X = 3; X < (int)Xdimension  ; X++ ) // Total Xdimension-1 cells
+    for( INT X = 3; X<(INT)Xdimension  ; X++ ) // Total Xdimension-1 cells
            {
     DestCell++;
     DestPixel+=2;
@@ -2277,7 +2281,7 @@ void UWaterTexture::CalculateWater()
 
     //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-    for (int Y = 1; Y < (int)Ydimension  ; Y++ ) // total Xdimension-1 cells
+    for( INT Y = 1; Y<(INT)Ydimension  ; Y++ ) // total Xdimension-1 cells
     {
          // First 2 wrap, rest always works same way.
 
@@ -2344,7 +2348,7 @@ void UWaterTexture::CalculateWater()
 
         /// cuz of way ASM works (saved results) ASM needs only 2 wrappers
 
-        for (int X = 3; X < (int)Xdimension  ; X++ ) // total Xdimension-1 cells
+        for( INT X = 3; X<(INT)Xdimension  ; X++ ) // total Xdimension-1 cells
                {
         DestCell++;
         DestPixel+=2;
@@ -2421,7 +2425,7 @@ void UWaterTexture::CalculateWater()
 
     /// cuz of way ASM works (saved results) ASM needs only 2 wrappers
 
-    for (int X = 2; X < (int)(Xdimension-1)  ; X++ ) // total Xdimension-1 cells
+    for( INT X = 2; X<(INT)(Xdimension-1)  ; X++ ) // total Xdimension-1 cells
            {
     DestCell++;
     DestPixel+=2;
@@ -2469,7 +2473,7 @@ void UWaterTexture::CalculateWater()
     //
     //
 
-    for (int Y = 0; Y < (int)(Ydimension-1)  ; Y++ ) // total Xdimension-1 cells
+    for( INT Y=0; Y<(INT)(Ydimension-1)  ; Y++ ) // total Xdimension-1 cells
     {
         // First 2 wrap, rest goes always same
 
@@ -2519,7 +2523,7 @@ void UWaterTexture::CalculateWater()
 
         /// cuz of way ASM works (saved results) ASM needs only 2 wrappers
 
-        for (int X = 2; X < (int)(Xdimension-1)  ; X++ ) // total Xdimension-1 cells
+        for( INT X=2; X<(INT)(Xdimension-1)  ; X++ ) // total Xdimension-1 cells
         {
             DestCell++;
             DestPixel+=2;
@@ -2587,23 +2591,25 @@ void UWetTexture::ApplyWetTexture()
     // using displacement effects.
 
 	// Any source texture selected yet ?
-    if (SourceTexture == NULL) return;
+    if( SourceTexture == NULL ) return;
 
-    BYTE* BitMapAddr     = &GetMip(0)->DataArray(0);     // pointer
+    BYTE* BitMapAddr     = &Mips(0).DataArray(0);     // pointer
 
 	BYTE* SourceMapAddr;
 
-	if (LocalSourceBitmap) SourceMapAddr = LocalSourceBitmap;
-	else		     SourceMapAddr  = &SourceTexture->GetMip(0)->DataArray(0);
+	if( LocalSourceBitmap ) 
+		SourceMapAddr = LocalSourceBitmap;
+	else 
+		SourceMapAddr = &SourceTexture->Mips(0).DataArray(0);
 
     INT  Xdimension = USize;
     INT  Ydimension = VSize;
 
-	int UMask = USize - 1;
+	INT UMask = USize - 1;
 
 #if WETASM
 
-    for ( INT  v=0; v < Ydimension; v++ )
+    for( INT v=0; v<Ydimension; v++ )
     {
 		BYTE* LineStart =  BitMapAddr + (v << UBits);
 		BYTE* SourceStart = SourceMapAddr + (v << UBits);
@@ -2675,12 +2681,12 @@ void UWetTexture::ApplyWetTexture()
 
 #else
 
-    for ( INT  v=0; v < Ydimension; v++ )
+    for( INT v=0; v<Ydimension; v++ )
     {
 		BYTE* LineStart =  BitMapAddr + (v << UBits);
 		BYTE* SourceStart = SourceMapAddr + (v << UBits);
 
-		for( INT  u=0; u<Xdimension; u += 2 )
+		for( INT u=0; u<Xdimension; u += 2 )
         {
 
 		 // coolish effect combining half warped, half original.
@@ -2710,8 +2716,8 @@ void  UIceTexture::MoveIcePosition(FLOAT DeltaTime)
 
 	MasterCount += DeltaTime*120.0f;  //Virtual time ticks.
 
-	UDisplace += 2.0f * DeltaTime * -((CHAR)(HorizPanSpeed - 128));
-	VDisplace += 2.0f * DeltaTime *  ((CHAR)(VertPanSpeed  - 128));
+	UDisplace += 2.0f * DeltaTime * -((SBYTE)(HorizPanSpeed - 128));
+	VDisplace += 2.0f * DeltaTime *  ((SBYTE)(VertPanSpeed  - 128));
 
 	switch (PanningStyle)
 	{
@@ -2757,26 +2763,29 @@ void UIceTexture::BlitTexIce()
 
     // Warning: Source/GlassTexture must have same dimensions.
 
-    BYTE* TexAddr		= &SourceTexture->GetMip(0)->DataArray(0);
-	BYTE* GlassAddr		= &GlassTexture->GetMip(0)->DataArray(0);
-    BYTE* BitMapAddr	= &GetMip(0)->DataArray(0);  // Pointer.
+    BYTE* TexAddr		= &SourceTexture->Mips(0).DataArray(0);
+	BYTE* GlassAddr		= &GlassTexture->Mips(0).DataArray(0);
+    BYTE* BitMapAddr	= &Mips(0).DataArray(0);  // Pointer.
 
-	if (LocalSourceBitmap) TexAddr = LocalSourceBitmap;
-	else				   TexAddr = &SourceTexture->GetMip(0)->DataArray(0);
+	if( LocalSourceBitmap ) return; // Static local source, no update needed.
+
+	TexAddr = &SourceTexture->Mips(0).DataArray(0);
 
     INT  Xdimension   = USize;  // Wrap needed for 8-bit counters.
     INT  Ydimension   = VSize;  // 
 
+#if ICEASM
 	INT  TempUMask    = UMask;  //
+#endif
 
 	static	DWORD ESPStorage;   // Temp ESP  storage.
 	static	DWORD EBPStorage;   // Temp EBP  storage.
 
 	// Positionments are (signed) fixed-point 3:4
-	int  UDisp =  appRound(UPosition) & UMask;
-	int  VDisp =  appRound(VPosition) & VMask;
+	INT  UDisp =  appRound(UPosition) & UMask;
+	INT  VDisp =  appRound(VPosition) & VMask;
 
-    for ( INT  v=0; v < Ydimension; v++ )
+    for( INT v=0; v<Ydimension; v++ )
     {
 		BYTE* LineStart   = BitMapAddr +    (v << UBits);
 		BYTE* TexStart    = TexAddr    +    (v << UBits);
@@ -2863,7 +2872,7 @@ void UIceTexture::BlitTexIce()
 										  //
 				xor     edx,edx           //
 				xor     ebx,ebx           //
-				mov     dl,[ebp+ eax]    // Preload  dl
+				mov     dl,[ebp+ eax]    // Preload  dl  
 
 			 align 16 
 			 ppCopyLoop:
@@ -3147,12 +3156,12 @@ void UIceTexture::BlitTexIce()
 		}
 
 #else
-		for( INT  u=0; u < Xdimension; u+=2 )
+		for( INT u=0; u<Xdimension; u+=2 )
         {
 			// Coolish effect combining half warped, half original.
 			// LineStart[u] = (  SourceStart[(u+LineStart[u]) & UMask ] + SourceStart[(u+128) & UMask]  ) >> 1;
 
-			int u2 = u+1;
+			INT u2 = u+1;
 			// Help C++ with pipelining...
 
 			LineStart[u]  =  TexStart[( u +  GlassStart[(u +UDisp) & UMask]) & UMask ] ;
@@ -3161,7 +3170,6 @@ void UIceTexture::BlitTexIce()
 #endif
 
 	}
-
 	unguard;
 }
 
@@ -3174,25 +3182,30 @@ void UIceTexture::BlitIceTex()
 {	
 
 	guard(UIceTexture::BlitIceTex);
+
     // Warning: Source/GlassTexture must have same dimensions..
 
-    BYTE* TexAddr		= &SourceTexture->GetMip(0)->DataArray(0);
-	BYTE* GlassAddr		= &GlassTexture->GetMip(0)->DataArray(0);
-    BYTE* BitMapAddr	= &GetMip(0)->DataArray(0);  // Pointer
+    BYTE* TexAddr		= &SourceTexture->Mips(0).DataArray(0);
+	BYTE* GlassAddr		= &GlassTexture->Mips(0).DataArray(0);
+    BYTE* BitMapAddr	= &Mips(0).DataArray(0);  // Pointer
+
+	if( LocalSourceBitmap ) return; // Static local source, no update needed.
 
     INT  Xdimension   = USize;  // Wrap needed for 8-bit counters.
     INT  Ydimension   = VSize;  //
 
+#if ICEASM
 	INT  TempUMask    = UMask;
+#endif
 
 	static	DWORD ESPStorage;   // Temp ESP storage
 	static	DWORD EBPStorage;   // Temp EBP storage
 
 	// Positionments are (signed) fixed-point 3:4
-	int  UDisp = appRound(UPosition) & UMask;
-	int  VDisp = appRound(VPosition) & VMask;
+	INT  UDisp = appRound(UPosition) & UMask;
+	INT  VDisp = appRound(VPosition) & VMask;
 
-    for ( INT  v=0; v < Ydimension; v++ )
+    for( INT v=0; v<Ydimension; v++ )
     {
 		BYTE* LineStart   = BitMapAddr +    ( v << UBits );
 		BYTE* TexStart    = TexAddr    + (((v + VDisp) & VMask) << UBits);
@@ -3361,12 +3374,12 @@ void UIceTexture::BlitIceTex()
 			}
 		}
 #else
-		for( INT  u=0; u < Xdimension; u+=2 )
+		for( INT u=0; u<Xdimension; u+=2 )
         {
 			// Coolish effect combining half warped, half original.
 			// LineStart[u] = (  SourceStart[(u+LineStart[u]) & UMask ] + SourceStart[(u+128) & UMask]  ) >> 1;
 
-			int u2 = u+1; // Help C++ with pipelining...
+			INT u2 = u+1; // Help C++ with pipelining...
 
 			LineStart[u]  =  TexStart[(  u + UDisp + GlassStart[ u]) & UMask ] ;
 			LineStart[u2] =  TexStart[( u2 + UDisp + GlassStart[u2]) & UMask ] ;
@@ -3411,9 +3424,9 @@ void UWaterTexture::WaterRedrawDrops()
 
     GlobalPhase++;
 
-	int  t;
+	INT  t;
 
-    for (int S = 0; S < NumDrops; S++)
+    for( INT S=0; S<NumDrops; S++ )
     {
         BYTE Xnow = Drops[S].X;
         BYTE Ynow = Drops[S].Y;
@@ -3437,7 +3450,7 @@ void UWaterTexture::WaterRedrawDrops()
 
 			/*
 			DWORD Phase16 = ((DWORD)Drops[S].ByteB << 8) + (DWORD)Drops[S].ByteA;
-				  Phase16 = 0xFFFF & ( Phase16 + ((DWORD)Drops[S].ByteD << 8) + (DWORD)Drops[S].ByteC );
+				  Phase16=0xFFFF & ( Phase16 + ((DWORD)Drops[S].ByteD << 8) + (DWORD)Drops[S].ByteC );
 
 			Drops[S].ByteA =    Phase16 & 0xFF;
 			Drops[S].ByteB =  ( Phase16 >> 8 ) & 0xFF;
@@ -3454,7 +3467,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_HalfAmpl:     // half amplitude: only goes down INT  o water
 			Drops[S].Depth += Drops[S].ByteD; // update phase
             Depth = PhaseTable[ Drops[S].Depth ];
-			if (Depth<128) Depth = 128; // clamp it
+			if( Depth<128 ) Depth = 128; // clamp it
             WaveFieldA[ DropDest ]  =  Depth;
             WaveFieldB[ DropDest ]  =  Depth;
             break;
@@ -3482,7 +3495,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_WhirlyThing: // Circular stirring.
 			{
 				DWORD Phase16 = ((DWORD)Drops[S].ByteB << 8) + (DWORD)Drops[S].ByteA;
-					  Phase16 = 0xFFFF & ( Phase16 + ((DWORD)Drops[S].ByteD << 8) + (DWORD)Drops[S].ByteC );
+					  Phase16=0xFFFF & ( Phase16 + ((DWORD)Drops[S].ByteD << 8) + (DWORD)Drops[S].ByteC );
 
 				Drops[S].ByteA =    Phase16 & 0xFF;
 				Drops[S].ByteB =  ( Phase16 >> 8 ) & 0xFF;
@@ -3499,7 +3512,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_WhirlyBack: // Circular stirring.
 			{
 				DWORD Phase16 = ((DWORD)Drops[S].ByteB << 8) + (DWORD)Drops[S].ByteA;
-					  Phase16 = 0xFFFF & ( Phase16 - ((DWORD)Drops[S].ByteD << 8) - (DWORD)Drops[S].ByteC );
+					  Phase16=0xFFFF & ( Phase16 - ((DWORD)Drops[S].ByteD << 8) - (DWORD)Drops[S].ByteC );
 
 				Drops[S].ByteA =    Phase16 & 0xFF;
 				Drops[S].ByteB =  ( Phase16 >> 8 ) & 0xFF;
@@ -3516,7 +3529,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_BigWhirly: // Simple single-direction mover.  
 			{
 				DWORD Phase16 = ( *(DWORD*)&(Drops[S].ByteA) );
-				      Phase16 = 0xFFFF & ( Phase16 + *(_WORD*)&(Drops[S].ByteC) );
+				      Phase16=0xFFFF & ( Phase16 + *(_WORD*)&(Drops[S].ByteC) );
 
 				Drops[S].ByteB =  ( Phase16 >> 8 ) & 0xFF;
 				Drops[S].ByteA =    Phase16 & 0xFF;
@@ -3533,7 +3546,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_BigWhirlyBack: // Simple single-direction mover.  
 			{
 				DWORD Phase16 = ((DWORD)Drops[S].ByteB << 8) + (DWORD)Drops[S].ByteA;
-				      Phase16 = 0xFFFF & ( Phase16 - ((DWORD)Drops[S].ByteD << 8) - (DWORD)Drops[S].ByteC );
+				      Phase16=0xFFFF & ( Phase16 - ((DWORD)Drops[S].ByteD << 8) - (DWORD)Drops[S].ByteC );
 
 				Drops[S].ByteB =  ( Phase16 >> 8 ) & 0xFF;
 				Drops[S].ByteA =    Phase16 & 0xFF;
@@ -3552,7 +3565,7 @@ void UWaterTexture::WaterRedrawDrops()
 				Depth = Drops[S].Depth;
 				SegSize = Drops[S].ByteD >> 1;
 				DWORD DropDestX0 = (DWORD)  ( Ynow << UBits ); 
-				for ( t=0; t <= SegSize; t++)
+				for( t=0; t<=SegSize; t++ )
 				{
 					DWORD AddDestX = (DWORD) ((t+Xnow) & U2Mask);
 					WaveFieldA[ DropDestX0 + AddDestX ] = Depth;
@@ -3564,7 +3577,7 @@ void UWaterTexture::WaterRedrawDrops()
         case DROP_VerticalLine: //  Vertical linesegment.
             Depth = Drops[S].Depth;
             SegSize = Drops[S].ByteD >> 1;
-            for ( t=0; t<=SegSize; t++)
+            for( t=0; t<=SegSize; t++ )
             {
                 DWORD AddDestY =  (DWORD) ( ((Ynow+t) & V2Mask) << UBits );
                 WaveFieldA[Xnow + AddDestY] = Depth;
@@ -3576,7 +3589,7 @@ void UWaterTexture::WaterRedrawDrops()
         case DROP_DiagonalLine1: //  diagonal (slash)
             Depth = Drops[S].Depth;
             SegSize = Drops[S].ByteD >> 1;
-            for ( t=0; t<=SegSize; t++)
+            for( t=0; t<=SegSize; t++ )
             {
                 DWORD AddDestY = (DWORD) ( ((Ynow+t) & V2Mask) << UBits );
                 DWORD AddDestX = (DWORD) (  (Xnow-t) & U2Mask);
@@ -3589,7 +3602,7 @@ void UWaterTexture::WaterRedrawDrops()
         case DROP_DiagonalLine2: //  diagonal (backslash)
             Depth = Drops[S].Depth;
             SegSize = Drops[S].ByteD >> 1;
-            for ( t=0; t<=SegSize; t++)
+            for( t=0; t<=SegSize; t++ )
             {
                 DWORD AddDestY = (DWORD) ( ((Ynow+t) & V2Mask) << UBits );
                 DWORD AddDestX = (DWORD) (  (Xnow+t) & U2Mask);
@@ -3605,7 +3618,7 @@ void UWaterTexture::WaterRedrawDrops()
 				Depth = PhaseTable[ Drops[S].Depth ];
 				SegSize = Drops[S].ByteD >> 1;
 				DWORD DropDestX0 = (DWORD)  ( Ynow << UBits ); 
-				for ( t=0; t<=SegSize; t++)
+				for( t=0; t<=SegSize; t++ )
 				{
 					DWORD AddDestX = (DWORD) ((t+Xnow) & U2Mask);
 					WaveFieldA[ DropDestX0 + AddDestX ] = Depth;
@@ -3619,7 +3632,7 @@ void UWaterTexture::WaterRedrawDrops()
        	    Drops[S].Depth += Drops[S].ByteC; // update phase
             Depth = PhaseTable[ Drops[S].Depth ];
             SegSize = Drops[S].ByteD >> 1;
-            for ( t=0; t<=SegSize; t++)
+            for( t=0; t<=SegSize; t++ )
             {
                 DWORD AddDestY = (DWORD) ( ((Ynow+t)& V2Mask) << UBits );
                 WaveFieldA[Xnow + AddDestY] = Depth;
@@ -3632,7 +3645,7 @@ void UWaterTexture::WaterRedrawDrops()
        	    Drops[S].Depth += Drops[S].ByteC; // update phase
             Depth = PhaseTable[ Drops[S].Depth ];
             SegSize = Drops[S].ByteD >> 1;
-            for ( t=0; t<=SegSize; t++)
+            for( t=0; t<=SegSize; t++ )
             {
                 DWORD AddDestY = (DWORD) ( ((Ynow+t) & V2Mask) << UBits );
                 DWORD AddDestX = (DWORD) (  (Xnow-t) & U2Mask);
@@ -3646,7 +3659,7 @@ void UWaterTexture::WaterRedrawDrops()
        	    Drops[S].Depth += Drops[S].ByteC; // update phase
             Depth = PhaseTable[ Drops[S].Depth ];
             SegSize = Drops[S].ByteD >> 1;
-            for ( t=0; t<=SegSize; t++)
+            for( t=0; t<=SegSize; t++ )
             {
                 DWORD AddDestY = (DWORD) ( ((Ynow+t) & V2Mask) << UBits );
                 DWORD AddDestX = (DWORD) (  (Xnow+t) & U2Mask);
@@ -3663,12 +3676,12 @@ void UWaterTexture::WaterRedrawDrops()
 
 				DWORD DestY = (DWORD) ( ((Ynow) & V2Mask) << UBits );
 
-				for (int v = 0; v < SegSize; v++ )
+				for( INT v=0; v<SegSize; v++ )
 				{
 					DestY = (DWORD) ( (( Ynow+v ) & V2Mask) << UBits );
 					DWORD Dest  = DestY + ( Xnow & U2Mask );
 
-  					for (int u = 1; u <= SegSize; u++ )
+  					for( INT u = 1; u<=SegSize; u++ )
 					{
 						WaveFieldA[ Dest] = Depth;
 						WaveFieldB[ Dest] = Depth;
@@ -3682,7 +3695,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_RainDrops: //  Rain drizzle.
 			{
 				// Keep the action sparse - just draw more sparks if needed...
-				if ((SpeedRand()&15)==0)
+				if( (SpeedRand()&15)==0 )
 				{
 					Depth = Drops[S].Depth;
 					BYTE  Spray = Drops[S].ByteD;
@@ -3698,7 +3711,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_LeakyTap: // Selfexplanatory.
 			{
 				// Keep the action sparse - just draw more sparks if needed...
-				if ((Drops[S].ByteA +=Drops[S].ByteD) <= Drops[S].ByteD) 
+				if( (Drops[S].ByteA +=Drops[S].ByteD) <= Drops[S].ByteD ) 
 				{
 					WaveFieldA[ DropDest ]  =  Drops[S].Depth;
 					WaveFieldB[ DropDest ]  =  255^Drops[S].Depth;
@@ -3710,7 +3723,7 @@ void UWaterTexture::WaterRedrawDrops()
 		case DROP_DrippyTap: // Irregular Leaky Tap.
 			{
 				// Keep the action sparse - just draw more sparks if needed...
-				if ((Drops[S].ByteA +=Drops[S].ByteD) <= Drops[S].ByteD) 
+				if( (Drops[S].ByteA +=Drops[S].ByteD) <= Drops[S].ByteD ) 
 				{ 
 					Drops[S].ByteA = SpeedRand();
 					WaveFieldA[ DropDest ]  =  Drops[S].Depth;
@@ -3760,9 +3773,9 @@ void UWaterTexture::AddDrop( INT  DropX, INT  DropY )
 			{
 			Drops[S].Depth = ( GlobalPhase * ( FX_Frequency  ) + FX_Phase) & 255;
 			Drops[S].ByteD = FX_Frequency;
-			Drops[S].ByteA = 0;
-			Drops[S].ByteB = 0;
-			Drops[S].ByteC = 0;
+			Drops[S].ByteA=0;
+			Drops[S].ByteB=0;
+			Drops[S].ByteC=0;
 			}
 			break;
 
@@ -3802,16 +3815,16 @@ void UWaterTexture::AddDrop( INT  DropX, INT  DropY )
 		case DROP_WhirlyThing:
 			{
 			Drops[S].Depth = FX_Depth;
-			Drops[S].ByteA = 0; // Low-byte of phase.
+			Drops[S].ByteA=0; // Low-byte of phase.
 
-			int TempFreq = FX_Frequency;
-			if (TempFreq > 127) // negative variant
+			INT TempFreq = FX_Frequency;
+			if( TempFreq > 127 ) // negative variant
 				{
 				Drops[S].Type = DROP_WhirlyBack;
 				TempFreq = 255-TempFreq;
 				}
 
-			DWORD TimeDelta = 65535/( (int)(127-TempFreq) +1); //65536
+			DWORD TimeDelta = 65535/( (INT)(127-TempFreq) +1); //65536
 			Drops[S].ByteC =  ( TimeDelta & 0x00FF );
 			Drops[S].ByteD =  ( TimeDelta & 0xFF00 ) >> 8;
 			Drops[S].ByteB = (( (GlobalPhase * ( TimeDelta )) + (FX_Phase << 8) ) >> 8 ) & 255;
@@ -3821,16 +3834,16 @@ void UWaterTexture::AddDrop( INT  DropX, INT  DropY )
 		case DROP_BigWhirly:
 			{
 			Drops[S].Depth = FX_Depth;
-			Drops[S].ByteA = 0; // Low-byte of phase.
+			Drops[S].ByteA=0; // Low-byte of phase.
 
-			int TempFreq = FX_Frequency;
-			if (TempFreq > 127) // negative variant
+			INT TempFreq = FX_Frequency;
+			if( TempFreq > 127 ) // negative variant
 				{
 				Drops[S].Type = DROP_BigWhirlyBack;
 				TempFreq = 255-TempFreq;
 				}
 
-			DWORD TimeDelta = 65535/( (int)(127-TempFreq) +1); //65537
+			DWORD TimeDelta = 65535/( (INT)(127-TempFreq) +1); //65537
 			Drops[S].ByteC =  ( TimeDelta & 0x00FF );
 			Drops[S].ByteD =  ( TimeDelta & 0xFF00 ) >> 8;
 			Drops[S].ByteB = (( (GlobalPhase * ( TimeDelta )) + (FX_Phase << 8) ) >> 8 ) & 255;
@@ -3859,7 +3872,7 @@ void UWaterTexture::DeleteDrops( INT  DropX, INT  DropY, INT  AreaWidth )
 {
 	guard(UWaterTexture::DeleteDrops);
 
-    for( INT  S=0; S<NumDrops; S++ )
+    for( INT S=0; S<NumDrops; S++ )
     {
         if( AreaWidth >= ( Abs(DropX - (Drops[S].X << 1) ) +
                            Abs(DropY - (Drops[S].Y << 1) ) ) )
@@ -3885,7 +3898,7 @@ void UFireTexture::TempDrawSpark (INT PosX, INT  PosY, INT Intensity )
     SparkDest = (DWORD)(   (UMask & PosX) +
                           ((VMask & PosY)<< UBits )   );
 
-    GetMip(0)->DataArray(SparkDest) = (BYTE) Intensity;
+    Mips(0).DataArray(SparkDest) = (BYTE) Intensity;
 }
 
 
@@ -3895,23 +3908,23 @@ void UFireTexture::TempDrawSpark (INT PosX, INT  PosY, INT Intensity )
 
 void BlueLagunaPalette(UPalette* TargetPal)
 {
-	for (int i = 0; i< 64; i++)
+	for( INT i=0; i< 64; i++ )
 	{
-		TargetPal->Colors(i).R     = Min(    0+ (i* 59)/64 ,255);
-		TargetPal->Colors(i).G     = Min(    0+ (i* 67)/64 ,255);
-		TargetPal->Colors(i).B     = Min(    0+ (i*100)/64 ,255);
+		TargetPal->Colors(i).R     = Min<INT>(    0+ (i* 59)/64 ,255);
+		TargetPal->Colors(i).G     = Min<INT>(    0+ (i* 67)/64 ,255);
+		TargetPal->Colors(i).B     = Min<INT>(    0+ (i*100)/64 ,255);
 
-		TargetPal->Colors(i+64).R  = Min(   59+ (i* 55)/64 ,255);
-		TargetPal->Colors(i+64).G  = Min(   67+ (i* 60)/64 ,255);
-		TargetPal->Colors(i+64).B  = Min(  100+ (i* 97)/64 ,255);
+		TargetPal->Colors(i+64).R  = Min<INT>(   59+ (i* 55)/64 ,255);
+		TargetPal->Colors(i+64).G  = Min<INT>(   67+ (i* 60)/64 ,255);
+		TargetPal->Colors(i+64).B  = Min<INT>(  100+ (i* 97)/64 ,255);
 
-		TargetPal->Colors(i+128).R = Min(  114+ (i* 64)/64 ,255);
-		TargetPal->Colors(i+128).G = Min(  127+ (i* 60)/64 ,255);
-		TargetPal->Colors(i+128).B = Min(  197+ (i* 33)/64 ,255);
+		TargetPal->Colors(i+128).R = Min<INT>(  114+ (i* 64)/64 ,255);
+		TargetPal->Colors(i+128).G = Min<INT>(  127+ (i* 60)/64 ,255);
+		TargetPal->Colors(i+128).B = Min<INT>(  197+ (i* 33)/64 ,255);
 
-		TargetPal->Colors(i+192).R = Min(  178+ (i* 78)/64 ,255);
-		TargetPal->Colors(i+192).G = Min(  187+ (i* 69)/64 ,255);
-		TargetPal->Colors(i+192).B = Min(  230+ (i* 26)/64 ,255);
+		TargetPal->Colors(i+192).R = Min<INT>(  178+ (i* 78)/64 ,255);
+		TargetPal->Colors(i+192).G = Min<INT>(  187+ (i* 69)/64 ,255);
+		TargetPal->Colors(i+192).B = Min<INT>(  230+ (i* 26)/64 ,255);
 	}
 };
 
@@ -3926,13 +3939,14 @@ UFractalTexture::UFractalTexture()
 
 	// Mark the texture as parametric (so bitmap is not saved).
 	// Mark the texture as realtime   (so it is regenerated each tick).
-	TextureFlags |= TF_Parametric | TF_Realtime;
+	bParametric = 1;
+	bRealtime   = 1;
 
 	InitTables(); // Global LUTS, checks itself to see if already initzed.
 
-	DrawPhase   = 0;
-	AuxPhase    = 0;
-    GlobalPhase = 0;
+	DrawPhase  =0;
+	AuxPhase   =0;
+    GlobalPhase=0;
 
 	unguard;
 }
@@ -3957,12 +3971,10 @@ void UFractalTexture::Init( INT  InUSize, INT  InVSize )
 
 void UFractalTexture::PostLoad()
 {
-	// Call base.
-	UTexture::PostLoad();
+	Super::PostLoad();
 
 	UMask = USize - 1;
 	VMask = VSize - 1;
-	
 }
 
 IMPLEMENT_CLASS(UFractalTexture);
@@ -4003,11 +4015,11 @@ void UFireTexture::Init( INT  InUSize, INT  InVSize )
 	UFractalTexture::Init( InUSize, InVSize );
 
 	// Create a custom palette.
-	Palette = new( GetParent() )UPalette;
-	for( INT  i=0; i<256; i++ )
-		Palette->Colors.AddItem( FColor(i,i,0) );
+	Palette = new( GetOuter() )UPalette;
+	for( INT i=0; i<256; i++ )
+		new(Palette->Colors)FColor(i,i,0);
 	BlueLagunaPalette(Palette);
-	MipZero = Palette->Colors(128);
+	MipZero    = Palette->Colors(128);
 
 	// initialize all to-be-serialized variables
     RenderHeat  = 220;
@@ -4029,7 +4041,6 @@ void UFireTexture::Init( INT  InUSize, INT  InVSize )
 	unguard;
 }
 
-
 void UFireTexture::Clear( DWORD ClearFlags )
 {
 	guard(UFireTexture::Clear);
@@ -4040,8 +4051,8 @@ void UFireTexture::Clear( DWORD ClearFlags )
 	// Clear sparks.
 	if( ClearFlags & TCLEAR_Temporal )
 	{
-		ActiveSparkNum = 0;
-		StarStatus = 0;
+		ActiveSparkNum=0;
+		StarStatus=0;
 	}
 
 	unguard;
@@ -4050,21 +4061,23 @@ void UFireTexture::Clear( DWORD ClearFlags )
 void UFireTexture::PostLoad()
 {
 	guard(UFireTexture::PostLoad);
-	check(sizeof(UFireTexture)==UFireTexture::StaticClass->GetPropertiesSize());
-	check(sizeof(UWetTexture)==UWetTexture::StaticClass->GetPropertiesSize());
-	check(sizeof(UWaveTexture)==UWaveTexture::StaticClass->GetPropertiesSize());
-	check(sizeof(UFractalTexture)==UFractalTexture::StaticClass->GetPropertiesSize());
+	VERIFY_CLASS_SIZE(UFireTexture);
+	VERIFY_CLASS_SIZE(UWetTexture);
+	VERIFY_CLASS_SIZE(UWaveTexture);
+	VERIFY_CLASS_SIZE(UFractalTexture);
 
 	// Call base class.
-	UFractalTexture::PostLoad();
+	Super::PostLoad();
+	PolyFlags &= ~PF_Masked;
 
 	// Make sure the texture has its _own_ copy of the palette.
 #if COPYPALETTE
-	if( Palette!=NULL && GetParent()!=Palette->GetParent() )
+	if( ( Palette!=NULL ) && ( GetOuter()!=Palette->GetOuter() ) )
 	{
-		UPalette* NewPalette = new( GetParent(), GetName() )UPalette;
+		UPalette* NewPalette = new( GetOuter(), GetName() )UPalette;
+		//NewPalette->Colors = Palette->Colors;
 		for( INT i=0; i<256; i++ )
-			NewPalette->Colors.AddItem( Palette->Colors(i) );
+			new(NewPalette->Colors)FColor( Palette->Colors(i) );
 		Palette = NewPalette->ReplaceWithExisting();
 		MipZero = Palette->Colors(128);
 		GCache.Flush();
@@ -4072,10 +4085,10 @@ void UFireTexture::PostLoad()
 #endif
 
 	// Fill the fire table.
-	if (OldRenderHeat != RenderHeat)
+	if( OldRenderHeat != RenderHeat )
 	{
-		for( INT  T = 0; T<1024; T++ )
-			RenderTable[T] = Clamp( T/4.0 + 1.0 - (255-RenderHeat)/16.0, 0.0, 255.0 );
+		for( INT T=0; T<1024; T++ )
+			RenderTable[T] = (BYTE) Clamp( T/4.0 + 1.0 - (255-RenderHeat)/16.0, 0.0, 255.0 );
 		OldRenderHeat = RenderHeat;
 	}
 
@@ -4083,27 +4096,27 @@ void UFireTexture::PostLoad()
 	// exactly SparksLimit elements.
 	// Acts both at load time and edit time.
 	
-	if (Sparks.Num() != SparksLimit)
+	if( Sparks.Num() != SparksLimit )
 	{
 		// Make sure not TOO big...
-		if ( SparksLimit > MAXSPARKSLIMIT )
+		if( SparksLimit > MAXSPARKSLIMIT )
 			SparksLimit = MAXSPARKSLIMIT;
 		else
-		if ( SparksLimit < MINSPARKSLIMIT )
+		if( SparksLimit < MINSPARKSLIMIT )
 			SparksLimit = MINSPARKSLIMIT;
 
 		// New SparksLimit; current size is too big. 
-		if (Sparks.Num() > SparksLimit)
+		if( Sparks.Num() > SparksLimit )
 		{
 			// Try culling some transients if needed.
 			if  (ActiveSparkNum > SparksLimit)
-				for (int t = (ActiveSparkNum-1); t >=0; t--)
+				for( INT t = (ActiveSparkNum-1); t>=0; t-- )
 				{		
-					if (Sparks(t).Type >= ISPARK_TRANSIENTS ) 
+					if( Sparks(t).Type >= ISPARK_TRANSIENTS ) 
 					{
 						Sparks(t) = Sparks(--ActiveSparkNum);	
 						// culled enough ?
-						if (ActiveSparkNum<= SparksLimit) break;
+						if( ActiveSparkNum<= SparksLimit ) break;
 					}			 
 				}
 
@@ -4131,7 +4144,7 @@ void UFireTexture::TouchTexture(INT UPos, INT VPos, FLOAT Magnitude)
 	guard(UFireTexture::TouchTexture);
 
     DWORD SparkDest = (DWORD)(UPos + (VPos << UBits) );
-    GetMip(0)->DataArray(SparkDest) = (BYTE) Magnitude;
+    Mips(0).DataArray(SparkDest) = (BYTE) Magnitude;
 
 	unguard;
 }
@@ -4141,26 +4154,26 @@ void UFireTexture::ConstantTimeTick()
 {
 	guard(UFireTexture::ConstantTimeTick);
 
-	if ((USize>=8) && (VSize>=8)) // safe sizes ?
+	if( (USize>=8) && (VSize>=8) ) // safe sizes ?
 	{
 		// Call FireEngine update.
 
 		RedrawSparks();
 
-#if 0
-		if( 0 )
+#if FIREASM
+		if( GIsPentiumPro )
 		{
-			if( bRising ) CalcWrapFireP2( &GetMip(0)->DataArray(0), RenderTable, USize, VSize );
-				else      CalcSlowFireP2( &GetMip(0)->DataArray(0), RenderTable, USize, VSize );
+			if( bRising ) CalcWrapFireP2( &Mips(0).DataArray(0), RenderTable, USize, VSize );
+				else      CalcSlowFireP2( &Mips(0).DataArray(0), RenderTable, USize, VSize );
 		}
 		else
 		{
-			if( bRising ) CalcWrapFire( &GetMip(0)->DataArray(0), RenderTable, USize, VSize );
-				else      CalcSlowFire( &GetMip(0)->DataArray(0), RenderTable, USize, VSize );
+			if( bRising ) CalcWrapFire( &Mips(0).DataArray(0), RenderTable, USize, VSize );
+				else      CalcSlowFire( &Mips(0).DataArray(0), RenderTable, USize, VSize );
 		}
 #else
-		if( bRising ) CalcWrapFire(&GetMip(0)->DataArray(0), RenderTable, USize, VSize );
-		else      CalcSlowFire(&GetMip(0)->DataArray(0), RenderTable, USize, VSize );
+		if( bRising ) CalcWrapFire( &Mips(0).DataArray(0), RenderTable, USize, VSize );
+		else      CalcSlowFire( &Mips(0).DataArray(0), RenderTable, USize, VSize );
 #endif
 
 		PostDrawSparks();
@@ -4204,7 +4217,7 @@ void UFireTexture::Click( DWORD Buttons, FLOAT X, FLOAT Y )
 	// Mouse 'torch' animation.
 	if( 1 )
 	{
-		GetMip(0)->DataArray((INT)X + (INT)Y * USize) = 255;
+		Mips(0).DataArray((INT)X + (INT)Y * USize) = 255;
 	}
     else
     {
@@ -4217,28 +4230,24 @@ void UFireTexture::Click( DWORD Buttons, FLOAT X, FLOAT Y )
 void UFireTexture::Serialize( FArchive& Ar )
 {
 	guard(UFireTexture::Serialize);
+	Super::Serialize( Ar );
 
     // Clean up & minimize our spark array for saving to disk:
 	if( Ar.IsSaving() ) 
 	{
-
-		//if (ActiveSparkNum > Sparks.Num()) appErrorf(" Active Spark num out of bounds 1: ActiveSparkNum = %i, Sparks.Num() = %i",ActiveSparkNum,Sparks.Num());
-
 		// Delete the transients, compact the spark array.
 		for( INT t=ActiveSparkNum-1; t>=0; t-- )
 			if( Sparks(t).Type >= ISPARK_TRANSIENTS ) 
 				Sparks(t) = Sparks(--ActiveSparkNum);	
 
 		// Deflate the empty tail.
-		if( ActiveSparkNum < Sparks.Num() );
+		if( ActiveSparkNum < Sparks.Num() )
 			Sparks.Remove( ActiveSparkNum, Sparks.Num()-ActiveSparkNum ); 
 	}
-
-	Super::Serialize( Ar );
 	Ar << Sparks;
 
 	// Expand the compacted array again. Sparks.Num() should always be equal to SparksLimit !
-	if (Sparks.Num() < SparksLimit)
+	if( Sparks.Num() < SparksLimit )
 		Sparks.Add( SparksLimit - Sparks.Num() );
 
 	unguard;
@@ -4257,8 +4266,8 @@ UWaterTexture::UWaterTexture()
 	guard(UWaterTexture::UWaterTexture);
 
 	// Fill the algorithm lookup table.
-    for(int  t=0; t<(1024+512); t++)
-		WaveTable[t] = Clamp( (t/2 - 256) + ( (t-512)< 256), 0, 255 );
+	for( INT t=0; t<(1024+512); t++ )
+		WaveTable[t] = Clamp<INT>( (t/2 - 256) + ( (t-512)< 256), 0, 255 );
 
 	// Init most non-serialized vars.
 	OldWaveAmp     = -1; 
@@ -4301,18 +4310,16 @@ void UWaterTexture::Init( INT  InUSize, INT  InVSize )
 void UWaterTexture::PostLoad()
 {
 	guard(UWaterTexture::PostLoad);
+	Super::PostLoad();
 
-	// Call base class.
-	UFractalTexture::PostLoad();
-
-	if (SourceFields == NULL)
+	if( SourceFields == NULL )
 	{
 		// Allocate the two wave height fields.
 		SourceFields = new BYTE[ USize * VSize / 2 ]; 
 		// initialize water to average height.
-		for( INT  i=0; i< USize * VSize / 2; i++ )
+		for( INT i=0; i< USize * VSize / 2; i++ )
 			SourceFields[i] = 128;
-	};
+	}
 
 	unguard;
 }
@@ -4349,7 +4356,7 @@ void UWaterTexture::Destroy()
 	if( SourceFields )
 		delete SourceFields;
 
-	UTexture::Destroy(); // must call base class' destroy.
+	Super::Destroy(); // must call base class' destroy.
 	unguard;
 }
 
@@ -4363,12 +4370,12 @@ void UWaterTexture::Clear( DWORD ClearFlags )
 
 	// Clear fields.
 	if( ClearFlags & TCLEAR_Bitmap )
-		for( INT  i=0; i< USize * VSize / 2; i++ )
+		for( INT i=0; i< USize * VSize / 2; i++ )
 			SourceFields[i] = 128;
 
 	// Clear drops.
 	if( ClearFlags & TCLEAR_Temporal )
-		NumDrops = 0;
+		NumDrops=0;
 
 	unguard;
 }
@@ -4382,14 +4389,12 @@ void UWaterTexture::WaterPaint( INT X, INT Y, DWORD Buttons)
 
 	// Water drawing
 	
-	UBOOL RightButton = (Buttons & MOUSE_Right);
 	UBOOL  LeftButton = (Buttons & MOUSE_Left);
 
 	// Perform painting.
     static INT  LastMouseX=0, LastMouseY=0, LastLeftButton=0, LastRightButton=0;
 
     UBOOL  PosChanged   =  ((LastMouseX != MouseX) || (LastMouseY != MouseY));
-    UBOOL  RightChanged =   (LastRightButton != RightButton);
     UBOOL  LeftChanged  =   (LastLeftButton  != LeftButton );
 
 	UBOOL Continuous = true; 
@@ -4436,7 +4441,7 @@ void UWaterTexture::Click( DWORD Buttons, FLOAT X, FLOAT Y )
 {
 	guard(UWaterTexture::Click);
 
-	INT MouseX=X, MouseY=Y;
+	INT MouseX=(INT) X, MouseY=(INT) Y;
 
 	// Paint on the water.
     if( Buttons & MOUSE_Left )
@@ -4483,9 +4488,9 @@ void UWaveTexture::Init( INT  InUSize, INT  InVSize )
 	PhongSize  = 32;
 
 	// Create a custom palette.	
-	Palette = new( GetParent() )UPalette;
-	for( INT  i=0; i<256; i++ )
-		Palette->Colors.AddItem( FColor(0,0,0) );
+	Palette = new( GetOuter() )UPalette;
+	for( INT i=0; i<256; i++ )
+		new(Palette->Colors)FColor(0,0,0);
 	BlueLagunaPalette(Palette);
 	MipZero = Palette->Colors(128);
 
@@ -4495,17 +4500,16 @@ void UWaveTexture::Init( INT  InUSize, INT  InVSize )
 void UWaveTexture::PostLoad()
 {
 	guard(UWaveTexture::PostLoad);
-
-	// Call base class.
-	UWaterTexture::PostLoad();
+	Super::PostLoad();
 
 	// Make sure the texture has its _own_ copy of the palette.
 #if COPYPALETTE	
-	if( Palette!=NULL && GetParent()!=Palette->GetParent() )
+	if( ( Palette!=NULL ) && ( GetOuter()!=Palette->GetOuter() ) )
 	{
-		UPalette* NewPalette = new( GetParent(), GetName() )UPalette;
+		UPalette* NewPalette = new( GetOuter(), GetName() )UPalette;
+		//NewPalette->Colors = Palette->Colors;
 		for( INT i=0; i<256; i++ )
-			NewPalette->Colors.AddItem( Palette->Colors(i) );
+			new(NewPalette->Colors)FColor( Palette->Colors(i) );
 		Palette = NewPalette->ReplaceWithExisting();
 		MipZero = Palette->Colors(128);
 		GCache.Flush();
@@ -4514,7 +4518,7 @@ void UWaveTexture::PostLoad()
 	
 	// Recalculate the rendering LUT
 	// Depends on: WaveAmp, PhongRange, and PhongSize.
-	SetWaveLight(); //#debug Check params before superfluous updates ??
+	SetWaveLight(); //TODO: Check params before superfluous updates ??
 
 	unguard;
 }
@@ -4528,12 +4532,12 @@ void UWaveTexture::Clear( DWORD ClearFlags )
 
 	// Clear fields.
 	if( ClearFlags & TCLEAR_Bitmap )
-		for( INT  i=0; i< USize * VSize / 2; i++ )
+		for( INT i=0; i< USize * VSize / 2; i++ )
 			SourceFields[i] = 128;
 
 	// Clear drops.
 	if( ClearFlags & TCLEAR_Temporal )
-		NumDrops = 0;
+		NumDrops=0;
 
 	unguard;
 }
@@ -4542,7 +4546,7 @@ void UWaveTexture::ConstantTimeTick()
 {
 	guard(UWaveTexture::ConstantTimeTick);
 
-	if ((USize>=8) && (VSize>=8)) // safe sizes ?
+	if( (USize>=8) && (VSize>=8) ) // safe sizes ?
 	{
 		WaterRedrawDrops();
 		CalculateWater(); 
@@ -4560,24 +4564,24 @@ void UWaveTexture::SetWaveLight()
     FLOAT Lamp   = PI * BumpMapLight / 255.0;
     FLOAT Viewer = PI * BumpMapAngle / 255.0;
 
-    for( INT  i=0; i<1024 ; i++ )
+    for( INT i=0; i<1024 ; i++ )
     {
 		// Get reflection magnitude.
         FLOAT Normal = FakeAtan(  ((FLOAT)WaveAmp/255.0F) * (512.0F - (float)i) / 196.0F )  + (PI * 0.5F);
 
         // Max in this palette is 255, diffuse light reaches to 256-(PhongRange/2). 
-        INT  TempLight = (int) ( (256-(PhongRange/2)) * appCos ( Normal- Lamp ) );   //* ((FLOAT)WaveAmp/256.0F) );
+        INT  TempLight = (INT) ( (256-(PhongRange/2)) * appCos ( Normal- Lamp ) );   //* ((FLOAT)WaveAmp/256.0F) );
 
         // Create a phong-ish highlight.
         // Based on angle between viewer direction and reflected light:
         // Reflected light angle : = Normal*2 - Lamp.
-		// Old defaults: PhongRange = 75; PhongRadius = 0.11;
+		// Old defaults: PhongRange = 75; PhongRadius=0.11;
 		FLOAT PhongRadius = (FLOAT) PhongSize / 512.0f; 
         FLOAT Reflected = (Normal*2 - Lamp);
         if( Square(Reflected-Viewer) < Square(PhongRadius) )
-            TempLight +=  (PhongRange * 2 ) * (PhongRadius - Abs(Reflected-Viewer)) / PhongRadius;
+            TempLight +=  (INT) ((PhongRange * 2 ) * (PhongRadius - Abs(Reflected-Viewer)) / PhongRadius);
 
-        RenderTable[i] = Clamp( TempLight, 0, 255 );
+		RenderTable[i] = Clamp<INT>( TempLight, 0, 255 );
     }
 	unguard;
 }
@@ -4594,7 +4598,7 @@ IMPLEMENT_CLASS(UWaveTexture);
 UWetTexture::UWetTexture()
 {
 	guard(UWetTexture::UWetTexture);
-	OldSourceTex = this; // Start self-referential ?
+	OldSourceTex = NULL;
 	LocalSourceBitmap = NULL;
 	unguard;
 }
@@ -4607,9 +4611,9 @@ void UWetTexture::Init( INT  InUSize, INT  InVSize )
 	UWaterTexture::Init( InUSize, InVSize );
 
 	// Create a custom palette.
-	Palette = new( GetParent() )UPalette;
-	for( INT  i=0; i<256; i++ )
-		Palette->Colors.AddItem( FColor(i,i,i) );
+	Palette = new( GetOuter() )UPalette;
+	for( INT i=0; i<256; i++ )
+		new(Palette->Colors)FColor(i,i,i);
 	BlueLagunaPalette(Palette);
 	MipZero = Palette->Colors(128);
 
@@ -4619,56 +4623,65 @@ void UWetTexture::Init( INT  InUSize, INT  InVSize )
 void UWetTexture::PostLoad()
 {
 	guard(UWetTexture::PostLoad);
+	Super::PostLoad();
 
-	// Call base class.
-	UWaterTexture::PostLoad();
+	if( !SourceTexture ) return;
 
-	// Update palette if new source texture selected;
-	// If through mipmap cutting our old source isn't available, 
-	// try to find the current mipmap and create a local copy that *is* 
-	// the right size.
-
-	if (!SourceTexture) return;
+	// Make sure the source texture data is in memory !
+	FTextureInfo Info; 
+	if( SourceTexture != this ) 
+	{
+		 SourceTexture->Lock( Info, 0.0, 0, NULL );
+		 SourceTexture->Unlock( Info );
+	}
 
 	// Make sure this is the same size as our displacement-waves texture.
-	if ( ( SourceTexture->UBits  != UBits) || (SourceTexture->VBits  != VBits)  )
+	if( ( SourceTexture->UBits  != UBits) || (SourceTexture->VBits  != VBits)  )
 	{
-		// Size changed; try to recover a source texture by upsampling..
 
+		// Size discrepancy; try to recover a source texture by upsampling..
 		INT UScaler = UBits - SourceTexture->UBits;
 		INT VScaler = VBits - SourceTexture->VBits;
 
-		if ((UScaler>0 ) && (VScaler>0))
+		if( (UScaler>=0 ) && (VScaler>=0) )
 		{
+			if( LocalSourceBitmap ) delete LocalSourceBitmap;
 			LocalSourceBitmap = new BYTE[ USize * VSize ]; 
-			BYTE* SourceMapAddr  = &SourceTexture->GetMip(0)->DataArray(0);
+			BYTE* SourceMapAddr  = &SourceTexture->Mips(0).DataArray(0);
 			
-			for (INT V=0; V< VSize; V++)
+			for( INT V=0; V<VSize; V++)
 			{
-				for (INT U=0; U< USize; U++)
+				for( INT U=0; U<USize; U++)
 				{	
 					LocalSourceBitmap[ U + ( V * USize )] = 
-						SourceMapAddr[ ( U >> UScaler ) + ((V >> VScaler) << SourceTexture->UBits) ];
+						SourceMapAddr[ ( U >> UScaler ) + ((V >> VScaler) << SourceTexture->UBits) ]; 
 				}
-			}
-			
+			}		
 		}
 		else 
 		{
 			SourceTexture = NULL; // Give up trying to recover a valid sourcetexture.
-			return;
+		}
+	}
+	else
+	{
+		// Sizes match, may have changed to a fullsized sourcetexture.
+		if( LocalSourceBitmap ) 
+		{
+			delete LocalSourceBitmap;
+			LocalSourceBitmap = NULL;
 		}
 	}
 
-	if ( SourceTexture != OldSourceTex )
+	if( (SourceTexture) && ( SourceTexture != OldSourceTex ) )
 	{
-		Palette = SourceTexture->Palette; // Make sure palette pointer gets updated.
-		OldSourceTex = SourceTexture;
+		// Update palette if new source texture selected.
+		Palette = SourceTexture->Palette; 
 	}
 	OldSourceTex = SourceTexture;
 
 	// Recalculate the rendering LUT if needed.
-	if (WaveAmp != OldWaveAmp)
+	if( WaveAmp != OldWaveAmp )
 	{
 		SetRefractionTable();
 	}
@@ -4676,6 +4689,7 @@ void UWetTexture::PostLoad()
 
 	unguard;
 }
+
 
 void UWetTexture::Clear( DWORD ClearFlags )
 {
@@ -4686,12 +4700,12 @@ void UWetTexture::Clear( DWORD ClearFlags )
 
 	// Clear fields.
 	if( ClearFlags & TCLEAR_Bitmap )
-		for( INT  i=0; i< USize * VSize / 2; i++ )
+		for( INT i=0; i< USize * VSize / 2; i++ )
 			SourceFields[i] = 128;
 
 	// Clear drops.
 	if( ClearFlags & TCLEAR_Temporal )
-		NumDrops = 0;
+		NumDrops=0;
 
 	unguard;
 }
@@ -4699,13 +4713,21 @@ void UWetTexture::Clear( DWORD ClearFlags )
 void UWetTexture::ConstantTimeTick()
 {
 	guard(UWetTexture::ConstantTimeTick);
-
-	if ((SourceTexture) && ((USize>=8) && (VSize>=8))) // safe sizes ?
+	if( SourceTexture && USize>=8 && VSize>=8 ) // safe sizes ?
 	{
+		// Make sure referred textures are updated also.
+		FTextureInfo Info; 
+		if( SourceTexture != this )  
+		{
+			SourceTexture->Lock( Info, LastUpdateTime, 0, NULL );
+			SourceTexture->Unlock( Info );
+			//SourceTexture->Update(LastUpdateTime);
+		}
+
 		//Update the water.
 		WaterRedrawDrops();
 		CalculateWater();  
-        ApplyWetTexture();
+        ApplyWetTexture(); 
 	}
 	unguard;
 }
@@ -4718,10 +4740,10 @@ void UWetTexture::SetRefractionTable()
 {
 	guard(UWetTexture::SetRefractionTable);
 	// 'zero' is 512
-	for( INT  i=0; i<1024 ; i++ )
+	for( INT i=0; i<1024 ; i++ )
     {
-		int TempLight = (+i-511) * ((FLOAT)WaveAmp/512.0F); 
-		RenderTable[i] = Clamp( TempLight, -128, 127 );
+		INT TempLight = (INT) ((+i-511) * ((FLOAT)WaveAmp/512.0F));
+		RenderTable[i] = Clamp<INT>( TempLight, -128, 127 );
     }
 	unguard;
 }
@@ -4734,7 +4756,7 @@ void UWetTexture::Destroy()
 	if( LocalSourceBitmap )
 		delete LocalSourceBitmap;
 
-	// must call direct parents' class destroy.	
+	// Must call direct parents' class destroy.	
 	Super::Destroy();
 	unguard;
 }
@@ -4751,7 +4773,7 @@ UIceTexture::UIceTexture()
 {
 	guard(UIceTexture::UIceTexture);
 	
-	MasterCount = 0.0f;
+	MasterCount=0.0f;
 	OldUDisp =   -1;
 	OldVDisp =   -1;
 
@@ -4768,60 +4790,82 @@ UIceTexture::UIceTexture()
 void UIceTexture::PostLoad()
 {
 	guard(UIceTexture::PostLoad);
-
-	// Call base class.
-	UFractalTexture::PostLoad();
-
-	if (!SourceTexture) return;
+	Super::PostLoad();
 
 	// Validate all sizes: minima & matching requirements.
-	if ((GlassTexture) && (SourceTexture)) 
+	if( SourceTexture )  
 	{
+		// Make sure the source texture data is loaded.
+		FTextureInfo Info; 
+		if( SourceTexture != this ) 
+		{
+			SourceTexture->Lock( Info, 0.0, 0, NULL );
+			SourceTexture->Unlock( Info );
+		}
+
 		if  (  ((USize<8) || (VSize<8))  )
 		{
 			SourceTexture = NULL;
-			GlassTexture = NULL;
+			GlassTexture =  NULL;
 		}
 		else
 		{
-			UBOOL  NoGlass = ((  GlassTexture->USize  != USize ) || (  GlassTexture->VSize  != VSize ) );
-			UBOOL NoSource = ((  SourceTexture->USize != USize ) || (  SourceTexture->VSize != VSize ) );
-
-			if (NoGlass || NoSource) 
+			UBOOL  WrongSizedSource = ((  SourceTexture->USize != USize ) || (  SourceTexture->VSize != VSize ) );
+			UBOOL  WrongSizedGlass = true;
+			if( GlassTexture ) 
 			{
-				// If either glass or source texture changed, just no longer animate, but DO
-				// copy whatever's in the source texture to be sure there's something valid
-				// on display..... and upsample if necessary.
+				WrongSizedGlass = ((  GlassTexture->USize  != USize ) || (  GlassTexture->VSize  != VSize ) );
+				if( WrongSizedGlass ) GlassTexture = NULL;
+			}
 
+			if( ( (!WrongSizedSource) && (!WrongSizedGlass) ) )
+			{
+				LocalSourceBitmap = NULL;
+			}
+			else //	Static fake texture created if( WrongSizedSource || WrongSizedGlass ) 
+			{
+				// If either glass or source texture size is invalid, no longer animate 
+				// but do copy whatever's in the source texture to be sure there's 
+				// something valid on display..... and upsample if necessary.
 				// Try to copy source texture to current texture.
-				// Size changed; try to recover a source texture by upsampling..
-
+				// Size changed? Try to recover a source texture by upsampling.
+			
 				INT UScaler = UBits - SourceTexture->UBits;
 				INT VScaler = VBits - SourceTexture->VBits;
 
-				if ((UScaler>=0 ) && (VScaler>=0))
+				if( (UScaler >=0) && (VScaler>=0) )
 				{
-					LocalSourceBitmap = &GetMip(0)->DataArray(0);  // our default data ?
-					BYTE* SourceMapAddr  = &SourceTexture->GetMip(0)->DataArray(0);
-					
-					for (INT V=0; V< VSize; V++)
+					LocalSourceBitmap = &Mips(0).DataArray(0);  // Our static output image.
+					BYTE* SourceMapAddr = &SourceTexture->Mips(0).DataArray(0);
+						
+					// Copy, with optional scaling, to our first mipmap.
+					for( INT V=0; V< VSize; V++)
 					{
-						for (INT U=0; U< USize; U++)
+						for( INT U=0; U< USize; U++)
 						{	
 							LocalSourceBitmap[ U + ( V * USize )] = 
 								SourceMapAddr[ ( U >> UScaler ) + ((V >> VScaler) << SourceTexture->UBits) ];
 						}
-					}
-					
+					}					
 				}
-
-				GlassTexture = NULL;
-				SourceTexture = NULL;
+				else
+				{
+					SourceTexture = NULL; // Give up trying to rebuild a sourcetexture.
+				}
 			}
 		}
 	}
 
-	ForceRefresh = 1;
+	if( (SourceTexture) && ( SourceTexture != OldSourceTex ) )
+	{
+		Palette = SourceTexture->Palette; // Make sure palette pointer gets updated.
+		ForceRefresh = 1;
+	}
+	OldSourceTex = SourceTexture;
+
+	if( GlassTexture != OldGlassTex ) 
+		ForceRefresh = 1;
+	OldGlassTex = GlassTexture;
 
 	unguard;
 }
@@ -4833,8 +4877,8 @@ void UIceTexture::Init( INT  InUSize, INT  InVSize )
 	// Init base class.
 	UFractalTexture::Init( InUSize, InVSize );
 
-	UDisplace = 0;
-	VDisplace = 0;
+	UDisplace=0;
+	VDisplace=0;
 
 	HorizPanSpeed = 128;
 	VertPanSpeed  = 128;
@@ -4843,12 +4887,12 @@ void UIceTexture::Init( INT  InUSize, INT  InVSize )
 	Frequency    = 11;
 	Amplitude    = 44;
 
-	MoveIce=1;  // move around the ICE if 1, TEXTURE if 0.
+	MoveIce=1;  // Move around the ICE if 1, TEXTURE if 0.
 
 	// Create a dummy palette.
-	Palette = new( GetParent() )UPalette;
-	for( INT  i=0; i<256; i++ )
-		Palette->Colors.AddItem( FColor(i,i,i) );
+	Palette = new( GetOuter() )UPalette;
+	for( INT i=0; i<256; i++ )
+		new(Palette->Colors)FColor(i,i,i);
 	MipZero = Palette->Colors(128);
 	
 	unguard;
@@ -4868,9 +4912,29 @@ void UIceTexture::ConstantTimeTick()
 {
 	guard(UIceTexture::ConstantTimeTick);
 
+	// Make sure referred textures are updated/loaded also.
+	if( SourceTexture )
+	{
+		FTextureInfo Info; 
+		if( SourceTexture != this ) 
+		{
+			SourceTexture->Lock( Info, LastUpdateTime, 0, NULL );
+			SourceTexture->Unlock( Info );
+			//SourceTexture->Update(LastUpdateTime);
+		}
+	}
+	if( GlassTexture )
+	{
+		FTextureInfo Info; 
+		if( GlassTexture != this ) 
+		{
+			GlassTexture->Lock( Info, LastUpdateTime, 0, NULL );
+			GlassTexture->Unlock( Info );
+			//GlassTexture->Update(LastUpdateTime);
+		}
+	}
 	// Simulated 'deltaseconds' for 120 fps.
 	RenderIce(1.0f/120.0f );
-	
 	unguard;
 }
 
@@ -4883,13 +4947,32 @@ void UIceTexture::Tick(FLOAT DeltaSeconds)  //"raw tick" override
 	guard(UIceTexture::Tick);
 
 	// Revert to parent Tick() if panning stile is 'FrameSynced'. 
-	if (TimeMethod == 0) 
+	if( TimeMethod == 0 ) 
 	{	
 		// Call parent, which might call UIceTexture::ConstantTimeTick 
 		UFractalTexture::Tick(DeltaSeconds); 
 		return;
 	}
 
+	// Make sure referred textures are updated/loaded also.
+	if( SourceTexture )
+	{
+		FTextureInfo Info; 
+		if( SourceTexture != this ) 
+		{
+			SourceTexture->Lock( Info, 0.0, 0, NULL );
+			SourceTexture->Unlock( Info );
+		}
+	}
+	if( GlassTexture )
+	{
+		FTextureInfo Info; 
+		if( GlassTexture != this )
+		{
+			GlassTexture->Lock( Info, 0.0, 0, NULL );
+			GlassTexture->Unlock( Info );
+		}
+	}
 	RenderIce(DeltaSeconds);	
 	unguard;
 }
@@ -4899,25 +4982,12 @@ void UIceTexture::RenderIce(FLOAT DeltaTime)
 	guard(UIceTexture::RenderIce);
 
     // Safety & update checks. 
-	if ( (GlassTexture == NULL) || (SourceTexture == NULL) ) return;
-
-   	if ( SourceTexture != OldSourceTex )
-	{
-		Palette = SourceTexture->Palette;
-		OldSourceTex = SourceTexture;
-		ForceRefresh = 1;
-	}
-
-	if ( GlassTexture != OldGlassTex )
-	{
-		OldGlassTex = GlassTexture;
-		ForceRefresh = 1;
-	}
+	if( (GlassTexture == NULL) || (SourceTexture == NULL) ) return;
 
 	MoveIcePosition(DeltaTime);
 
 	// Skip update if last position == new position.
-	if (   (appRound(UPosition) == OldUDisp) 
+	if( (appRound(UPosition) == OldUDisp) 
 		&& (appRound(VPosition) == OldVDisp)
 		&& (! ForceRefresh) ) 
 		return;
@@ -4929,7 +4999,7 @@ void UIceTexture::RenderIce(FLOAT DeltaTime)
 	if  (! MoveIce ) BlitIceTex();
 		 else        BlitTexIce();
 
-	ForceRefresh = 0;
+	ForceRefresh=0;
 
 	unguard;
 }
@@ -4938,10 +5008,10 @@ void UIceTexture::MousePosition( DWORD Buttons, FLOAT X, FLOAT Y )
 {
 	guard(UIceTexture::MousePosition);
 
-	static FLOAT  MouseLastU = 0.0f;
-	static FLOAT  MouseLastV = 0.0f;
+	static FLOAT  MouseLastU=0.0f;
+	static FLOAT  MouseLastV=0.0f;
 
-	if (Buttons & MOUSE_Left)
+	if( Buttons & MOUSE_Left )
 	{ 
 		UDisplace +=(MouseLastU - X);
 		VDisplace +=(MouseLastV - Y);
@@ -4966,19 +5036,14 @@ void UIceTexture::Destroy()
 {
 	guard(UWetTexture::Destroy);
 
-	// Free memory.
-	if( LocalSourceBitmap )
-		delete LocalSourceBitmap;
-
-	UTexture::Destroy(); // must call base class' destroy.
-
+	// Must call base class' destroy.
+	Super::Destroy();
 	unguard;
 }
 
 
 
 IMPLEMENT_CLASS(UIceTexture);
-
 
 /*----------------------------------------------------------------------------
 	The End.

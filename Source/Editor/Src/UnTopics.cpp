@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnTopics.cpp: FTopicTable implementation
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	What's happening: This is how pieces of information are exchanged between
 	the editor app and the server.
@@ -50,7 +50,7 @@ void FGlobalTopicTable::Exit()
 // anything has been initialized and before the code has actually begun
 // executing.  Anything done here must be 100% safe independent of startup order.
 //
-void FGlobalTopicTable::Register(const char *TopicName,FTopicHandler *Handler)
+void FGlobalTopicTable::Register( const TCHAR* TopicName, FTopicHandler* Handler )
 {
 	static int Started=0;
 	if( !Started )
@@ -75,7 +75,7 @@ void FGlobalTopicTable::Register(const char *TopicName,FTopicHandler *Handler)
 // Find a named topic in the topic table, and return a pointer
 // to its handler, or NULL if not found.
 //
-FTopicHandler* FGlobalTopicTable::Find(const char *TopicName)
+FTopicHandler* FGlobalTopicTable::Find( const TCHAR* TopicName )
 {
 	guard(FGlobalTopicTable::Find);
 
@@ -94,14 +94,14 @@ FTopicHandler* FGlobalTopicTable::Find(const char *TopicName)
 //
 // Get the value of a topic's item.
 //
-void FGlobalTopicTable::Get( ULevel *Level, const char *Topic, const char *Item, FOutputDevice &Out )
+void FGlobalTopicTable::Get( ULevel* Level, const TCHAR* Topic, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(FGlobalTopicTable::Get);
 	check(Level!=NULL);
 
 	FTopicHandler *Handler = Find(Topic);
 	if( Handler )
-		Handler->Get(Level,Item,Out);
+		Handler->Get( Level, Item, Ar );
 
 	unguard;
 }
@@ -109,7 +109,7 @@ void FGlobalTopicTable::Get( ULevel *Level, const char *Topic, const char *Item,
 //
 // Set the value of a topic's item.
 //
-void FGlobalTopicTable::Set( ULevel *Level, const char *Topic, const char *Item, const char *Value )
+void FGlobalTopicTable::Set( ULevel* Level, const TCHAR* Topic, const TCHAR* Item, const TCHAR* Value )
 {
 	guard(FGlobalTopicTable::Set);
 	check(Level!=NULL);

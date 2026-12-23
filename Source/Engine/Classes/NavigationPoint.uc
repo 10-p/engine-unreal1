@@ -1,8 +1,8 @@
 //=============================================================================
 // NavigationPoint.
 //=============================================================================
-class NavigationPoint expands Actor
-	intrinsic;
+class NavigationPoint extends Actor
+	native;
 
 #exec Texture Import File=Textures\S_Pickup.pcx Name=S_Pickup Mips=Off Flags=2
 
@@ -13,6 +13,7 @@ var bool taken; //set when a creature is occupying this spot
 var int upstreamPaths[16];
 var int Paths[16]; //index of reachspecs (used by C++ Navigation code)
 var int PrunedPaths[16];
+var NavigationPoint VisNoReachPaths[16]; //paths that are visible but not directly reachable
 var int visitedWeight;
 var actor routeCache;
 var const int bestPathWeight;
@@ -20,23 +21,23 @@ var const NavigationPoint nextNavigationPoint;
 var const NavigationPoint nextOrdered;
 var const NavigationPoint prevOrdered;
 var const NavigationPoint startPath;
-var() int cost; //added cost to visit this pathnode
+var const NavigationPoint previousPath;
+var int cost; //added cost to visit this pathnode
+var() int ExtraCost;
 var() bool bPlayerOnly;	//only players should use this path
 
 var bool bEndPoint; //used by C++ navigation code
 var bool bEndPointOnly; //only used as an endpoint in routing network
- 
-intrinsic(519) final function describeSpec(int iSpec); //FIXME - replace with function that returns spec values
+var bool bSpecialCost;	//if true, navigation code will call SpecialCost function for this navigation point
+var() bool bOneWayPath;	//reachspecs from this path only in the direction the path is facing (180 degrees)
+var() bool bNeverUseStrafing; // shouldn't use bAdvancedTactics going to this point
 
-function PostBeginPlay()
-{
-	taken = false;
-	Super.PostBeginPlay();
-}
+native(519) final function describeSpec(int iSpec, out Actor Start, out Actor End, out int ReachFlags, out int Distance); 
+event int SpecialCost(Pawn Seeker);
 
 // Accept an actor that has teleported in.
 // used for random spawning and initial placement of creatures
-event bool Accept( actor Incoming )
+event bool Accept( actor Incoming, actor Source )
 {
 	// Move the actor here.
 	taken = Incoming.SetLocation( Location + vect (0,0,20));
@@ -52,7 +53,7 @@ event bool Accept( actor Incoming )
 
 function PlayTeleportEffect(actor Incoming, bool bOut)
 {
-		Level.Game.PlayTeleportEffect(Incoming, bOut, false);
+	Level.Game.PlayTeleportEffect(Incoming, bOut, false);
 }
 
 defaultproperties

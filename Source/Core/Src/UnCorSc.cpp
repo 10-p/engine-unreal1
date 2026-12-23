@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnCorSc.cpp: UnrealScript execution and support code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Description:
 	UnrealScript execution and support code.
@@ -12,21 +12,25 @@ Revision history:
 
 #include "CorePrivate.h"
 
-// The last None-context zero-fill (execContext, execClassContext): where it wrote and how many bytes.
-BYTE* GNullContextResult = NULL;
-INT   GNullContextSize   = 0;
+// The last None-context zero-fill: where it wrote and how many bytes (see execLet).
+static BYTE* GNullContextResult = NULL;
+static INT   GNullContextSize   = 0;
 
 /*-----------------------------------------------------------------------------
 	Globals.
 -----------------------------------------------------------------------------*/
 
-CORE_API void (UObject::*GIntrinsics[EX_Max])( FFrame &Stack, BYTE *&Result );
-CORE_API int GIntrinsicDuplicate=0;
+CORE_API void (UObject::*GNatives[EX_Max])( FFrame &Stack, RESULT_DECL );
+CORE_API INT GNativeDuplicate=0;
 
-#if DO_SLOW_GUARD
-	static int Runaway=0;
-	#define CHECK_RUNAWAY {if( ++Runaway > 1000000 ) Stack.ScriptWarn( 1, "Runaway loop detected (over 1000000 iterations)" );}
-	CORE_API void GInitRunaway() {Runaway=0;}
+#define RUNAWAY_LIMIT 10000000
+#define RECURSE_LIMIT 250
+
+#if DO_GUARD
+	static INT Runaway=0;
+	static INT Recurse=0;
+	#define CHECK_RUNAWAY {if( ++Runaway > RUNAWAY_LIMIT ) {if(!ParseParam(appCmdLine(),TEXT("norunaway"))) Stack.Logf( NAME_Critical, TEXT("Runaway loop detected (over %i iterations)"), RUNAWAY_LIMIT ); Runaway=0;}}
+	CORE_API void GInitRunaway() {Recurse=Runaway=0;}
 #else
 	#define CHECK_RUNAWAY
 	CORE_API void GInitRunaway() {}
@@ -36,27 +40,28 @@ CORE_API int GIntrinsicDuplicate=0;
 	FFrame implementation.
 -----------------------------------------------------------------------------*/
 
-void CDECL FFrame::ScriptWarn( UBOOL Critical, char* Fmt, ... )
+//
+// Error or warning handler.
+//
+void FFrame::Serialize( const TCHAR* V, EName Event )
 {
-	char TempStr[4096];
-	GET_VARARGS( TempStr, Fmt );
-	guard(ScriptWarn);
-	if( Critical || GIsStrict ) appErrorf
+	guard(FFrame::Serialize);
+	if( Event==NAME_Critical || GIsStrict ) appErrorf
 	(
-		"%s (%s:%04X) %s",
+		TEXT("%s (%s:%04X) %s"),
 		Object->GetFullName(),
 		Node->GetFullName(),
 		Code - &Node->Script(0),
-		TempStr
+		V
 	);
 	else debugf
 	(
 		NAME_ScriptWarning,
-		"%s (%s:%04X) %s",
+		TEXT("%s (%s:%04X) %s"),
 		Object->GetFullName(),
 		Node->GetFullName(),
 		Code - &Node->Script(0),
-		TempStr
+		V
 	);
 	unguard;
 }
@@ -73,12 +78,12 @@ void CDECL FFrame::ScriptWarn( UBOOL Critical, char* Fmt, ... )
 EGotoState UObject::GotoState( FName NewState )
 {
 	guard(UObject::GotoState);
-	if( !MainFrame )
+	if( !StateFrame )
 		return GOTOSTATE_NotFound;
 
-	MainFrame->LatentAction = 0;
+	StateFrame->LatentAction = 0;
 	UState* StateNode = NULL;
-	FName OldStateName = MainFrame->StateNode!=Class ? MainFrame->StateNode->GetFName() : NAME_None;
+	FName OldStateName = StateFrame->StateNode!=Class ? StateFrame->StateNode->GetFName() : NAME_None;
 	if( NewState != NAME_Auto )
 	{
 		// Find regular state.
@@ -113,23 +118,23 @@ EGotoState UObject::GotoState( FName NewState )
 	{
 		ClearFlags( RF_StateChanged );
 		SetFlags( RF_InEndState );
-		EndState();
+		eventEndState();
 		ClearFlags( RF_InEndState );
 		if( GetFlags() & RF_StateChanged )
 			return GOTOSTATE_Preempted;
 	}
 
 	// Go there.
-	MainFrame->Node		  = StateNode;
-	MainFrame->StateNode  = StateNode;
-	MainFrame->Code	      = NULL;
-	MainFrame->ProbeMask  = (StateNode->ProbeMask | GetClass()->ProbeMask) & StateNode->IgnoreMask;
+	StateFrame->Node	   = StateNode;
+	StateFrame->StateNode  = StateNode;
+	StateFrame->Code	   = NULL;
+	StateFrame->ProbeMask  = (StateNode->ProbeMask | GetClass()->ProbeMask) & StateNode->IgnoreMask;
 
 	// Send BeginState notification.
 	if( NewState!=NAME_None && NewState!=OldStateName && IsProbing(NAME_BeginState) )
 	{
 		ClearFlags( RF_StateChanged );
-		BeginState();
+		eventBeginState();
 		if( GetFlags() & RF_StateChanged )
 			return GOTOSTATE_Preempted;
 	}
@@ -152,12 +157,12 @@ EGotoState UObject::GotoState( FName NewState )
 UBOOL UObject::GotoLabel( FName FindLabel )
 {
 	guard(UObject::GotoLabel);
-	if( MainFrame )
+	if( StateFrame )
 	{
-		MainFrame->LatentAction = 0;
+		StateFrame->LatentAction = 0;
 		if( FindLabel != NAME_None )
 		{
-			for( UState* SourceState=MainFrame->StateNode; SourceState; SourceState=SourceState->GetSuperState() )
+			for( UState* SourceState=StateFrame->StateNode; SourceState; SourceState=SourceState->GetSuperState() )
 			{
 				if( SourceState->LabelTableOffset != MAXWORD )
 				{
@@ -165,33 +170,33 @@ UBOOL UObject::GotoLabel( FName FindLabel )
 					{
 						if( Label->Name==FindLabel )
 						{
-							MainFrame->Node = SourceState;
-							MainFrame->Code = &SourceState->Script(Label->iCode);
+							StateFrame->Node = SourceState;
+							StateFrame->Code = &SourceState->Script(Label->iCode);
 							return 1;
 						}
 					}
 				}
 			}
 		}
-		MainFrame->Code = NULL;
+		StateFrame->Code = NULL;
 	}
 	return 0;
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	Intrinsics.
+	Natives.
 -----------------------------------------------------------------------------*/
 
-/////////////////////////////////
-// Undefined intrinsic handler //
-/////////////////////////////////
+//////////////////////////////
+// Undefined native handler //
+//////////////////////////////
 
-void UObject::execUndefined( FFrame& Stack, BYTE*& Result  )
+void UObject::execUndefined( FFrame& Stack, RESULT_DECL  )
 {
 	guardSlow(UObject::execUndefined);
 
-	Stack.ScriptWarn( 1, "Unknown code token %02X", Stack.Code[-1] );
+	Stack.Logf( NAME_Critical, TEXT("Unknown code token %02X"), Stack.Code[-1] );
 
 	unguardexecSlow;
 }
@@ -200,52 +205,56 @@ void UObject::execUndefined( FFrame& Stack, BYTE*& Result  )
 // Variables //
 ///////////////
 
-void UObject::execLocalVariable( FFrame& Stack, BYTE*& Result )
+void UObject::execLocalVariable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLocalVariable);
 
-	debug(Stack.Object==this);
-	debug(Stack.Locals!=NULL);
+	checkSlow(Stack.Object==this);
+	checkSlow(Stack.Locals!=NULL);
 	GProperty = (UProperty*)Stack.ReadObject();
-	Result = Stack.Locals + GProperty->Offset;
+	GPropAddr = Stack.Locals + GProperty->Offset;
+	if( Result )
+		GProperty->CopyCompleteValue( Result, GPropAddr );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_LocalVariable, execLocalVariable );
+IMPLEMENT_FUNCTION( UObject, EX_LocalVariable, execLocalVariable );
 
-void UObject::execInstanceVariable( FFrame& Stack, BYTE*& Result )
+void UObject::execInstanceVariable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execInstanceVariable);
 
 	GProperty = (UProperty*)Stack.ReadObject();
-	Result = (BYTE*)this + GProperty->Offset;
+	GPropAddr = (BYTE*)this + GProperty->Offset;
+	if( Result )
+		GProperty->CopyCompleteValue( Result, GPropAddr );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_InstanceVariable, execInstanceVariable );
+IMPLEMENT_FUNCTION( UObject, EX_InstanceVariable, execInstanceVariable );
 
-void UObject::execDefaultVariable( FFrame& Stack, BYTE*& Result )
+void UObject::execDefaultVariable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDefaultVariable);
 
 	GProperty = (UProperty*)Stack.ReadObject();
-	Result = &GetClass()->Defaults(GProperty->Offset);
+	GPropAddr = &GetClass()->Defaults(GProperty->Offset);
+	if( Result )
+		GProperty->CopyCompleteValue( Result, GPropAddr );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_DefaultVariable, execDefaultVariable );
+IMPLEMENT_FUNCTION( UObject, EX_DefaultVariable, execDefaultVariable );
 
-void UObject::execClassContext( FFrame& Stack, BYTE*& Result )
+void UObject::execClassContext( FFrame& Stack, RESULT_DECL )
 {
 	guard(UObject::execClassContext);
 
 	// Get class expression.
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	appMemset( Buffer, 0, sizeof(UObject*) );	// a None context fills only 4 bytes of the pointer
-	Stack.Step( Stack.Object, Addr );
+	UClass* ClassContext=NULL;
+	Stack.Step( Stack.Object, &ClassContext );
 
 	// Execute expression in class context.
-	UClass* ClassContext = *(UClass**)Addr;
 	if( ClassContext )
 	{
 		Stack.Code += 3;
@@ -253,141 +262,206 @@ void UObject::execClassContext( FFrame& Stack, BYTE*& Result )
 	}
 	else
 	{
-		Stack.ScriptWarn( 0, "Accessed null class context" );
+		Stack.Logf( TEXT("Accessed null class context") );
 		INT wSkip = Stack.ReadWord();
 		BYTE bSize = *Stack.Code++;
 		Stack.Code += wSkip;
+		GPropAddr = NULL;
+		GProperty = NULL;
 		if( Result )
 		{
-			appMemset( Result, 0, bSize );
-			GNullContextResult = Result;
+			appMemzero( Result, bSize );
+			GNullContextResult = (BYTE*)Result;
 			GNullContextSize   = bSize;
 		}
-		GBoolAddr = NULL;
+	}
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UObject, EX_ClassContext, execClassContext );
+
+void UObject::execArrayElement( FFrame& Stack, RESULT_DECL )
+{
+	guard(UObject::execArrayElement);//!!
+
+	// Get array index expression.
+	INT Index=0;
+	Stack.Step( Stack.Object, &Index );
+
+	// Get base element (must be a variable!!).
+	GProperty = NULL;
+	Stack.Step( this, NULL );
+
+	// Add scaled offset to base pointer.
+	if( GProperty && GPropAddr )
+	{
+		// Bounds check.
+		if( Index>=GProperty->ArrayDim || Index<0 )
+		{
+			// Display out-of-bounds warning and continue on with index clamped to valid range.
+			Stack.Logf( TEXT("Accessed array out of bounds (%i/%i)"), Index, GProperty->ArrayDim );
+			Index = Clamp<INT>( Index, 0, (INT)GProperty->ArrayDim - 1 );
+		}
+
+		// Update address.
+		GPropAddr += Index * GProperty->ElementSize;
+		guard(ArrayElementCopySingleValue);//!!
+		if( Result )//!!
+			GProperty->CopySingleValue( Result, GPropAddr );
+		unguard;
 	}
 
 	unguardexec;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ClassContext, execClassContext );
+IMPLEMENT_FUNCTION( UObject, EX_ArrayElement, execArrayElement );
 
-void UObject::execArrayElement( FFrame& Stack, BYTE*& Result )
+void UObject::execDynArrayElement( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execArrayElement);
 
 	// Get array index expression.
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
+	INT Index=0;
+	Stack.Step( Stack.Object, &Index );
 
-	// Get base element.
-	Stack.Step( this, Result );
+	// Get FArray (only works with variables that have a GProperty!!) This is experimental and doesn't work yet.
+	FArray* Array=NULL;
+	Stack.Step( this, *(BYTE**)&Array );
+	check(GProperty);
+	check(GProperty->IsA(UArrayProperty::StaticClass()));
+	check(Array);//!!
+	check(Array->Num()!=0);//!! Needs to handle zero-element arrays gracefully.
 
 	// Bounds check.
-	if( *(INT*)Addr>=GProperty->ArrayDim || *(INT*)Addr<0 )
+	if( Index>=Array->Num() || Index<0 )
 	{
 		// Display out-of-bounds warning and continue on with index clamped to valid range.
-		Stack.ScriptWarn( 0, "Accessed array out of bounds (%i/%i)", *(INT*)Addr, GProperty->ArrayDim );
-		*(INT*)Addr = Clamp( *(INT*)Addr, 0, GProperty->ArrayDim - 1 );
+		//!!must work like null-context expressions.
+		Stack.Logf( TEXT("Accessed array out of bounds (%i/%i)"), Index, GProperty->ArrayDim );
+		Index = Clamp<INT>( Index, 0, (INT)Array->Num() - 1 );
 	}
 
 	// Add scaled offset to base pointer.
-	if( Result )
-		Result += *(INT*)Addr * GProperty->GetElementSize();
+	//if( Result )
+	//	Result = (BYTE*)Array->GetData() + *(INT*)Addr * ((UArrayProperty*)GProperty)->Inner->ElementSize;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ArrayElement, execArrayElement );
+IMPLEMENT_FUNCTION( UObject, EX_DynArrayElement, execDynArrayElement );
 
-void UObject::execBoolVariable( FFrame& Stack, BYTE*& Result )
+void UObject::execBoolVariable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execBoolVariable);
 
 	// Get bool variable.
-	GBoolAddr = NULL;
 	BYTE B = *Stack.Code++;
-	UBoolProperty* Property = (UBoolProperty*)FObjectManager::GetScriptObject( ReadScriptOperand<INT>(Stack.Code) ); // peek the next slot
-	(this->*GIntrinsics[B])( Stack, *(BYTE**)&GBoolAddr );
+	// Peek the variable token's property without consuming it: a 4-byte object index.
+	UBoolProperty* Property = (UBoolProperty*)UObject::GetScriptObject( ReadScriptOperand<INT>(Stack.Code) );
+	(this->*GNatives[B])( Stack, NULL );
 	GProperty = Property;
 
-#if !__INTEL_BYTE_ORDER__
-	DWORD OldPropValue = *GBoolAddr;
-	if (*GBoolAddr == 0x00000001 && ((UBoolProperty*)GProperty)->BitMask == FIRST_BITFIELD)
-		*GBoolAddr = FIRST_BITFIELD;
-#endif
-
 	// Note that we're not returning an in-place pointer to to the bool, so EX_Let 
-	// must take special precautions with bools.does
+	// must take special precautions with bools.
 	if( Result )
-		*(DWORD*)Result = (*GBoolAddr & ((UBoolProperty*)GProperty)->BitMask) ? 1 : 0;
-
-#if !__INTEL_BYTE_ORDER__
-	*GBoolAddr = OldPropValue;
-#endif
+		*(BITFIELD*)Result = (GPropAddr && (*(BITFIELD*)GPropAddr & ((UBoolProperty*)GProperty)->BitMask)) ? 1 : 0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_BoolVariable, execBoolVariable );
+IMPLEMENT_FUNCTION( UObject, EX_BoolVariable, execBoolVariable );
+
+void UObject::execStructMember( FFrame& Stack, RESULT_DECL )
+{
+	guard(UObject::execStructMember);//!!
+
+	// Get structure element.
+	UProperty* Property = (UProperty*)Stack.ReadObject();
+
+	// Get struct expression.
+	UStruct* Struct = CastChecked<UStruct>(Property->GetOuter());
+	BYTE* Buffer = (BYTE*)appAlloca(Struct->PropertiesSize);
+	appMemzero( Buffer, Struct->PropertiesSize );
+	GPropAddr = NULL;
+	Stack.Step( this, Buffer );
+
+	// Set result.
+	GProperty = Property;
+	if( GPropAddr )
+		GPropAddr += Property->Offset;
+	guard(StructMemberCopyComplete);//!!
+	if( Result )
+		Property->CopyCompleteValue( Result, Buffer+Property->Offset );
+	unguard;
+	guard(StructMemberDestroyValue);//!!
+	for( UProperty* P=Struct->ConstructorLink; P; P=P->ConstructorLinkNext )
+		P->DestroyValue( Buffer + P->Offset );
+	unguard;
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UObject, EX_StructMember, execStructMember );
 
 /////////////
 // Nothing //
 /////////////
 
-void UObject::execNothing( FFrame& Stack, BYTE*& Result )
+void UObject::execNothing( FFrame& Stack, RESULT_DECL )
 {
 	// Do nothing.
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Nothing, execNothing );
+IMPLEMENT_FUNCTION( UObject, EX_Nothing, execNothing );
 
-void UObject::execIntrinsicParm( FFrame& Stack, BYTE*& Result )
+void UObject::execNativeParm( FFrame& Stack, RESULT_DECL )
 {
-	Result = Stack.Locals + ((UProperty*)Stack.ReadObject())->Offset;
-}
-AUTOREGISTER_INTRINSIC( UObject, EX_IntrinsicParm, execIntrinsicParm );
+	guardSlow(UObject::execNativeParm);
 
-void UObject::execEndFunctionParms( FFrame& Stack, BYTE*& Result )
+	UProperty* Property = (UProperty*)Stack.ReadObject();
+	if( Result )
+	{
+		GPropAddr = Stack.Locals + Property->Offset;
+		Property->CopyCompleteValue( Result, Stack.Locals + Property->Offset );
+	}
+
+	unguardSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_NativeParm, execNativeParm );
+
+void UObject::execEndFunctionParms( FFrame& Stack, RESULT_DECL )
 {
 	// For skipping over optional function parms without values specified.
 	Stack.Code--;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_EndFunctionParms, execEndFunctionParms );
+IMPLEMENT_FUNCTION( UObject, EX_EndFunctionParms, execEndFunctionParms );
 
 //////////////
 // Commands //
 //////////////
 
-void UObject::execStop( FFrame& Stack, BYTE*& Result )
+void UObject::execStop( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStop);
 	Stack.Code = NULL;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Stop, execStop );
+IMPLEMENT_FUNCTION( UObject, EX_Stop, execStop );
 
-void UObject::execEndCode( FFrame& Stack, BYTE*& Result )
-{
-	guardSlow(UObject::execEndCode);
-	Stack.Code = NULL;
-	unguardexecSlow;
-}
-AUTOREGISTER_INTRINSIC( UObject, EX_EndCode, execEndCode );
-
-void UObject::execSwitch( FFrame& Stack, BYTE*& Result )
+//!!warning: Does not support UProperty's fully, will break
+// when TArray's are supported in UnrealScript!
+void UObject::execSwitch( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSwitch);
 
 	// Get switch size.
 	BYTE bSize = *Stack.Code++;
 
-	// Get switch expression. (The first pointer's width of both buffers starts zeroed, so a short None-context
-	// fill still reads as None when an object case compares whole pointers below.)
-	BYTE SwitchBuffer[MAX_CONST_SIZE], *SwitchVal=SwitchBuffer;
-	appMemset( SwitchBuffer, 0, sizeof(UObject*) );
-	Stack.Step( Stack.Object, SwitchVal );
+	// Get switch expression.
+	BYTE SwitchBuffer[1024], Buffer[1024];
+	appMemzero( Buffer,       sizeof(FString) );
+	appMemzero( SwitchBuffer, sizeof(FString) );
+	Stack.Step( Stack.Object, SwitchBuffer );
 
 	// Check each case clause till we find a match.
 	for( ; ; )
 	{
 		// Skip over case token.
-		debug(*Stack.Code==EX_Case);
+		checkSlow(*Stack.Code==EX_Case);
 		Stack.Code++;
 
 		// Get address of next handler.
@@ -396,43 +470,42 @@ void UObject::execSwitch( FFrame& Stack, BYTE*& Result )
 			break;
 
 		// Get case expression.
-		BYTE Buffer[MAX_STRING_CONST_SIZE], *Val=Buffer;
-		appMemset( Buffer, 0, sizeof(UObject*) );
-		BYTE CaseToken = *Stack.Code;
-		Stack.Step( Stack.Object, Val );
+		Stack.Step( Stack.Object, Buffer );
 
-		// Compare. bSize is the compiled (32-bit) size: 4 for an object. A case that is an object constant
-		// means an object switch, so compare whole pointers -- the low halves of two different objects can be
-		// equal on LP64.
-		INT CmpSize = bSize;
-		if( bSize && bSize<sizeof(UObject*) && (CaseToken==EX_ObjectConst || CaseToken==EX_NoObject) )
-			CmpSize = sizeof(UObject*);
-		if( (CmpSize ? appMemcmp(SwitchVal,Val,CmpSize) : appStrcmp((char*)SwitchVal,(char*)Val) )==0 )
+		// Compare. The compiled size is the 32-bit one (4 for an object), so compare at least a pointer's
+		// width: both buffers were zeroed past it above, so a smaller value's tail compares
+		// equal, and an object switch compares whole pointers.
+		if( bSize ? (appMemcmp(SwitchBuffer,Buffer,Max<INT>(bSize,sizeof(UObject*)))==0) : (*(FString*)SwitchBuffer==*(FString*)Buffer) )
 			break;
 
 		// Jump to next handler.
 		Stack.Code = &Stack.Node->Script(wNext);
 	}
-	unguardexecSlow;
-}
-AUTOREGISTER_INTRINSIC( UObject, EX_Switch, execSwitch );
-
-void UObject::execCase( FFrame& Stack, BYTE*& Result )
-{
-	guardSlow(UObject::execCase);
-
-	// Get address of next handler.
-	INT wNext = Stack.ReadWord();
-	if( wNext != MAXWORD )
+	if( !bSize )
 	{
-		BYTE Buffer[MAX_STRING_CONST_SIZE], *Val=Buffer;
-		Stack.Step( Stack.Object, Val );
+		(*(FString*)SwitchBuffer).~FString();
+		(*(FString*)Buffer      ).~FString();
 	}
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Case, execCase );
+IMPLEMENT_FUNCTION( UObject, EX_Switch, execSwitch );
 
-void UObject::execJump( FFrame& Stack, BYTE*& Result )
+void UObject::execCase( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execCase);
+	INT wNext = Stack.ReadWord();
+	if( wNext != MAXWORD )
+	{
+		// Skip expression.
+		BYTE Buffer[1024];
+		appMemzero( Buffer, sizeof(FString) );
+		Stack.Step( Stack.Object, Buffer );
+	}
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_Case, execCase );
+
+void UObject::execJump( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execJump);
 	CHECK_RUNAWAY;
@@ -442,9 +515,9 @@ void UObject::execJump( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Jump, execJump );
+IMPLEMENT_FUNCTION( UObject, EX_Jump, execJump );
 
-void UObject::execJumpIfNot( FFrame& Stack, BYTE*& Result )
+void UObject::execJumpIfNot( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execJumpIfNot);
 	CHECK_RUNAWAY;
@@ -453,18 +526,18 @@ void UObject::execJumpIfNot( FFrame& Stack, BYTE*& Result )
 	INT wOffset = Stack.ReadWord();
 
 	// Get boolean test value.
-	BYTE Buffer[MAX_CONST_SIZE], *Val=Buffer;
-	Stack.Step( Stack.Object, Val );
+	UBOOL Value=0;
+	Stack.Step( Stack.Object, &Value );
 
 	// Jump if false.
-	if( !*(DWORD*)Val )
+	if( !Value )
 		Stack.Code = &Stack.Node->Script( wOffset );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_JumpIfNot, execJumpIfNot );
+IMPLEMENT_FUNCTION( UObject, EX_JumpIfNot, execJumpIfNot );
 
-void UObject::execAssert( FFrame& Stack, BYTE*& Result )
+void UObject::execAssert( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAssert);
 
@@ -472,51 +545,96 @@ void UObject::execAssert( FFrame& Stack, BYTE*& Result )
 	INT wLine = Stack.ReadWord();
 
 	// Get boolean assert value.
-	BYTE Buffer[MAX_CONST_SIZE], *Val=Buffer;
-	Stack.Step( Stack.Object, Val );
+	DWORD Value=0;
+	Stack.Step( Stack.Object, &Value );
 
 	// Check it.
-	if( !*(DWORD*)Val )
-		Stack.ScriptWarn( 1, "Assertion failed, line %i", wLine );
+	if( !Value )
+		Stack.Logf( NAME_Critical, TEXT("Assertion failed, line %i"), wLine );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Assert, execAssert );
+IMPLEMENT_FUNCTION( UObject, EX_Assert, execAssert );
 
-void UObject::execGotoLabel( FFrame& Stack, BYTE*& Result )
+void UObject::execGotoLabel( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGotoLabel);
 
 	P_GET_NAME(N);
 	if( !GotoLabel( N ) )
-		Stack.ScriptWarn( 0, "GotoLabel (%s): Label not found", N );
+		Stack.Logf( TEXT("GotoLabel (%s): Label not found"), N );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_GotoLabel, execGotoLabel );
+IMPLEMENT_FUNCTION( UObject, EX_GotoLabel, execGotoLabel );
 
 ////////////////
 // Assignment //
 ////////////////
 
-void UObject::execLet( FFrame& Stack, BYTE*& Result )
+void UObject::execLet( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLet);
+	checkSlow(!IsA(UBoolProperty::StaticClass()));
 
 	// Get variable address.
-	BYTE* Var=NULL;
-	Stack.Step( Stack.Object, Var );
-	GProperty->ExecLet( Var, Stack );
+	GPropAddr = NULL;
+	Stack.Step( Stack.Object, NULL ); // Evaluate variable.
+	UProperty* DestProperty = GProperty;
+	if( !GPropAddr )
+	{
+		Stack.Logf( NAME_ScriptWarning, TEXT("Attempt to assigned variable through None") );
+		static BYTE Crud[1024];//!!temp
+		GPropAddr = Crud;
+		appMemzero( GPropAddr, sizeof(FString) );
+		DestProperty = NULL;
+	}
+	BYTE* Dest = GPropAddr;
+	GNullContextResult = NULL;
+	Stack.Step( Stack.Object, GPropAddr ); // Evaluate expression into variable.
+
+	// `X = None.Y` writes zeros straight into X, but only as many as the compiler recorded:
+	// the value's size in the 32-bit retail format (4 for any object). Where the value is larger in memory
+	// (an 8-byte pointer, a struct holding one) the rest of X would keep its old bytes -- the high half of
+	// the previous pointer, a live-looking garbage reference. So when the zero-fill landed on this very
+	// variable and fell short, zero all of it. (A zero-fill that went anywhere else -- a function's
+	// parameter in `X = F(None.Y)` -- is not ours to widen; parameters start zeroed.) Never on 32-bit.
+	if( GNullContextResult==Dest && DestProperty && GNullContextSize>0 && GNullContextSize<DestProperty->ElementSize )
+		appMemzero( Dest, DestProperty->ElementSize );
+	GNullContextResult = NULL;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Let, execLet );
+IMPLEMENT_FUNCTION( UObject, EX_Let, execLet );
+
+void UObject::execLetBool( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execLetBool);
+
+	// Get variable address.
+	GPropAddr = NULL;
+	GProperty = NULL;
+	Stack.Step( Stack.Object, NULL ); // Variable.
+	BITFIELD*      BoolAddr     = (BITFIELD*)GPropAddr;
+	UBoolProperty* BoolProperty = (UBoolProperty*)GProperty;
+	BITFIELD Value=0;
+	Stack.Step( Stack.Object, &Value );
+	if( BoolAddr )
+	{
+		check(BoolProperty->IsA(UBoolProperty::StaticClass()));
+		if( Value ) *BoolAddr |=  BoolProperty->BitMask;
+		else        *BoolAddr &= ~BoolProperty->BitMask;
+	}
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_LetBool, execLetBool );
 
 /////////////////////////
 // Context expressions //
 /////////////////////////
 
-void UObject::execSelf( FFrame& Stack, BYTE*& Result )
+void UObject::execSelf( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSelf);
 
@@ -525,20 +643,17 @@ void UObject::execSelf( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Self, execSelf );
+IMPLEMENT_FUNCTION( UObject, EX_Self, execSelf );
 
-void UObject::execContext( FFrame& Stack, BYTE*& Result )
+void UObject::execContext( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execContext);
 
-	// Get actor variable. (The buffer starts zeroed for a pointer's width: a None context inside -- `None.A.B`,
-	// `Pawn(None.A)` -- fills only the compiler's 4 bytes, and on LP64 the rest is the pointer's high half.)
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	appMemset( Buffer, 0, sizeof(UObject*) );
-	Stack.Step( this, Addr );
+	// Get actor variable.
+	UObject* NewContext=NULL;
+	Stack.Step( this, &NewContext );
 
 	// Execute or skip the following expression in the actor's context.
-	UObject* NewContext = *(UObject**)Addr;
 	if( NewContext != NULL )
 	{
 		Stack.Code += 3;
@@ -546,27 +661,28 @@ void UObject::execContext( FFrame& Stack, BYTE*& Result )
 	}
 	else
 	{
-		Stack.ScriptWarn( 0, "Accessed None" );
+		Stack.Logf( TEXT("Accessed None") );
 		INT wSkip = Stack.ReadWord();
 		BYTE bSize = *Stack.Code++;
 		Stack.Code += wSkip;
+		GPropAddr = NULL;
+		GProperty = NULL;
 		if( Result )
 		{
-			appMemset( Result, 0, bSize );
-			GNullContextResult = Result;
+			appMemzero( Result, bSize );
+			GNullContextResult = (BYTE*)Result;
 			GNullContextSize   = bSize;
 		}
-		GBoolAddr = NULL;
 	}
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_Context, execContext );
+IMPLEMENT_FUNCTION( UObject, EX_Context, execContext );
 
 ////////////////////
 // Function calls //
 ////////////////////
 
-void UObject::execVirtualFunction( FFrame& Stack, BYTE*& Result )
+void UObject::execVirtualFunction( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execVirtualFunction);
 
@@ -575,9 +691,9 @@ void UObject::execVirtualFunction( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_VirtualFunction, execVirtualFunction );
+IMPLEMENT_FUNCTION( UObject, EX_VirtualFunction, execVirtualFunction );
 
-void UObject::execFinalFunction( FFrame& Stack, BYTE*& Result )
+void UObject::execFinalFunction( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFinalFunction);
 
@@ -586,9 +702,9 @@ void UObject::execFinalFunction( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_FinalFunction, execFinalFunction );
+IMPLEMENT_FUNCTION( UObject, EX_FinalFunction, execFinalFunction );
 
-void UObject::execGlobalFunction( FFrame& Stack, BYTE*& Result )
+void UObject::execGlobalFunction( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGlobalFunction);
 
@@ -597,233 +713,184 @@ void UObject::execGlobalFunction( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_GlobalFunction, execGlobalFunction );
+IMPLEMENT_FUNCTION( UObject, EX_GlobalFunction, execGlobalFunction );
 
 ///////////////////////
 // Struct comparison //
 ///////////////////////
 
-void UObject::execStructCmpEq( FFrame& Stack, BYTE*& Result )
+void UObject::execStructCmpEq( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStructCmpEq);
 
-	// Get struct.
-	UStruct* Struct = (UStruct*)Stack.ReadObject();
-
-	// Get first expression. (A None context's struct is zeroed to its full size in memory.)
-	BYTE Buffer1[255], *Addr1=Buffer1;
-	GNullContextResult = NULL;
-	Stack.Step( this, Addr1 );
-	ZeroNullContextTail( Addr1, Min<INT>( Struct->GetPropertiesSize(), sizeof(Buffer1) ) );
-
-	// Get second expression.
-	BYTE Buffer2[255], *Addr2=Buffer2;
-	Stack.Step( this, Addr2 );
-	ZeroNullContextTail( Addr2, Min<INT>( Struct->GetPropertiesSize(), sizeof(Buffer2) ) );
-
-	// Compare.
-	*(DWORD*)Result = Struct->StructCompare(Addr1,Addr2);
+	UStruct* Struct  = (UStruct*)Stack.ReadObject();
+	BYTE*    Buffer1 = (BYTE*)appAlloca(Struct->PropertiesSize);
+	BYTE*    Buffer2 = (BYTE*)appAlloca(Struct->PropertiesSize);
+	appMemzero( Buffer1, Struct->PropertiesSize );
+	appMemzero( Buffer2, Struct->PropertiesSize );
+	Stack.Step( this, Buffer1 );
+	Stack.Step( this, Buffer2 );
+	*(DWORD*)Result  = Struct->StructCompare( Buffer1, Buffer2 );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StructCmpEq, execStructCmpEq );
+IMPLEMENT_FUNCTION( UObject, EX_StructCmpEq, execStructCmpEq );
 
-void UObject::execStructCmpNe( FFrame& Stack, BYTE*& Result )
+void UObject::execStructCmpNe( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStructCmpNe);
 
-	// Get struct.
 	UStruct* Struct = (UStruct*)Stack.ReadObject();
-
-	// Get first expression.
-	BYTE Buffer1[MAX_STRING_CONST_SIZE], *Addr1=Buffer1;
-	GNullContextResult = NULL;
-	Stack.Step( this, Addr1 );
-	ZeroNullContextTail( Addr1, Min<INT>( Struct->GetPropertiesSize(), sizeof(Buffer1) ) );
-
-	// Get second expression.
-	BYTE Buffer2[MAX_STRING_CONST_SIZE], *Addr2=Buffer2;
-	Stack.Step( this, Addr2 );
-	ZeroNullContextTail( Addr2, Min<INT>( Struct->GetPropertiesSize(), sizeof(Buffer2) ) );
-
-	// Compare.
-	*(DWORD*)Result = !Struct->StructCompare(Addr1,Addr2);
+	BYTE*    Buffer1 = (BYTE*)appAlloca(Struct->PropertiesSize);
+	BYTE*    Buffer2 = (BYTE*)appAlloca(Struct->PropertiesSize);
+	appMemzero( Buffer1, Struct->PropertiesSize );
+	appMemzero( Buffer2, Struct->PropertiesSize );
+	Stack.Step( this, Buffer1 );
+	Stack.Step( this, Buffer2 );
+	*(DWORD*)Result = !Struct->StructCompare(Buffer1,Buffer2);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StructCmpNe, execStructCmpNe );
-
-void UObject::execStructMember( FFrame& Stack, BYTE*& Result )
-{
-	guardSlow(UObject::execStructMember);
-
-	// Get structure element.
-	UProperty* Property = (UProperty*)Stack.ReadObject();
-
-	// Get struct expression.
-	BYTE Buffer[255], *Addr = Result ? Buffer : NULL;
-	GNullContextResult = NULL;
-	Stack.Step( this, Addr );
-	ZeroNullContextTail( Addr, Min<INT>( ((UStruct*)Property->GetParent())->GetPropertiesSize(), sizeof(Buffer) ) );	// zero a None context's tail
-
-	// Set result. (A struct that came back in this frame's own Buffer -- an operator's or a native's result, a
-	// None context -- is a temporary that dies with this frame, so its member is copied into the caller's buffer,
-	// which is sized for the member's type. A static array member is returned by pointer: its reader is
-	// EX_ArrayElement, whose caller's buffer holds one element.)
-	if( Addr==Buffer && Property->ArrayDim==1 )
-		appMemcpy( Result, Buffer+Property->Offset, Property->GetElementSize() );
-	else
-		Result = Addr ? Addr+Property->Offset : NULL;
-	GProperty = Property;
-
-	unguardexecSlow;
-}
-AUTOREGISTER_INTRINSIC( UObject, EX_StructMember, execStructMember );
+IMPLEMENT_FUNCTION( UObject, EX_StructCmpNe, execStructCmpNe );
 
 ///////////////
 // Constants //
 ///////////////
 
-void UObject::execIntConst( FFrame& Stack, BYTE*& Result )
+void UObject::execIntConst( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntConst);
 	*(INT*)Result = Stack.ReadInt();
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntConst, execIntConst );
+IMPLEMENT_FUNCTION( UObject, EX_IntConst, execIntConst );
 
-void UObject::execFloatConst( FFrame& Stack, BYTE*& Result )
+void UObject::execFloatConst( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFloatConst);
 	*(FLOAT*)Result = Stack.ReadFloat();
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_FloatConst, execFloatConst );
+IMPLEMENT_FUNCTION( UObject, EX_FloatConst, execFloatConst );
 
-void UObject::execStringConst( FFrame& Stack, BYTE*& Result )
+void UObject::execStringConst( FFrame& Stack, RESULT_DECL )
 {
-	// Safe because the caller won't overwrite Result (==Stack.Code).
 	guardSlow(UObject::execStringConst);
-	Result      = Stack.Code;
-	Stack.Code += appStrlen((char*)Stack.Code)+1;
+	*(FString*)Result = appFromAnsi((ANSICHAR*)Stack.Code);
+	while( *Stack.Code )
+		Stack.Code++;
+	Stack.Code++;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StringConst, execStringConst );
+IMPLEMENT_FUNCTION( UObject, EX_StringConst, execStringConst );
 
-void UObject::execObjectConst( FFrame& Stack, BYTE*& Result )
+void UObject::execUnicodeStringConst( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execStringConst);
+	*(FString*)Result = appFromUnicode((UNICHAR*)Stack.Code);
+	_WORD W;
+	do
+	{
+		W = ReadScriptOperand<_WORD>( Stack.Code );
+		Stack.Code += sizeof(_WORD);
+	} while( W );	// past the terminator
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_UnicodeStringConst, execUnicodeStringConst );
+
+void UObject::execObjectConst( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execObjectConst);
 	*(UObject**)Result = (UObject*)Stack.ReadObject();
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ObjectConst, execObjectConst );
+IMPLEMENT_FUNCTION( UObject, EX_ObjectConst, execObjectConst );
 
-void UObject::execNameConst( FFrame& Stack, BYTE*& Result )
+void UObject::execNameConst( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNameConst);
 	*(FName*)Result = Stack.ReadName();
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_NameConst, execNameConst );
+IMPLEMENT_FUNCTION( UObject, EX_NameConst, execNameConst );
 
-void UObject::execByteConst( FFrame& Stack, BYTE*& Result )
+void UObject::execByteConst( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execByteConst);
 	*(BYTE*)Result = *Stack.Code++;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ByteConst, execByteConst );
+IMPLEMENT_FUNCTION( UObject, EX_ByteConst, execByteConst );
 
-void UObject::execIntZero( FFrame& Stack, BYTE*& Result )
+void UObject::execIntZero( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntZero);
 	*(INT*)Result = 0;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntZero, execIntZero );
+IMPLEMENT_FUNCTION( UObject, EX_IntZero, execIntZero );
 
-void UObject::execIntOne( FFrame& Stack, BYTE*& Result )
+void UObject::execIntOne( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntOne);
 	*(INT*)Result = 1;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntOne, execIntOne );
+IMPLEMENT_FUNCTION( UObject, EX_IntOne, execIntOne );
 
-void UObject::execTrue( FFrame& Stack, BYTE*& Result )
+void UObject::execTrue( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execTrue);
 	*(INT*)Result = 1;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_True, execTrue );
+IMPLEMENT_FUNCTION( UObject, EX_True, execTrue );
 
-void UObject::execFalse( FFrame& Stack, BYTE*& Result )
+void UObject::execFalse( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFalse);
 	*(DWORD*)Result = 0;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_False, execFalse );
+IMPLEMENT_FUNCTION( UObject, EX_False, execFalse );
 
-void UObject::execNoObject( FFrame& Stack, BYTE*& Result )
+void UObject::execNoObject( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNoObject);
 	*(UObject**)Result = NULL;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_NoObject, execNoObject );
+IMPLEMENT_FUNCTION( UObject, EX_NoObject, execNoObject );
 
-void UObject::execIntConstByte( FFrame& Stack, BYTE*& Result )
+void UObject::execIntConstByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntConstByte);
 	*(INT*)Result = *Stack.Code++;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntConstByte, execIntConstByte );
+IMPLEMENT_FUNCTION( UObject, EX_IntConstByte, execIntConstByte );
 
 /////////////////
 // Conversions //
 /////////////////
 
-void UObject::execResizeString( FFrame& Stack, BYTE*& Result )
-{
-	guardSlow(UObject::execResizeString);
-
-	// Get new length.
-	BYTE NewLength = *Stack.Code++;
-	debug(NewLength>0);
-
-	// Get copy of string expression to convert.
-	BYTE* Addr = Result;
-	Stack.Step( Stack.Object, Addr );
-	if( Addr != Result )
-		appStrncpy( (char*)Result, (char*)Addr, NewLength );
-
-	unguardexecSlow;
-}
-AUTOREGISTER_INTRINSIC( UObject, EX_ResizeString, execResizeString );
-
-void UObject::execDynamicCast( FFrame& Stack, BYTE*& Result )
+void UObject::execDynamicCast( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDynamicCast);
 
 	// Get destination class of dynamic actor class.
-	UClass* Class = (UClass*)Stack.ReadObject();
+	UClass* Class = (UClass *)Stack.ReadObject();
 
-	// Compile actor expression.
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	appMemset( Buffer, 0, sizeof(UObject*) );	// a None context fills only 4 bytes of the pointer
-	Stack.Step( Stack.Object, Addr );
-
-	UObject* Castee = *(UObject**)Addr;
+	// Compile object expression.
+	UObject* Castee = NULL;
+	Stack.Step( Stack.Object, &Castee );
 	*(UObject**)Result = (Castee && Castee->IsA(Class)) ? Castee : NULL;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_DynamicCast, execDynamicCast );
+IMPLEMENT_FUNCTION( UObject, EX_DynamicCast, execDynamicCast );
 
-void UObject::execMetaCast( FFrame& Stack, BYTE*& Result )
+void UObject::execMetaCast( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMetaCast);
 
@@ -831,268 +898,260 @@ void UObject::execMetaCast( FFrame& Stack, BYTE*& Result )
 	UClass* MetaClass = (UClass*)Stack.ReadObject();
 
 	// Compile actor expression.
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	appMemset( Buffer, 0, sizeof(UObject*) );	// a None context fills only 4 bytes of the pointer
-	Stack.Step( Stack.Object, Addr );
-
-	UObject* Castee = *(UObject**)Addr;
-	*(UObject**)Result = (Castee && Castee->IsA(UClass::StaticClass) && ((UClass*)Castee)->IsChildOf(MetaClass)) ? Castee : NULL;
+	UObject* Castee=NULL;
+	Stack.Step( Stack.Object, &Castee );
+	*(UObject**)Result = (Castee && Castee->IsA(UClass::StaticClass()) && ((UClass*)Castee)->IsChildOf(MetaClass)) ? Castee : NULL;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_MetaCast, execMetaCast );
+IMPLEMENT_FUNCTION( UObject, EX_MetaCast, execMetaCast );
 
-void UObject::execByteToInt( FFrame& Stack, BYTE*& Result )
+void UObject::execByteToInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execByteToInt);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(INT*)Result = *(BYTE*)Addr;
+	BYTE B=0;
+	Stack.Step( Stack.Object, &B );
+	*(INT*)Result = B;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ByteToInt, execByteToInt );
+IMPLEMENT_FUNCTION( UObject, EX_ByteToInt, execByteToInt );
 
-void UObject::execByteToBool( FFrame& Stack, BYTE*& Result )
+void UObject::execByteToBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execByteToBool);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(DWORD*)Result = *(BYTE*)Addr ? 1 : 0;
+	BYTE B=0;
+	Stack.Step( Stack.Object, &B );
+	*(DWORD*)Result = B ? 1 : 0;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ByteToBool, execByteToBool );
+IMPLEMENT_FUNCTION( UObject, EX_ByteToBool, execByteToBool );
 
-void UObject::execByteToFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execByteToFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execByteToFloat);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(FLOAT*)Result = *(BYTE*)Addr;
+	BYTE B=0;
+	Stack.Step( Stack.Object, &B );
+	*(FLOAT*)Result = B;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ByteToFloat, execByteToFloat );
+IMPLEMENT_FUNCTION( UObject, EX_ByteToFloat, execByteToFloat );
 
-void UObject::execByteToString( FFrame& Stack, BYTE*& Result )
+void UObject::execByteToString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execByteToString);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	appSprintf( (char*)Result, "%i", *(BYTE*)Addr );
+	P_GET_BYTE(B);
+	*(FString*)Result = FString::Printf(TEXT("%i"),B);
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ByteToString, execByteToString );
+IMPLEMENT_FUNCTION( UObject, EX_ByteToString, execByteToString );
 
-void UObject::execIntToByte( FFrame& Stack, BYTE*& Result )
+void UObject::execIntToByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntToByte);
-	// Converts into the caller's buffer, like every other conversion: this frame's Buffer dies with it.
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(BYTE*)Result = *(INT*)Addr;
+	INT I=0;
+	Stack.Step( Stack.Object, &I );
+	*(BYTE*)Result = I;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntToByte, execIntToByte );
+IMPLEMENT_FUNCTION( UObject, EX_IntToByte, execIntToByte );
 
-void UObject::execIntToBool( FFrame& Stack, BYTE*& Result )
+void UObject::execIntToBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntToBool);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(INT*)Result = *(INT*)Addr ? 1 : 0;
+	INT I=0;
+	Stack.Step( Stack.Object, &I );
+	*(INT*)Result = I ? 1 : 0;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntToBool, execIntToBool );
+IMPLEMENT_FUNCTION( UObject, EX_IntToBool, execIntToBool );
 
-void UObject::execIntToFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execIntToFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIntToFloat);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(FLOAT*)Result = *(INT*)Addr;
+	INT I=0;
+	Stack.Step( Stack.Object, &I );
+	*(FLOAT*)Result = I;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntToFloat, execIntToFloat );
+IMPLEMENT_FUNCTION( UObject, EX_IntToFloat, execIntToFloat );
 
-void UObject::execIntToString( FFrame& Stack, BYTE*& Result )
+void UObject::execIntToString( FFrame& Stack, RESULT_DECL )
 {
-	// Safe because integers can't overflow maximum size of 16 characters.
 	guardSlow(UObject::execIntToString);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	appSprintf( (char*)Result, "%i", *(INT*)Addr );
+	P_GET_INT(I);
+	*(FString*)Result = FString::Printf(TEXT("%i"),I);
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_IntToString, execIntToString );
+IMPLEMENT_FUNCTION( UObject, EX_IntToString, execIntToString );
 
-void UObject::execBoolToByte( FFrame& Stack, BYTE*& Result )
+void UObject::execBoolToByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execBoolToByte);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(BYTE*)Result = *(DWORD*)Addr & 1;
+	UBOOL B=0;
+	Stack.Step( Stack.Object, &B );
+	*(BYTE*)Result = B & 1;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_BoolToByte, execBoolToByte );
+IMPLEMENT_FUNCTION( UObject, EX_BoolToByte, execBoolToByte );
 
-void UObject::execBoolToInt( FFrame& Stack, BYTE*& Result )
+void UObject::execBoolToInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execBoolToInt);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(INT*)Result = *(DWORD*)Addr & 1;
+	UBOOL B=0;
+	Stack.Step( Stack.Object, &B );
+	*(INT*)Result = B & 1;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_BoolToInt, execBoolToInt );
+IMPLEMENT_FUNCTION( UObject, EX_BoolToInt, execBoolToInt );
 
-void UObject::execBoolToFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execBoolToFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execBoolToFloat);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(FLOAT*)Result = *(DWORD*)Addr & 1;
+	UBOOL B=0;
+	Stack.Step( Stack.Object, &B );
+	*(FLOAT*)Result = B & 1;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_BoolToFloat, execBoolToFloat );
+IMPLEMENT_FUNCTION( UObject, EX_BoolToFloat, execBoolToFloat );
 
-void UObject::execBoolToString( FFrame& Stack, BYTE*& Result )
+void UObject::execBoolToString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execBoolToString);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	appStrcpy( (char*)Result, (*(DWORD*)Addr&1) ? "True" : "False" );
+	P_GET_UBOOL(B);
+	*(FString*)Result = B ? GTrue : GFalse;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_BoolToString, execBoolToString );
+IMPLEMENT_FUNCTION( UObject, EX_BoolToString, execBoolToString );
 
-void UObject::execFloatToByte( FFrame& Stack, BYTE*& Result )
+void UObject::execFloatToByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFloatToByte);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(BYTE*)Result = *(FLOAT*)Addr;
+	FLOAT F=0.f;
+	Stack.Step( Stack.Object, &F );
+	*(BYTE*)Result = (BYTE)F;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_FloatToByte, execFloatToByte );
+IMPLEMENT_FUNCTION( UObject, EX_FloatToByte, execFloatToByte );
 
-void UObject::execFloatToInt( FFrame& Stack, BYTE*& Result )
+void UObject::execFloatToInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFloatToInt);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(INT*)Result = *(FLOAT*)Addr;
+	FLOAT F=0.f;
+	Stack.Step( Stack.Object, &F );
+	*(INT*)Result = (INT)F;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_FloatToInt, execFloatToInt );
+IMPLEMENT_FUNCTION( UObject, EX_FloatToInt, execFloatToInt );
 
-void UObject::execFloatToBool( FFrame& Stack, BYTE*& Result )
+void UObject::execFloatToBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFloatToBool);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(DWORD*)Result = *(FLOAT*)Addr!=0.0 ? 1 : 0;
+	FLOAT F=0.f;
+	Stack.Step( Stack.Object, &F );
+	*(DWORD*)Result = F!=0.0 ? 1 : 0;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_FloatToBool, execFloatToBool );
+IMPLEMENT_FUNCTION( UObject, EX_FloatToBool, execFloatToBool );
 
-void UObject::execFloatToString( FFrame& Stack, BYTE*& Result )
+void UObject::execFloatToString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFloatToString);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	appSprintf((char*)Result,"%.2f",*(FLOAT*)Addr);
+	P_GET_FLOAT(F);
+	*(FString*)Result = FString::Printf(TEXT("%f"),F);
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_FloatToString, execFloatToString );
+IMPLEMENT_FUNCTION( UObject, EX_FloatToString, execFloatToString );
 
-void UObject::execObjectToBool( FFrame& Stack, BYTE*& Result )
+void UObject::execObjectToBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execObjectToBool);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	appMemset( Buffer, 0, sizeof(UObject*) );	// a None context fills only 4 bytes of the pointer
-	Stack.Step( Stack.Object, Addr );
-	*(DWORD*)Result = *(UObject**)Addr!=NULL;
+	UObject* Obj=NULL;
+	Stack.Step( Stack.Object, &Obj );
+	*(DWORD*)Result = Obj!=NULL;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ObjectToBool, execObjectToBool );
+IMPLEMENT_FUNCTION( UObject, EX_ObjectToBool, execObjectToBool );
 
-void UObject::execObjectToString( FFrame& Stack, BYTE*& Result )
+void UObject::execObjectToString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execObjectToString);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	appMemset( Buffer, 0, sizeof(UObject*) );	// a None context fills only 4 bytes of the pointer
-	Stack.Step( Stack.Object, Addr );
-	appStrcpy((char*)Result, *(UObject**)Addr ? (*(UObject**)Addr)->GetName() : "None");
+	P_GET_OBJECT(UObject,Obj);
+	*(FString*)Result = Obj ? Obj->GetPathName() : TEXT("None");
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_ObjectToString, execObjectToString );
+IMPLEMENT_FUNCTION( UObject, EX_ObjectToString, execObjectToString );
 
-void UObject::execNameToBool( FFrame& Stack, BYTE*& Result )
+void UObject::execNameToBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNameToBool);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(DWORD*)Result = *(FName*)Addr!=NAME_None ? 1 : 0;
+	FName N=NAME_None;
+	Stack.Step( Stack.Object, &N );
+	*(DWORD*)Result = N!=NAME_None ? 1 : 0;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_NameToBool, execNameToBool );
+IMPLEMENT_FUNCTION( UObject, EX_NameToBool, execNameToBool );
 
-void UObject::execNameToString( FFrame& Stack, BYTE*& Result )
+void UObject::execNameToString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNameToString);
-	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	appStrcpy( (char*)Result, **(FName*)Addr );
+	P_GET_NAME(N);
+	*(FString*)Result = *N;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_NameToString, execNameToString );
+IMPLEMENT_FUNCTION( UObject, EX_NameToString, execNameToString );
 
-void UObject::execStringToByte( FFrame& Stack, BYTE*& Result )
+void UObject::execStringToByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStringToByte);
-	BYTE Buffer[MAX_STRING_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(BYTE*)Result = appAtoi((char*)Addr);
+	P_GET_STR(Str);
+	*(BYTE*)Result = appAtoi( *Str );
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StringToByte, execStringToByte );
+IMPLEMENT_FUNCTION( UObject, EX_StringToByte, execStringToByte );
 
-void UObject::execStringToInt( FFrame& Stack, BYTE*& Result )
+void UObject::execStringToInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStringToInt);
-	BYTE Buffer[MAX_STRING_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(INT*)Result = appAtoi((char*)Addr);
+	P_GET_STR(Str);
+	*(INT*)Result = appAtoi( *Str );
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StringToInt, execStringToInt );
+IMPLEMENT_FUNCTION( UObject, EX_StringToInt, execStringToInt );
 
-void UObject::execStringToBool( FFrame& Stack, BYTE*& Result )
+void UObject::execStringToBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStringToBool);
-	BYTE Buffer[MAX_STRING_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	if     ( appStricmp((char*)Addr,"True" ) == 0 ) *(INT*)Result = 1;
-	else if( appStricmp((char*)Addr,"False") == 0 ) *(INT*)Result = 0;
-	else                                            *(INT*)Result = appAtoi((char*)Addr) ? 1 : 0;
+	P_GET_STR(Str);
+	if( appStricmp(*Str,TEXT("True") )==0 || appStricmp(*Str,GTrue)==0 )
+	{
+		*(INT*)Result = 1;
+	}
+	else if( appStricmp(*Str,TEXT("False"))==0 || appStricmp(*Str,GFalse)==0 )
+	{
+		*(INT*)Result = 0;
+	}
+	else
+	{
+		*(INT*)Result = appAtoi(*Str) ? 1 : 0;
+	}
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StringToBool, execStringToBool );
+IMPLEMENT_FUNCTION( UObject, EX_StringToBool, execStringToBool );
 
-void UObject::execStringToFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execStringToFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execStringToFloat);
-	BYTE Buffer[MAX_STRING_CONST_SIZE], *Addr=Buffer;
-	Stack.Step( Stack.Object, Addr );
-	*(FLOAT*)Result = appAtof((char*)Addr);
+	P_GET_STR(Str);
+	*(FLOAT*)Result = appAtof( *Str );
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, EX_StringToFloat, execStringToFloat );
+IMPLEMENT_FUNCTION( UObject, EX_StringToFloat, execStringToFloat );
 
-////////////////////////////////////////////
-// Intrinsic bool operators and functions //
-////////////////////////////////////////////
+/////////////////////////////////////////
+// Native bool operators and functions //
+/////////////////////////////////////////
 
-void UObject::execNot_PreBool( FFrame& Stack, BYTE*& Result )
+void UObject::execNot_PreBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNot_PreBool);
 
@@ -1103,9 +1162,9 @@ void UObject::execNot_PreBool( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 129, execNot_PreBool );
+IMPLEMENT_FUNCTION( UObject, 129, execNot_PreBool );
 
-void UObject::execEqualEqual_BoolBool( FFrame& Stack, BYTE*& Result )
+void UObject::execEqualEqual_BoolBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEqualEqual_BoolBool);
 
@@ -1116,9 +1175,9 @@ void UObject::execEqualEqual_BoolBool( FFrame& Stack, BYTE*& Result )
 	*(DWORD*)Result = ((!A) == (!B));
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 242, execEqualEqual_BoolBool );
+IMPLEMENT_FUNCTION( UObject, 242, execEqualEqual_BoolBool );
 
-void UObject::execNotEqual_BoolBool( FFrame& Stack, BYTE*& Result )
+void UObject::execNotEqual_BoolBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNotEqual_BoolBool);
 
@@ -1130,9 +1189,9 @@ void UObject::execNotEqual_BoolBool( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 243, execNotEqual_BoolBool );
+IMPLEMENT_FUNCTION( UObject, 243, execNotEqual_BoolBool );
 
-void UObject::execAndAnd_BoolBool( FFrame& Stack, BYTE*& Result )
+void UObject::execAndAnd_BoolBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAndAnd_BoolBool);
 
@@ -1152,9 +1211,9 @@ void UObject::execAndAnd_BoolBool( FFrame& Stack, BYTE*& Result )
 	}
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 130, execAndAnd_BoolBool );
+IMPLEMENT_FUNCTION( UObject, 130, execAndAnd_BoolBool );
 
-void UObject::execXorXor_BoolBool( FFrame& Stack, BYTE*& Result )
+void UObject::execXorXor_BoolBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execXorXor_BoolBool);
 
@@ -1166,9 +1225,9 @@ void UObject::execXorXor_BoolBool( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 131, execXorXor_BoolBool );
+IMPLEMENT_FUNCTION( UObject, 131, execXorXor_BoolBool );
 
-void UObject::execOrOr_BoolBool( FFrame& Stack, BYTE*& Result )
+void UObject::execOrOr_BoolBool( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execOrOr_BoolBool);
 	P_GET_UBOOL(A);
@@ -1186,13 +1245,13 @@ void UObject::execOrOr_BoolBool( FFrame& Stack, BYTE*& Result )
 	}
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 132, execOrOr_BoolBool );
+IMPLEMENT_FUNCTION( UObject, 132, execOrOr_BoolBool );
 
-////////////////////////////////////////////
-// Intrinsic byte operators and functions //
-////////////////////////////////////////////
+/////////////////////////////////////////
+// Native byte operators and functions //
+/////////////////////////////////////////
 
-void UObject::execMultiplyEqual_ByteByte( FFrame& Stack, BYTE*& Result )
+void UObject::execMultiplyEqual_ByteByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMultiplyEqual_ByteByte);
 
@@ -1204,9 +1263,9 @@ void UObject::execMultiplyEqual_ByteByte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 133, execMultiplyEqual_ByteByte );
+IMPLEMENT_FUNCTION( UObject, 133, execMultiplyEqual_ByteByte );
 
-void UObject::execDivideEqual_ByteByte( FFrame& Stack, BYTE*& Result )
+void UObject::execDivideEqual_ByteByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDivideEqual_ByteByte);
 
@@ -1218,9 +1277,9 @@ void UObject::execDivideEqual_ByteByte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 134, execDivideEqual_ByteByte );
+IMPLEMENT_FUNCTION( UObject, 134, execDivideEqual_ByteByte );
 
-void UObject::execAddEqual_ByteByte( FFrame& Stack, BYTE*& Result )
+void UObject::execAddEqual_ByteByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddEqual_ByteByte);
 
@@ -1232,9 +1291,9 @@ void UObject::execAddEqual_ByteByte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 135, execAddEqual_ByteByte );
+IMPLEMENT_FUNCTION( UObject, 135, execAddEqual_ByteByte );
 
-void UObject::execSubtractEqual_ByteByte( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractEqual_ByteByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractEqual_ByteByte);
 
@@ -1246,9 +1305,9 @@ void UObject::execSubtractEqual_ByteByte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 136, execSubtractEqual_ByteByte );
+IMPLEMENT_FUNCTION( UObject, 136, execSubtractEqual_ByteByte );
 
-void UObject::execAddAdd_PreByte( FFrame& Stack, BYTE*& Result )
+void UObject::execAddAdd_PreByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddAdd_PreByte);
 
@@ -1259,9 +1318,9 @@ void UObject::execAddAdd_PreByte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 137, execAddAdd_PreByte );
+IMPLEMENT_FUNCTION( UObject, 137, execAddAdd_PreByte );
 
-void UObject::execSubtractSubtract_PreByte( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractSubtract_PreByte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractSubtract_PreByte);
 
@@ -1272,9 +1331,9 @@ void UObject::execSubtractSubtract_PreByte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 138, execSubtractSubtract_PreByte );
+IMPLEMENT_FUNCTION( UObject, 138, execSubtractSubtract_PreByte );
 
-void UObject::execAddAdd_Byte( FFrame& Stack, BYTE*& Result )
+void UObject::execAddAdd_Byte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddAdd_Byte);
 
@@ -1285,9 +1344,9 @@ void UObject::execAddAdd_Byte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 139, execAddAdd_Byte );
+IMPLEMENT_FUNCTION( UObject, 139, execAddAdd_Byte );
 
-void UObject::execSubtractSubtract_Byte( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractSubtract_Byte( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractSubtract_Byte);
 
@@ -1298,13 +1357,13 @@ void UObject::execSubtractSubtract_Byte( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 140, execSubtractSubtract_Byte );
+IMPLEMENT_FUNCTION( UObject, 140, execSubtractSubtract_Byte );
 
 /////////////////////////////////
 // Int operators and functions //
 /////////////////////////////////
 
-void UObject::execComplement_PreInt( FFrame& Stack, BYTE*& Result )
+void UObject::execComplement_PreInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execComplement_PreInt);
 
@@ -1315,9 +1374,23 @@ void UObject::execComplement_PreInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 141, execComplement_PreInt );
+IMPLEMENT_FUNCTION( UObject, 141, execComplement_PreInt );
 
-void UObject::execSubtract_PreInt( FFrame& Stack, BYTE*& Result )
+void UObject::execGreaterGreaterGreater_IntInt( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execGreaterGreaterGreater_IntInt);
+
+	P_GET_INT(A);
+	P_GET_INT(B);
+	P_FINISH;
+
+	*(INT*)Result = ((DWORD)A) >> B;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 196, execGreaterGreaterGreater_IntInt );
+
+void UObject::execSubtract_PreInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtract_PreInt);
 
@@ -1328,9 +1401,9 @@ void UObject::execSubtract_PreInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 143, execSubtract_PreInt );
+IMPLEMENT_FUNCTION( UObject, 143, execSubtract_PreInt );
 
-void UObject::execMultiply_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execMultiply_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMultiply_IntInt);
 
@@ -1342,9 +1415,9 @@ void UObject::execMultiply_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 144, execMultiply_IntInt );
+IMPLEMENT_FUNCTION( UObject, 144, execMultiply_IntInt );
 
-void UObject::execDivide_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execDivide_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDivide_IntInt);
 
@@ -1356,9 +1429,9 @@ void UObject::execDivide_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 145, execDivide_IntInt );
+IMPLEMENT_FUNCTION( UObject, 145, execDivide_IntInt );
 
-void UObject::execAdd_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execAdd_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAdd_IntInt);
 
@@ -1370,9 +1443,9 @@ void UObject::execAdd_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 146, execAdd_IntInt );
+IMPLEMENT_FUNCTION( UObject, 146, execAdd_IntInt );
 
-void UObject::execSubtract_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtract_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtract_IntInt);
 
@@ -1384,9 +1457,9 @@ void UObject::execSubtract_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 147, execSubtract_IntInt );
+IMPLEMENT_FUNCTION( UObject, 147, execSubtract_IntInt );
 
-void UObject::execLessLess_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execLessLess_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLessLess_IntInt);
 
@@ -1398,9 +1471,9 @@ void UObject::execLessLess_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 148, execLessLess_IntInt );
+IMPLEMENT_FUNCTION( UObject, 148, execLessLess_IntInt );
 
-void UObject::execGreaterGreater_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execGreaterGreater_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreaterGreater_IntInt);
 
@@ -1412,9 +1485,9 @@ void UObject::execGreaterGreater_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 149, execGreaterGreater_IntInt );
+IMPLEMENT_FUNCTION( UObject, 149, execGreaterGreater_IntInt );
 
-void UObject::execLess_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execLess_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLess_IntInt);
 
@@ -1426,9 +1499,9 @@ void UObject::execLess_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 150, execLess_IntInt );
+IMPLEMENT_FUNCTION( UObject, 150, execLess_IntInt );
 
-void UObject::execGreater_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execGreater_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreater_IntInt);
 
@@ -1440,9 +1513,9 @@ void UObject::execGreater_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 151, execGreater_IntInt );
+IMPLEMENT_FUNCTION( UObject, 151, execGreater_IntInt );
 
-void UObject::execLessEqual_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execLessEqual_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLessEqual_IntInt);
 
@@ -1454,9 +1527,9 @@ void UObject::execLessEqual_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 152, execLessEqual_IntInt );
+IMPLEMENT_FUNCTION( UObject, 152, execLessEqual_IntInt );
 
-void UObject::execGreaterEqual_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execGreaterEqual_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreaterEqual_IntInt);
 
@@ -1468,9 +1541,9 @@ void UObject::execGreaterEqual_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 153, execGreaterEqual_IntInt );
+IMPLEMENT_FUNCTION( UObject, 153, execGreaterEqual_IntInt );
 
-void UObject::execEqualEqual_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execEqualEqual_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEqualEqual_IntInt);
 
@@ -1482,9 +1555,9 @@ void UObject::execEqualEqual_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 154, execEqualEqual_IntInt );
+IMPLEMENT_FUNCTION( UObject, 154, execEqualEqual_IntInt );
 
-void UObject::execNotEqual_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execNotEqual_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNotEqual_IntInt);
 
@@ -1496,9 +1569,9 @@ void UObject::execNotEqual_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 155, execNotEqual_IntInt );
+IMPLEMENT_FUNCTION( UObject, 155, execNotEqual_IntInt );
 
-void UObject::execAnd_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execAnd_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAnd_IntInt);
 
@@ -1510,9 +1583,9 @@ void UObject::execAnd_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 156, execAnd_IntInt );
+IMPLEMENT_FUNCTION( UObject, 156, execAnd_IntInt );
 
-void UObject::execXor_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execXor_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execXor_IntInt);
 
@@ -1524,9 +1597,9 @@ void UObject::execXor_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 157, execXor_IntInt );
+IMPLEMENT_FUNCTION( UObject, 157, execXor_IntInt );
 
-void UObject::execOr_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execOr_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execOr_IntInt);
 
@@ -1538,9 +1611,9 @@ void UObject::execOr_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 158, execOr_IntInt );
+IMPLEMENT_FUNCTION( UObject, 158, execOr_IntInt );
 
-void UObject::execMultiplyEqual_IntFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execMultiplyEqual_IntFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMultiplyEqual_IntInt);
 
@@ -1548,13 +1621,13 @@ void UObject::execMultiplyEqual_IntFloat( FFrame& Stack, BYTE*& Result )
 	P_GET_FLOAT(B);
 	P_FINISH;
 
-	*(INT*)Result = (*A *= B);
+	*(INT*)Result = *A = (INT)(*A * B);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 159, execMultiplyEqual_IntFloat );
+IMPLEMENT_FUNCTION( UObject, 159, execMultiplyEqual_IntFloat );
 
-void UObject::execDivideEqual_IntFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execDivideEqual_IntFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDivideEqual_IntInt);
 
@@ -1562,13 +1635,13 @@ void UObject::execDivideEqual_IntFloat( FFrame& Stack, BYTE*& Result )
 	P_GET_FLOAT(B);
 	P_FINISH;
 
-	*(INT*)Result = (B ? *A /= B : 0);
+	*(INT*)Result = *A = (INT)(B ? *A/B : 0.f);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 160, execDivideEqual_IntFloat );
+IMPLEMENT_FUNCTION( UObject, 160, execDivideEqual_IntFloat );
 
-void UObject::execAddEqual_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execAddEqual_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddEqual_IntInt);
 
@@ -1580,9 +1653,9 @@ void UObject::execAddEqual_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 161, execAddEqual_IntInt );
+IMPLEMENT_FUNCTION( UObject, 161, execAddEqual_IntInt );
 
-void UObject::execSubtractEqual_IntInt( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractEqual_IntInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractEqual_IntInt);
 
@@ -1594,9 +1667,9 @@ void UObject::execSubtractEqual_IntInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 162, execSubtractEqual_IntInt );
+IMPLEMENT_FUNCTION( UObject, 162, execSubtractEqual_IntInt );
 
-void UObject::execAddAdd_PreInt( FFrame& Stack, BYTE*& Result )
+void UObject::execAddAdd_PreInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddAdd_PreInt);
 
@@ -1607,9 +1680,9 @@ void UObject::execAddAdd_PreInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 163, execAddAdd_PreInt );
+IMPLEMENT_FUNCTION( UObject, 163, execAddAdd_PreInt );
 
-void UObject::execSubtractSubtract_PreInt( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractSubtract_PreInt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractSubtract_PreInt);
 
@@ -1620,9 +1693,9 @@ void UObject::execSubtractSubtract_PreInt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC(UObject,  164, execSubtractSubtract_PreInt );
+IMPLEMENT_FUNCTION( UObject, 164, execSubtractSubtract_PreInt );
 
-void UObject::execAddAdd_Int( FFrame& Stack, BYTE*& Result )
+void UObject::execAddAdd_Int( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddAdd_Int);
 
@@ -1633,9 +1706,9 @@ void UObject::execAddAdd_Int( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 165, execAddAdd_Int );
+IMPLEMENT_FUNCTION( UObject, 165, execAddAdd_Int );
 
-void UObject::execSubtractSubtract_Int( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractSubtract_Int( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractSubtract_Int);
 
@@ -1646,9 +1719,9 @@ void UObject::execSubtractSubtract_Int( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 166, execSubtractSubtract_Int );
+IMPLEMENT_FUNCTION( UObject, 166, execSubtractSubtract_Int );
 
-void UObject::execRand( FFrame& Stack, BYTE*& Result )
+void UObject::execRand( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execRand);
 
@@ -1659,9 +1732,9 @@ void UObject::execRand( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 167, execRand );
+IMPLEMENT_FUNCTION( UObject, 167, execRand );
 
-void UObject::execMin( FFrame& Stack, BYTE*& Result )
+void UObject::execMin( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMin);
 
@@ -1673,9 +1746,9 @@ void UObject::execMin( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 249, execMin );
+IMPLEMENT_FUNCTION( UObject, 249, execMin );
 
-void UObject::execMax( FFrame& Stack, BYTE*& Result )
+void UObject::execMax( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMax);
 
@@ -1687,9 +1760,9 @@ void UObject::execMax( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 250, execMax );
+IMPLEMENT_FUNCTION( UObject, 250, execMax );
 
-void UObject::execClamp( FFrame& Stack, BYTE*& Result )
+void UObject::execClamp( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execClamp);
 
@@ -1702,13 +1775,13 @@ void UObject::execClamp( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 251, execClamp );
+IMPLEMENT_FUNCTION( UObject, 251, execClamp );
 
 ///////////////////////////////////
 // Float operators and functions //
 ///////////////////////////////////
 
-void UObject::execSubtract_PreFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtract_PreFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtract_PreFloat);
 
@@ -1719,9 +1792,9 @@ void UObject::execSubtract_PreFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 169, execSubtract_PreFloat );
+IMPLEMENT_FUNCTION( UObject, 169, execSubtract_PreFloat );
 
-void UObject::execMultiplyMultiply_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execMultiplyMultiply_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMultiplyMultiply_FloatFloat);
 
@@ -1733,9 +1806,9 @@ void UObject::execMultiplyMultiply_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 170, execMultiplyMultiply_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 170, execMultiplyMultiply_FloatFloat );
 
-void UObject::execMultiply_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execMultiply_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMultiply_FloatFloat);
 
@@ -1747,9 +1820,9 @@ void UObject::execMultiply_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 171, execMultiply_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 171, execMultiply_FloatFloat );
 
-void UObject::execDivide_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execDivide_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDivide_FloatFloat);
 
@@ -1761,9 +1834,9 @@ void UObject::execDivide_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 172, execDivide_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 172, execDivide_FloatFloat );
 
-void UObject::execPercent_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execPercent_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execPercent_FloatFloat);
 
@@ -1775,9 +1848,9 @@ void UObject::execPercent_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 173, execPercent_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 173, execPercent_FloatFloat );
 
-void UObject::execAdd_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execAdd_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAdd_FloatFloat);
 
@@ -1789,9 +1862,9 @@ void UObject::execAdd_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 174, execAdd_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 174, execAdd_FloatFloat );
 
-void UObject::execSubtract_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtract_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtract_FloatFloat);
 
@@ -1803,9 +1876,9 @@ void UObject::execSubtract_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 175, execSubtract_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 175, execSubtract_FloatFloat );
 
-void UObject::execLess_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execLess_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLess_FloatFloat);
 
@@ -1817,9 +1890,9 @@ void UObject::execLess_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 176, execLess_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 176, execLess_FloatFloat );
 
-void UObject::execGreater_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execGreater_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreater_FloatFloat);
 
@@ -1831,9 +1904,9 @@ void UObject::execGreater_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 177, execGreater_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 177, execGreater_FloatFloat );
 
-void UObject::execLessEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execLessEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLessEqual_FloatFloat);
 
@@ -1845,9 +1918,9 @@ void UObject::execLessEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 178, execLessEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 178, execLessEqual_FloatFloat );
 
-void UObject::execGreaterEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execGreaterEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreaterEqual_FloatFloat);
 
@@ -1859,9 +1932,9 @@ void UObject::execGreaterEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 179, execGreaterEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 179, execGreaterEqual_FloatFloat );
 
-void UObject::execEqualEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execEqualEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEqualEqual_FloatFloat);
 
@@ -1873,9 +1946,9 @@ void UObject::execEqualEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 180, execEqualEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 180, execEqualEqual_FloatFloat );
 
-void UObject::execNotEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execNotEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNotEqual_FloatFloat);
 
@@ -1887,9 +1960,9 @@ void UObject::execNotEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 181, execNotEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 181, execNotEqual_FloatFloat );
 
-void UObject::execComplementEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execComplementEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execComplementEqual_FloatFloat);
 
@@ -1901,9 +1974,9 @@ void UObject::execComplementEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 210, execComplementEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 210, execComplementEqual_FloatFloat );
 
-void UObject::execMultiplyEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execMultiplyEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMultiplyEqual_FloatFloat);
 
@@ -1915,9 +1988,9 @@ void UObject::execMultiplyEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 182, execMultiplyEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 182, execMultiplyEqual_FloatFloat );
 
-void UObject::execDivideEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execDivideEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDivideEqual_FloatFloat);
 
@@ -1929,9 +2002,9 @@ void UObject::execDivideEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 183, execDivideEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 183, execDivideEqual_FloatFloat );
 
-void UObject::execAddEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execAddEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAddEqual_FloatFloat);
 
@@ -1943,9 +2016,9 @@ void UObject::execAddEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 184, execAddEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 184, execAddEqual_FloatFloat );
 
-void UObject::execSubtractEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtractEqual_FloatFloat( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSubtractEqual_FloatFloat);
 
@@ -1957,9 +2030,9 @@ void UObject::execSubtractEqual_FloatFloat( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 185, execSubtractEqual_FloatFloat );
+IMPLEMENT_FUNCTION( UObject, 185, execSubtractEqual_FloatFloat );
 
-void UObject::execAbs( FFrame& Stack, BYTE*& Result )
+void UObject::execAbs( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAbs);
 
@@ -1970,9 +2043,9 @@ void UObject::execAbs( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 186, execAbs );
+IMPLEMENT_FUNCTION( UObject, 186, execAbs );
 
-void UObject::execSin( FFrame& Stack, BYTE*& Result )
+void UObject::execSin( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSin);
 
@@ -1983,9 +2056,9 @@ void UObject::execSin( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 187, execSin );
+IMPLEMENT_FUNCTION( UObject, 187, execSin );
 
-void UObject::execCos( FFrame& Stack, BYTE*& Result )
+void UObject::execCos( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execCos);
 
@@ -1996,9 +2069,9 @@ void UObject::execCos( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 188, execCos );
+IMPLEMENT_FUNCTION( UObject, 188, execCos );
 
-void UObject::execTan( FFrame& Stack, BYTE*& Result )
+void UObject::execTan( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execTan);
 
@@ -2009,9 +2082,9 @@ void UObject::execTan( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 189, execTan );
+IMPLEMENT_FUNCTION( UObject, 189, execTan );
 
-void UObject::execAtan( FFrame& Stack, BYTE*& Result )
+void UObject::execAtan( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAtan);
 
@@ -2022,9 +2095,9 @@ void UObject::execAtan( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 190, execAtan );
+IMPLEMENT_FUNCTION( UObject, 190, execAtan );
 
-void UObject::execExp( FFrame& Stack, BYTE*& Result )
+void UObject::execExp( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execExp);
 
@@ -2035,9 +2108,9 @@ void UObject::execExp( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 191, execExp );
+IMPLEMENT_FUNCTION( UObject, 191, execExp );
 
-void UObject::execLoge( FFrame& Stack, BYTE*& Result )
+void UObject::execLoge( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLoge);
 
@@ -2048,9 +2121,9 @@ void UObject::execLoge( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 192, execLoge );
+IMPLEMENT_FUNCTION( UObject, 192, execLoge );
 
-void UObject::execSqrt( FFrame& Stack, BYTE*& Result )
+void UObject::execSqrt( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSqrt);
 
@@ -2061,9 +2134,9 @@ void UObject::execSqrt( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 193, execSqrt );
+IMPLEMENT_FUNCTION( UObject, 193, execSqrt );
 
-void UObject::execSquare( FFrame& Stack, BYTE*& Result )
+void UObject::execSquare( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSquare);
 
@@ -2074,9 +2147,9 @@ void UObject::execSquare( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 194, execSquare );
+IMPLEMENT_FUNCTION( UObject, 194, execSquare );
 
-void UObject::execFRand( FFrame& Stack, BYTE*& Result )
+void UObject::execFRand( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFRand);
 
@@ -2086,9 +2159,9 @@ void UObject::execFRand( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 195, execFRand );
+IMPLEMENT_FUNCTION( UObject, 195, execFRand );
 
-void UObject::execFMin( FFrame& Stack, BYTE*& Result )
+void UObject::execFMin( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFMin);
 
@@ -2100,9 +2173,9 @@ void UObject::execFMin( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 244, execFMin );
+IMPLEMENT_FUNCTION( UObject, 244, execFMin );
 
-void UObject::execFMax( FFrame& Stack, BYTE*& Result )
+void UObject::execFMax( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFMax);
 
@@ -2114,9 +2187,9 @@ void UObject::execFMax( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 245, execFMax );
+IMPLEMENT_FUNCTION( UObject, 245, execFMax );
 
-void UObject::execFClamp( FFrame& Stack, BYTE*& Result )
+void UObject::execFClamp( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execFClamp);
 
@@ -2129,9 +2202,9 @@ void UObject::execFClamp( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 246, execFClamp );
+IMPLEMENT_FUNCTION( UObject, 246, execFClamp );
 
-void UObject::execLerp( FFrame& Stack, BYTE*& Result )
+void UObject::execLerp( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLerp);
 
@@ -2144,9 +2217,9 @@ void UObject::execLerp( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }	
-AUTOREGISTER_INTRINSIC( UObject, 247, execLerp );
+IMPLEMENT_FUNCTION( UObject, 247, execLerp );
 
-void UObject::execSmerp( FFrame& Stack, BYTE*& Result )
+void UObject::execSmerp( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSmerp);
 
@@ -2159,250 +2232,961 @@ void UObject::execSmerp( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 248, execSmerp );
+IMPLEMENT_FUNCTION( UObject, 248, execSmerp );
+
+void UObject::execRotationConst( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execRotationConst);
+	((FRotator*)Result)->Pitch = Stack.ReadInt();
+	((FRotator*)Result)->Yaw   = Stack.ReadInt();
+	((FRotator*)Result)->Roll  = Stack.ReadInt();
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_RotationConst, execRotationConst );
+
+void UObject::execVectorConst( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execVectorConst);
+	*(FVector*)Result = ReadScriptOperand<FVector>( Stack.Code );
+	Stack.Code += sizeof(FVector);
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_VectorConst, execVectorConst );
+
+/////////////////
+// Conversions //
+/////////////////
+
+void UObject::execStringToVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execStringToVector);
+	P_GET_STR(Str);
+
+	const TCHAR* Stream = *Str;
+	FVector Value(0,0,0);
+	Value.X = appAtof(Stream);
+	Stream = appStrchr(Stream,',');
+	if( Stream )
+	{
+		Value.Y = appAtof(++Stream);
+		Stream = appStrchr(Stream,',');
+		if( Stream )
+			Value.Z = appAtof(++Stream);
+	}
+	*(FVector*)Result = Value;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_StringToVector, execStringToVector );
+
+void UObject::execStringToRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execStringToRotator);
+	P_GET_STR(Str);
+
+	const TCHAR* Stream = *Str;
+	FRotator Rotation(0,0,0);
+	Rotation.Pitch = appAtoi(Stream);
+	Stream = appStrchr(Stream,',');
+	if( Stream )
+	{
+		Rotation.Yaw = appAtoi(++Stream);
+		Stream = appStrchr(Stream,',');
+		if( Stream )
+			Rotation.Roll = appAtoi(++Stream);
+	}
+	*(FRotator*)Result = Rotation;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_StringToRotator, execStringToRotator );
+
+void UObject::execVectorToBool( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execVectorToBool);
+	FVector V(0,0,0);
+	Stack.Step( Stack.Object, &V );
+	*(DWORD*)Result = V.IsZero() ? 0 : 1;
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_VectorToBool, execVectorToBool );
+
+void UObject::execVectorToString( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execVectorToString);
+	P_GET_VECTOR(V);
+	*(FString*)Result = FString::Printf( TEXT("%f,%f,%f"), V.X, V.Y, V.Z );
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_VectorToString, execVectorToString );
+
+void UObject::execVectorToRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execVectorToRotator);
+	FVector V(0,0,0);
+	Stack.Step( Stack.Object, &V );
+	*(FRotator*)Result = V.Rotation();
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_VectorToRotator, execVectorToRotator );
+
+void UObject::execRotatorToBool( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execRotatorToBool);
+	FRotator R(0,0,0);
+	Stack.Step( Stack.Object, &R );
+	*(DWORD*)Result = R.IsZero() ? 0 : 1;
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_RotatorToBool, execRotatorToBool );
+
+void UObject::execRotatorToVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execRotatorToVector);
+	FRotator R(0,0,0);
+	Stack.Step( Stack.Object, &R );
+	*(FVector*)Result = R.Vector();
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_RotatorToVector, execRotatorToVector );
+
+void UObject::execRotatorToString( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execRotatorToString);
+	P_GET_ROTATOR(R);
+	*(FString*)Result = FString::Printf( TEXT("%i,%i,%i"), R.Pitch&65535, R.Yaw&65535, R.Roll&65535 );
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_RotatorToString, execRotatorToString );
 
 ////////////////////////////////////
-// String operators and functions //
+// Vector operators and functions //
 ////////////////////////////////////
 
-void UObject::execConcat_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execSubtract_PreVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execSubtract_PreVector);
+
+	P_GET_VECTOR(A);
+	P_FINISH;
+
+	*(FVector*)Result = -A;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 83, execSubtract_PreVector );
+
+void UObject::execMultiply_VectorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiply_VectorFloat);
+
+	P_GET_VECTOR(A);
+	P_GET_FLOAT (B);
+	P_FINISH;
+
+	*(FVector*)Result = A*B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 84, execMultiply_VectorFloat );
+
+void UObject::execMultiply_FloatVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiply_FloatVector);
+
+	P_GET_FLOAT (A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A*B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 85, execMultiply_FloatVector );
+
+void UObject::execMultiply_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiply_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A*B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 296, execMultiply_VectorVector );
+
+void UObject::execDivide_VectorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execDivide_VectorFloat);
+
+	P_GET_VECTOR(A);
+	P_GET_FLOAT (B);
+	P_FINISH;
+
+	*(FVector*)Result = A/B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 86, execDivide_VectorFloat );
+
+void UObject::execAdd_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execAdd_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A+B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 87, execAdd_VectorVector );
+
+void UObject::execSubtract_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execSubtract_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A-B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 88, execSubtract_VectorVector );
+
+void UObject::execLessLess_VectorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execLessLess_VectorRotator);
+
+	P_GET_VECTOR(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A.TransformVectorBy(GMath.UnitCoords / B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 275, execLessLess_VectorRotator );
+
+void UObject::execGreaterGreater_VectorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execGreaterGreater_VectorRotator);
+
+	P_GET_VECTOR(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A.TransformVectorBy(GMath.UnitCoords * B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 276, execGreaterGreater_VectorRotator );
+
+void UObject::execEqualEqual_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execEqualEqual_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(DWORD*)Result = A.X==B.X && A.Y==B.Y && A.Z==B.Z;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 89, execEqualEqual_VectorVector );
+
+void UObject::execNotEqual_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execNotEqual_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(DWORD*)Result = A.X!=B.X || A.Y!=B.Y || A.Z!=B.Z;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 90, execNotEqual_VectorVector );
+
+void UObject::execDot_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execDot_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FLOAT*)Result = A|B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 91, execDot_VectorVector );
+
+void UObject::execCross_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execCross_VectorVector);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = A^B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 92, execCross_VectorVector );
+
+void UObject::execMultiplyEqual_VectorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiplyEqual_VectorFloat);
+
+	P_GET_VECTOR_REF(A);
+	P_GET_FLOAT(B);
+	P_FINISH;
+
+	*(FVector*)Result = (*A *= B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 93, execMultiplyEqual_VectorFloat );
+
+void UObject::execMultiplyEqual_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiplyEqual_VectorVector);
+
+	P_GET_VECTOR_REF(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = (*A *= B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 297, execMultiplyEqual_VectorVector );
+
+void UObject::execDivideEqual_VectorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execDivideEqual_VectorFloat);
+
+	P_GET_VECTOR_REF(A);
+	P_GET_FLOAT(B);
+	P_FINISH;
+
+	*(FVector*)Result = (*A /= B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 94, execDivideEqual_VectorFloat );
+
+void UObject::execAddEqual_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execAddEqual_VectorVector);
+
+	P_GET_VECTOR_REF(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = (*A += B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 95, execAddEqual_VectorVector );
+
+void UObject::execSubtractEqual_VectorVector( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execSubtractEqual_VectorVector);
+
+	P_GET_VECTOR_REF(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	*(FVector*)Result = (*A -= B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 96, execSubtractEqual_VectorVector );
+
+void UObject::execVSize( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execVSize);
+
+	P_GET_VECTOR(A);
+	P_FINISH;
+
+	*(FLOAT*)Result = A.Size();
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 97, execVSize );
+
+void UObject::execNormal( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execNormal);
+
+	P_GET_VECTOR(A);
+	P_FINISH;
+
+	*(FVector*)Result = A.SafeNormal();
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 0x80 + 98, execNormal );
+
+void UObject::execInvert( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execInvert);
+
+	P_GET_VECTOR_REF(X);
+	P_GET_VECTOR_REF(Y);
+	P_GET_VECTOR_REF(Z);
+	P_FINISH;
+
+	FCoords Temp = FCoords( FVector(0,0,0), *X, *Y, *Z ).Inverse();
+	*X           = Temp.XAxis;
+	*Y           = Temp.YAxis;
+	*Z           = Temp.ZAxis;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 0x80 + 99, execInvert );
+
+void UObject::execVRand( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execVRand);
+	P_FINISH;
+	*((FVector*)Result) = VRand();
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 0x80 + 124, execVRand );
+
+void UObject::execRotRand( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execRotRand);
+	P_GET_UBOOL_OPTX(bRoll, 0);
+	P_FINISH;
+
+	FRotator RRot;
+	RRot.Yaw = ((2 * appRand()) % 65535);
+	RRot.Pitch = ((2 * appRand()) % 65535);
+	if ( bRoll )
+		RRot.Roll = ((2 * appRand()) % 65535);
+	else
+		RRot.Roll = 0;
+	*((FRotator*)Result) = RRot;
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 320, execRotRand );
+
+void UObject::execMirrorVectorByNormal( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMirrorVectorByNormal);
+
+	P_GET_VECTOR(A);
+	P_GET_VECTOR(B);
+	P_FINISH;
+
+	B = B.SafeNormal();
+	*(FVector*)Result = A - 2.f * B * (B | A);
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 300, execMirrorVectorByNormal );
+
+//////////////////////////////////////
+// Rotation operators and functions //
+//////////////////////////////////////
+
+void UObject::execEqualEqual_RotatorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execEqualEqual_RotatorRotator);
+
+	P_GET_ROTATOR(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(DWORD*)Result = A.Pitch==B.Pitch && A.Yaw==B.Yaw && A.Roll==B.Roll;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 14, execEqualEqual_RotatorRotator );
+
+void UObject::execNotEqual_RotatorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execNotEqual_RotatorRotator);
+
+	P_GET_ROTATOR(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(DWORD*)Result = A.Pitch!=B.Pitch || A.Yaw!=B.Yaw || A.Roll!=B.Roll;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 0x80 + 75, execNotEqual_RotatorRotator );
+
+void UObject::execMultiply_RotatorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiply_RotatorFloat);
+
+	P_GET_ROTATOR(A);
+	P_GET_FLOAT(B);
+	P_FINISH;
+
+	*(FRotator*)Result = A * B;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 287, execMultiply_RotatorFloat );
+
+void UObject::execMultiply_FloatRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiply_FloatRotator);
+
+	P_GET_FLOAT(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FRotator*)Result = B * A;
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 288, execMultiply_FloatRotator );
+
+void UObject::execDivide_RotatorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execDivide_RotatorFloat);
+
+	P_GET_ROTATOR(A);
+	P_GET_FLOAT(B);
+	P_FINISH;
+
+	*(FRotator*)Result = A * (1.0/B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 289, execDivide_RotatorFloat );
+
+void UObject::execMultiplyEqual_RotatorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execMultiplyEqual_RotatorFloat);
+
+	P_GET_ROTATOR_REF(A);
+	P_GET_FLOAT(B);
+	P_FINISH;
+
+	*(FRotator*)Result = (*A *= B);
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 290, execMultiplyEqual_RotatorFloat );
+
+void UObject::execDivideEqual_RotatorFloat( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execDivideEqual_RotatorFloat);
+
+	P_GET_ROTATOR_REF(A);
+	P_GET_FLOAT(B);
+	P_FINISH;
+
+	*(FRotator*)Result = (*A *= (1.0/B));
+
+	unguardexecSlow;
+}	
+IMPLEMENT_FUNCTION( UObject, 291, execDivideEqual_RotatorFloat );
+
+void UObject::execAdd_RotatorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execAdd_RotatorRotator);
+
+	P_GET_ROTATOR(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FRotator*)Result = A + B;
+
+	unguardSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 316, execAdd_RotatorRotator );
+
+void UObject::execSubtract_RotatorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execSubtract_RotatorRotator);
+
+	P_GET_ROTATOR(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FRotator*)Result = A - B;
+
+	unguardSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 317, execSubtract_RotatorRotator );
+
+void UObject::execAddEqual_RotatorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execAddEqual_RotatorRotator);
+
+	P_GET_ROTATOR_REF(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FRotator*)Result = (*A += B);
+
+	unguardSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 318, execAddEqual_RotatorRotator );
+
+void UObject::execSubtractEqual_RotatorRotator( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execSubtractEqual_RotatorRotator);
+
+	P_GET_ROTATOR_REF(A);
+	P_GET_ROTATOR(B);
+	P_FINISH;
+
+	*(FRotator*)Result = (*A -= B);
+
+	unguardSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 319, execSubtractEqual_RotatorRotator );
+
+void UObject::execGetAxes( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execGetAxes);
+
+	P_GET_ROTATOR(A);
+	P_GET_VECTOR_REF(X);
+	P_GET_VECTOR_REF(Y);
+	P_GET_VECTOR_REF(Z);
+	P_FINISH;
+
+	FCoords Coords = GMath.UnitCoords / A;
+	*X = Coords.XAxis;
+	*Y = Coords.YAxis;
+	*Z = Coords.ZAxis;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 0x80 + 101, execGetAxes );
+
+void UObject::execGetUnAxes( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execGetUnAxes);
+
+	P_GET_ROTATOR(A);
+	P_GET_VECTOR_REF(X);
+	P_GET_VECTOR_REF(Y);
+	P_GET_VECTOR_REF(Z);
+	P_FINISH;
+
+	FCoords Coords = GMath.UnitCoords * A;
+	*X = Coords.XAxis;
+	*Y = Coords.YAxis;
+	*Z = Coords.ZAxis;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 0x80 + 102, execGetUnAxes );
+
+void UObject::execOrthoRotation( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execOrthoRotation);
+
+	P_GET_VECTOR(X);
+	P_GET_VECTOR(Y);
+	P_GET_VECTOR(Z);
+	P_FINISH;
+
+	FCoords Coords( FVector(0,0,0), X, Y, Z );
+	*(FRotator*)Result = Coords.OrthoRotation();
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execOrthoRotation );
+
+void UObject::execNormalize( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execNormalize);
+
+	P_GET_ROTATOR(Rot);
+	P_FINISH;
+
+	Rot.Pitch = Rot.Pitch & 0xFFFF; if( Rot.Pitch > 32767 ) Rot.Pitch -= 0x10000;
+	Rot.Roll  = Rot.Roll  & 0xFFFF; if( Rot.Roll  > 32767 )	Rot.Roll  -= 0x10000;
+	Rot.Yaw   = Rot.Yaw   & 0xFFFF; if( Rot.Yaw   > 32767 )	Rot.Yaw   -= 0x10000;
+	*(FRotator*)Result = Rot;
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execNormalize );
+
+////////////////////////////////////
+// Str operators and functions //
+////////////////////////////////////
+
+void UObject::execEatString( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execEatString);
+
+	// Call function returning a string, then discard the result.
+	FString String;
+	Stack.Step( this, &String );
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_EatString, execEatString );
+
+void UObject::execConcat_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execConcat_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	INT Size = appStrlen(A);
-	appStrcpy((char*)Result,A);
-	appStrncpy((char*)Result + Size, B, MAX_STRING_CONST_SIZE - Size);
+	*(FString*)Result = (A+B);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 228, execConcat_StringString );
+IMPLEMENT_FUNCTION( UObject, 112, execConcat_StringString );
 
-void UObject::execLess_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execAt_StringString( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execAt_StringString);
+
+	P_GET_STR(A);
+	P_GET_STR(B);
+	P_FINISH;
+
+	*(FString*)Result = (A+TEXT(" ")+B);
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, 168, execAt_StringString );
+
+void UObject::execLess_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLess_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStrcmp(A,B) < 0;
+	*(DWORD*)Result = appStrcmp(*A,*B)<0;;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 197, execLess_StringString );
+IMPLEMENT_FUNCTION( UObject, 115, execLess_StringString );
 
-void UObject::execGreater_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execGreater_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreater_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStrcmp(A,B) > 0;
+	*(DWORD*)Result = appStrcmp(*A,*B)>0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 198, execGreater_StringString );
+IMPLEMENT_FUNCTION( UObject, 116, execGreater_StringString );
 
-void UObject::execLessEqual_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execLessEqual_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLessEqual_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStrcmp(A,B) <= 0;
+	*(DWORD*)Result = appStrcmp(*A,*B)<=0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 199, execLessEqual_StringString );
+IMPLEMENT_FUNCTION( UObject, 120, execLessEqual_StringString );
 
-void UObject::execGreaterEqual_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execGreaterEqual_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGreaterEqual_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStrcmp(A,B) >= 0;
+	*(DWORD*)Result = appStrcmp(*A,*B)>=0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 200, execGreaterEqual_StringString );
+IMPLEMENT_FUNCTION( UObject, 121, execGreaterEqual_StringString );
 
-void UObject::execEqualEqual_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execEqualEqual_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEqualEqual_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStrcmp(A,B) == 0;
+	*(DWORD*)Result = appStrcmp(*A,*B)==0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 201, execEqualEqual_StringString );
+IMPLEMENT_FUNCTION( UObject, 122, execEqualEqual_StringString );
 
-void UObject::execNotEqual_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execNotEqual_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNotEqual_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStrcmp(A,B) != 0;
+	*(DWORD*)Result = appStrcmp(*A,*B)!=0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 202, execNotEqual_StringString );
+IMPLEMENT_FUNCTION( UObject, 123, execNotEqual_StringString );
 
-void UObject::execComplementEqual_StringString( FFrame& Stack, BYTE*& Result )
+void UObject::execComplementEqual_StringString( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execComplementEqual_StringString);
 
-	P_GET_STRING(A);
-	P_GET_STRING(B);
+	P_GET_STR(A);
+	P_GET_STR(B);
 	P_FINISH;
 
-	*(DWORD*)Result = appStricmp(A,B) == 0;
+	*(DWORD*)Result = appStricmp(*A,*B)==0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 168, execComplementEqual_StringString );
+IMPLEMENT_FUNCTION( UObject, 124, execComplementEqual_StringString );
 
-void UObject::execLen( FFrame& Stack, BYTE*& Result )
+void UObject::execLen( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLen);
 
-	P_GET_STRING(S);
+	P_GET_STR(S);
 	P_FINISH;
 
-	*(INT*)Result = appStrlen(S);
+	*(INT*)Result = S.Len();
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 204, execLen );
+IMPLEMENT_FUNCTION( UObject, 125, execLen );
 
-void UObject::execInStr( FFrame& Stack, BYTE*& Result )
+void UObject::execInStr( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execInStr);
 
-	P_GET_STRING(S);
-	P_GET_STRING(A);
+	P_GET_STR(S);
+	P_GET_STR(A);
 	P_FINISH;
 
-	CHAR *Ptr = appStrstr(S,A);
-	*(INT*)Result = Ptr ? Ptr - S : -1;
+	*(INT*)Result = S.InStr(A);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 205, execInStr );
+IMPLEMENT_FUNCTION( UObject, 126, execInStr );
 
-void UObject::execMid( FFrame& Stack, BYTE*& Result )
+void UObject::execMid( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execMid);
 
-	P_GET_STRING(A);
+	P_GET_STR(A);
 	P_GET_INT(I);
-	P_GET_INT_OPT(C,65535);
+	P_GET_INT_OPTX(C,65535);
 	P_FINISH;
 
-	if( I < 0 ) C += I;
-	I = Clamp( I, 0, (int)appStrlen(A) );
-	C = Clamp( C, 0, (int)appStrlen(A)-I );
-	appStrncpy( (char*)Result, A + I, C+1 );
+	*(FString*)Result = A.Mid(I,C);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 206, execMid );
+IMPLEMENT_FUNCTION( UObject, 127, execMid );
 
-void UObject::execLeft( FFrame& Stack, BYTE*& Result )
+void UObject::execLeft( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLeft);
 
-	P_GET_STRING(A);
+	P_GET_STR(A);
 	P_GET_INT(N);
 	P_FINISH;
 
-	N = Clamp( N, 0, appStrlen(A) );
-	appStrncpy( (char*)Result, A, N+1 );
+	*(FString*)Result = A.Left(N);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 207, execLeft );
+IMPLEMENT_FUNCTION( UObject, 128, execLeft );
 
-void UObject::execRight( FFrame& Stack, BYTE*& Result )
+void UObject::execRight( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execRight);
 
-	P_GET_STRING(A);
+	P_GET_STR(A);
 	P_GET_INT(N);
 	P_FINISH;
 
-	N = Clamp( appStrlen(A) - N, 0, appStrlen(A) );
-	appStrcpy( (char*)Result, A + N );
+	*(FString*)Result = A.Right(N);
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 208, execRight );
+IMPLEMENT_FUNCTION( UObject, 234, execRight );
 
-void UObject::execCaps( FFrame& Stack, BYTE*& Result )
+void UObject::execCaps( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execCaps);
 
-	P_GET_STRING(A);
+	P_GET_STR(A);
 	P_FINISH;
 
-	int i;
-	for( i=0; A[i]; i++ )
-		Result[i] = appToUpper(A[i]);
-	Result[i]=0;
+	*(FString*)Result = A.Caps();
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 209, execCaps );
+IMPLEMENT_FUNCTION( UObject, 235, execCaps );
 
-void UObject::execChr( FFrame& Stack, BYTE*& Result )
+void UObject::execChr( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execChr);
 
 	P_GET_INT(i);
 	P_FINISH;
 
-	((char*)Result)[0] = i;
-	((char*)Result)[1] = 0;
+	TCHAR Temp[2];
+	Temp[0] = i;
+	Temp[1] = 0;
+	*(FString*)Result = Temp;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execChr );
+IMPLEMENT_FUNCTION( UObject, 236, execChr );
 
-void UObject::execAsc( FFrame& Stack, BYTE*& Result )
+void UObject::execAsc( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execAsc);
 
-	P_GET_STRING(S);
+	P_GET_STR(S);
 	P_FINISH;
 
-	*(INT*)Result = S[0];	
+	*(INT*)Result = **S;	
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execAsc );
+IMPLEMENT_FUNCTION( UObject, 237, execAsc );
 
-////////////////////////////////////////////
-// Intrinsic name operators and functions //
-////////////////////////////////////////////
+/////////////////////////////////////////
+// Native name operators and functions //
+/////////////////////////////////////////
 
-void UObject::execEqualEqual_NameName( FFrame& Stack, BYTE*& Result )
+void UObject::execEqualEqual_NameName( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEqualEqual_NameName);
 
@@ -2414,9 +3198,9 @@ void UObject::execEqualEqual_NameName( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 254, execEqualEqual_NameName );
+IMPLEMENT_FUNCTION( UObject, 254, execEqualEqual_NameName );
 
-void UObject::execNotEqual_NameName( FFrame& Stack, BYTE*& Result )
+void UObject::execNotEqual_NameName( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNotEqual_NameName);
 
@@ -2428,13 +3212,13 @@ void UObject::execNotEqual_NameName( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 255, execNotEqual_NameName );
+IMPLEMENT_FUNCTION( UObject, 255, execNotEqual_NameName );
 
 ////////////////////////////////////
 // Object operators and functions //
 ////////////////////////////////////
 
-void UObject::execEqualEqual_ObjectObject( FFrame& Stack, BYTE*& Result )
+void UObject::execEqualEqual_ObjectObject( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEqualEqual_ObjectObject);
 
@@ -2446,9 +3230,9 @@ void UObject::execEqualEqual_ObjectObject( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 114, execEqualEqual_ObjectObject );
+IMPLEMENT_FUNCTION( UObject, 114, execEqualEqual_ObjectObject );
 
-void UObject::execNotEqual_ObjectObject( FFrame& Stack, BYTE*& Result )
+void UObject::execNotEqual_ObjectObject( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execNotEqual_ObjectObject);
 
@@ -2460,90 +3244,118 @@ void UObject::execNotEqual_ObjectObject( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 119, execNotEqual_ObjectObject );
+IMPLEMENT_FUNCTION( UObject, 119, execNotEqual_ObjectObject );
 
 /////////////////////////////
 // Log and error functions //
 /////////////////////////////
 
-void UObject::execLog( FFrame& Stack, BYTE*& Result )
+void UObject::execLog( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLog);
 
-	P_GET_STRING(S);
-	P_GET_NAME_OPT(N,NAME_ScriptLog);
+	P_GET_STR(S);
+	P_GET_NAME_OPTX(N,NAME_ScriptLog);
 	P_FINISH;
 
-	debugf( (EName)N.GetIndex(), "%s", S );
+	debugf( (EName)N.GetIndex(), TEXT("%s"), *S );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 231, execLog );
+IMPLEMENT_FUNCTION( UObject, 231, execLog );
 
-void UObject::execWarn( FFrame& Stack, BYTE*& Result )
+void UObject::execWarn( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execWarn);
 
-	P_GET_STRING(S);
+	P_GET_STR(S);
 	P_FINISH;
 
-	Stack.ScriptWarn( 0, "%s", S );
+	Stack.Logf( TEXT("%s"), *S );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 232, execWarn );
+IMPLEMENT_FUNCTION( UObject, 232, execWarn );
 
-void UObject::execLocalize( FFrame& Stack, BYTE*& Result )
+void UObject::execLocalize( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execLocalize);
 
-	P_GET_NAME(SectionName);
-	P_GET_NAME(KeyName);
-	P_GET_NAME(PackageName);
+	P_GET_STR(SectionName);
+	P_GET_STR(KeyName);
+	P_GET_STR(PackageName);
 	P_FINISH;
 
-	appStrcpy( (char*)Result, Localize( *SectionName, *KeyName, *PackageName ) );
+	*(FString*)Result = Localize( *SectionName, *KeyName, *PackageName );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execLocalize );
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execLocalize );
 
-/////////////////////
-// High intrinsics //
-/////////////////////
+//////////////////
+// High natives //
+//////////////////
 
-#define HIGH_INTRINSIC(n) \
-	void UObject::execHighIntrinsic##n( FFrame& Stack, BYTE*& Result ) \
-	{ \
-		guardSlow(UObject::execHighIntrinsic##n); \
-		BYTE B = *Stack.Code++; \
-		(this->*GIntrinsics[ n*0x100 + B ])( Stack, Result ); \
-		unguardexecSlow; \
-	} \
-	AUTOREGISTER_INTRINSIC( UObject, 0x60 + n, execHighIntrinsic##n );
+#define HIGH_NATIVE(n) \
+void UObject::execHighNative##n( FFrame& Stack, RESULT_DECL ) \
+{ \
+	guardSlow(UObject::execHighNative##n); \
+	BYTE B = *Stack.Code++; \
+	(this->*GNatives[ n*0x100 + B ])( Stack, Result ); \
+	unguardexecSlow; \
+} \
+IMPLEMENT_FUNCTION( UObject, 0x60 + n, execHighNative##n );
 
-HIGH_INTRINSIC(0);
-HIGH_INTRINSIC(1);
-HIGH_INTRINSIC(2);
-HIGH_INTRINSIC(3);
-HIGH_INTRINSIC(4);
-HIGH_INTRINSIC(5);
-HIGH_INTRINSIC(6);
-HIGH_INTRINSIC(7);
-HIGH_INTRINSIC(8);
-HIGH_INTRINSIC(9);
-HIGH_INTRINSIC(10);
-HIGH_INTRINSIC(11);
-HIGH_INTRINSIC(12);
-HIGH_INTRINSIC(13);
-HIGH_INTRINSIC(14);
-HIGH_INTRINSIC(15);
+HIGH_NATIVE(0);
+HIGH_NATIVE(1);
+HIGH_NATIVE(2);
+HIGH_NATIVE(3);
+HIGH_NATIVE(4);
+HIGH_NATIVE(5);
+HIGH_NATIVE(6);
+HIGH_NATIVE(7);
+HIGH_NATIVE(8);
+HIGH_NATIVE(9);
+HIGH_NATIVE(10);
+HIGH_NATIVE(11);
+HIGH_NATIVE(12);
+HIGH_NATIVE(13);
+HIGH_NATIVE(14);
+HIGH_NATIVE(15);
+#undef HIGH_NATIVE
+
+/////////////////////////
+// Object construction //
+/////////////////////////
+
+void UObject::execNew( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execNew);
+
+	// Get parameters.
+	P_GET_OBJECT_OPTX(UObject,Outer,GetIndex()!=INDEX_NONE ? this : NULL);
+	P_GET_NAME_OPTX(Name,NAME_None);
+	P_GET_INT_OPTX(Flags,0);
+	P_GET_OBJECT_OPTX(UClass,Cls,NULL);
+
+	// Validate parameters.
+	if( Flags & ~RF_ScriptMask )
+		Stack.Logf( TEXT("new: Flags %08X not allowed"), Flags & ~RF_ScriptMask );
+
+	// Construct new object.
+	if( !Outer )
+		Outer = GetTransientPackage();
+	*(UObject**)Result = StaticConstructObject( Cls, Outer, Name, Flags&RF_ScriptMask, NULL, &Stack );
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UObject, EX_New, execNew );
 
 /////////////////////////////
 // Class related functions //
 /////////////////////////////
 
-void UObject::execClassIsChildOf( FFrame& Stack, BYTE*& Result )
+void UObject::execClassIsChildOf( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execClassIsChildOf);
 
@@ -2555,20 +3367,20 @@ void UObject::execClassIsChildOf( FFrame& Stack, BYTE*& Result )
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 258, execClassIsChildOf );
+IMPLEMENT_FUNCTION( UObject, 258, execClassIsChildOf );
 
 ///////////////////////////////
 // State and label functions //
 ///////////////////////////////
 
-void UObject::execGotoState( FFrame& Stack, BYTE*& Result )
+void UObject::execGotoState( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGotoState);
 
 	// Get parameters.
-	FName CurrentStateName = MainFrame->StateNode!=Class ? MainFrame->StateNode->GetFName() : NAME_None;
-	P_GET_NAME_OPT( S, CurrentStateName );
-	P_GET_NAME_OPT( L, NAME_None );
+	FName CurrentStateName = (StateFrame && StateFrame->StateNode!=Class) ? StateFrame->StateNode->GetFName() : NAME_None;
+	P_GET_NAME_OPTX( S, CurrentStateName );
+	P_GET_NAME_OPTX( L, NAME_None );
 	P_FINISH;
 
 	// Go to the state.
@@ -2581,13 +3393,13 @@ void UObject::execGotoState( FFrame& Stack, BYTE*& Result )
 	{
 		// Now go to the label.
 		if( !GotoLabel( L==NAME_None ? NAME_Begin : L ) && L!=NAME_None )
-			Stack.ScriptWarn( 0, "GotoState (%s %s): Label not found", *S, *L );
+			Stack.Logf( TEXT("GotoState (%s %s): Label not found"), *S, *L );
 	}
 	else if( Result==GOTOSTATE_NotFound )
 	{
 		// Warning.
 		if( S!=NAME_None && S!=NAME_Auto )
-			Stack.ScriptWarn( 0, "GotoState (%s %s): State not found", *S, *L );
+			Stack.Logf( TEXT("GotoState (%s %s): State not found"), *S, *L );
 	}
 	else
 	{
@@ -2595,106 +3407,112 @@ void UObject::execGotoState( FFrame& Stack, BYTE*& Result )
 	}
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 113, execGotoState );
+IMPLEMENT_FUNCTION( UObject, 113, execGotoState );
 
-void UObject::execEnable( FFrame& Stack, BYTE*& Result )
+void UObject::execEnable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execEnable);
 
 	P_GET_NAME(N);
-	if( N.GetIndex()>=NAME_PROBEMIN && N.GetIndex()<NAME_PROBEMAX && GetMainFrame() )
+	if( N.GetIndex()>=NAME_PROBEMIN && N.GetIndex()<NAME_PROBEMAX && StateFrame )
 	{
-		QWORD BaseProbeMask = (GetMainFrame()->StateNode->ProbeMask | GetClass()->ProbeMask) & GetMainFrame()->StateNode->IgnoreMask;
-		GetMainFrame()->ProbeMask |= (BaseProbeMask & ((QWORD)1<<(N.GetIndex()-NAME_PROBEMIN)));
+		QWORD BaseProbeMask = (GetStateFrame()->StateNode->ProbeMask | GetClass()->ProbeMask) & GetStateFrame()->StateNode->IgnoreMask;
+		GetStateFrame()->ProbeMask |= (BaseProbeMask & ((QWORD)1<<(N.GetIndex()-NAME_PROBEMIN)));
 	}
-	else Stack.ScriptWarn( 0, "Enable: '%s' is not a probe function", *N );
+	else Stack.Logf( TEXT("Enable: '%s' is not a probe function"), *N );
 	P_FINISH;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 117, execEnable );
+IMPLEMENT_FUNCTION( UObject, 117, execEnable );
 
-void UObject::execDisable( FFrame& Stack, BYTE*& Result )
+void UObject::execDisable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDiable);
 
 	P_GET_NAME(N);
 	P_FINISH;
 
-	if( N.GetIndex()>=NAME_PROBEMIN && N.GetIndex()<NAME_PROBEMAX && GetMainFrame() )
-		GetMainFrame()->ProbeMask &= ~((QWORD)1<<(N.GetIndex()-NAME_PROBEMIN));
+	if( N.GetIndex()>=NAME_PROBEMIN && N.GetIndex()<NAME_PROBEMAX && StateFrame )
+		GetStateFrame()->ProbeMask &= ~((QWORD)1<<(N.GetIndex()-NAME_PROBEMIN));
 	else
-		Stack.ScriptWarn( 0, "Enable: '%s' is not a probe function", *N );
+		Stack.Logf( TEXT("Enable: '%s' is not a probe function"), *N );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 118, execDisable );
+IMPLEMENT_FUNCTION( UObject, 118, execDisable );
 
 ///////////////////
 // Property text //
 ///////////////////
 
-void UObject::execGetPropertyText( FFrame& Stack, BYTE*& Result )
+void UObject::execGetPropertyText( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGetPropertyText);
 
-	P_GET_STRING(PropName);
+	P_GET_STR(PropName);
 	P_FINISH;
 
-	*(char*)Result = 0;
-	UField* Field;
-	for( Field=GetClass()->Children; Field; Field=Field->Next )
-		if( appStricmp( Field->GetName(), PropName )==0 )
-			break;
-	UProperty* Property = Cast<UProperty>( Field );
+	UProperty* Property=FindField<UProperty>( Class, *PropName );
 	if( Property && (Property->GetFlags() & RF_Public) )
-		Property->ExportText( 0, (char*)Result, (BYTE*)this, (BYTE*)this, 1 );
+	{
+		TCHAR Temp[1024]=TEXT("");//!!
+		Property->ExportText( 0, Temp, (BYTE*)this, (BYTE*)this, PPF_Localized );
+		*(FString*)Result = Temp;
+	}
+	else *(FString*)Result = TEXT("");
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execGetPropertyText );
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execGetPropertyText );
 
-void UObject::execSetPropertyText( FFrame& Stack, BYTE*& Result )
+void UObject::execSetPropertyText( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execSetPropertyText);
 
-	P_GET_STRING(PropName);
-	P_GET_STRING(PropValue);
+	P_GET_STR(PropName);
+	P_GET_STR(PropValue);
 	P_FINISH;
-	UField* Field;
-	for( Field=GetClass()->Children; Field; Field=Field->Next )
-		if( appStricmp( Field->GetName(), PropName )==0 )
-			break;
-	UProperty* Property = Cast<UProperty>( Field );
+
+	UProperty* Property=FindField<UProperty>( Class, *PropName );
 	if
 	(	(Property)
 	&&	(Property->GetFlags() & RF_Public)
 	&&	!(Property->PropertyFlags & CPF_Const) )
-		Property->ImportText( PropValue, (BYTE*)this + Property->Offset, 1 );
+		Property->ImportText( *PropValue, (BYTE*)this + Property->Offset, PPF_Localized );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execSetPropertyText );
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execSetPropertyText );
 
-void UObject::execSaveConfig( FFrame& Stack, BYTE*& Result )
+void UObject::execSaveConfig( FFrame& Stack, RESULT_DECL )
 {
 	guard(UObject::execSaveConfig);
 	P_FINISH;
 	SaveConfig();
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( UObject, 536, execSaveConfig);
+IMPLEMENT_FUNCTION( UObject, 536, execSaveConfig);
 
-void UObject::execResetConfig( FFrame& Stack, BYTE*& Result )
+void UObject::execStaticSaveConfig( FFrame& Stack, RESULT_DECL )
+{
+	guard(UObject::execStaticSaveConfig);
+	P_FINISH;
+	Class->GetDefaultObject()->SaveConfig();
+	unguard;
+}
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execStaticSaveConfig);
+
+void UObject::execResetConfig( FFrame& Stack, RESULT_DECL )
 {
 	guard(UObject::execResetConfig);
 	P_FINISH;
-	GObj.ResetConfig(GetClass());
+	ResetConfig(GetClass());
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( UObject, 543, execResetConfig);
+IMPLEMENT_FUNCTION( UObject, 543, execResetConfig);
 
-void UObject::execGetEnum( FFrame& Stack, BYTE*& Result )
+void UObject::execGetEnum( FFrame& Stack, RESULT_DECL )
 {
 	guard(UObject::execGetEnum);
 
@@ -2708,78 +3526,96 @@ void UObject::execGetEnum( FFrame& Stack, BYTE*& Result )
 
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execGetEnum);
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execGetEnum);
 
-void UObject::execDynamicLoadObject( FFrame& Stack, BYTE*& Result )
+void UObject::execDynamicLoadObject( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execDynamicLoadObject);
 
-	P_GET_STRING(Name);
+	P_GET_STR(Name);
 	P_GET_OBJECT(UClass,Class);
+	P_GET_UBOOL_OPTX(bMayFail,0);
 	P_FINISH;
 
-	*(UObject**)Result = GObj.LoadObject( Class, NULL, Name, NULL, LOAD_NoWarn | LOAD_KeepImports, NULL );
+	*(UObject**)Result = StaticLoadObject( Class, NULL, *Name, NULL, LOAD_NoWarn | (bMayFail?LOAD_Quiet:0), NULL );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, INDEX_NONE, execDynamicLoadObject );
+IMPLEMENT_FUNCTION( UObject, INDEX_NONE, execDynamicLoadObject );
 
-void UObject::execIsInState( FFrame& Stack, BYTE*& Result )
+void UObject::execIsInState( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execIsInState);
 
 	P_GET_NAME(StateName);
 	P_FINISH;
 
-	if( MainFrame )
-		for( UState* Test=MainFrame->StateNode; Test; Test=Test->GetSuperState() )
+	if( StateFrame )
+		for( UState* Test=StateFrame->StateNode; Test; Test=Test->GetSuperState() )
 			if( Test->GetFName()==StateName )
 				{*(DWORD*)Result=1; return;}
 	*(DWORD*)Result = 0;
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 281, execIsInState );
+IMPLEMENT_FUNCTION( UObject, 281, execIsInState );
 
-void UObject::execGetStateName( FFrame& Stack, BYTE*& Result )
+void UObject::execGetStateName( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGetStateName);
 	P_FINISH;
-	*(FName*)Result = (MainFrame && MainFrame->StateNode) ? MainFrame->StateNode->GetFName() : NAME_None;
+	*(FName*)Result = (StateFrame && StateFrame->StateNode) ? StateFrame->StateNode->GetFName() : NAME_None;
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UObject, 284, execGetStateName );
+IMPLEMENT_FUNCTION( UObject, 284, execGetStateName );
+
+void UObject::execIsA( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UObject::execIsA);
+
+	P_GET_NAME(ClassName);
+	P_FINISH;
+
+	UClass* TempClass;
+	for( TempClass=GetClass(); TempClass; TempClass=TempClass->GetSuperClass() )
+		if( TempClass->GetFName() == ClassName )
+			break;
+	*(DWORD*)Result = (TempClass!=NULL);
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION(UObject,303,execIsA);
 
 /*-----------------------------------------------------------------------------
-	Intrinsic iterator functions.
+	Native iterator functions.
 -----------------------------------------------------------------------------*/
 
-void UObject::execIterator( FFrame& Stack, BYTE*& Result )
+void UObject::execIterator( FFrame& Stack, RESULT_DECL )
 {}
-AUTOREGISTER_INTRINSIC( UObject, EX_Iterator, execIterator );
+IMPLEMENT_FUNCTION( UObject, EX_Iterator, execIterator );
 
 /*-----------------------------------------------------------------------------
-	Intrinsic registry.
+	Native registry.
 -----------------------------------------------------------------------------*/
 
 //
-// Register an intrinsic function.
-//warning: Called at startup time, before engine initialization.
+// Register a native function.
+// Warning: Called at startup time, before engine initialization.
 //
-BYTE CORE_API GRegisterIntrinsic( int iIntrinsic, void* Func )
+BYTE CORE_API GRegisterNative( INT iNative, const Native& Func )
 {
 	static int Initialized = 0;
 	if( !Initialized )
 	{
 		Initialized = 1;
-		for( int i=0; i<ARRAY_COUNT(GIntrinsics); i++ )
-			GIntrinsics[i] = &UObject::execUndefined;
+		for( int i=0; i<ARRAY_COUNT(GNatives); i++ )
+			GNatives[i] = &UObject::execUndefined;
 	}
-	if( iIntrinsic != INDEX_NONE )
+	if( iNative != INDEX_NONE )
 	{
-		if( iIntrinsic<0 || iIntrinsic>ARRAY_COUNT(GIntrinsics) || GIntrinsics[iIntrinsic]!=&UObject::execUndefined) 
-			GIntrinsicDuplicate = iIntrinsic;
-		*(void**)&GIntrinsics[iIntrinsic] = Func;
+		if( iNative<0 || iNative>ARRAY_COUNT(GNatives) || GNatives[iNative]!=&UObject::execUndefined) 
+			GNativeDuplicate = iNative;
+		GNatives[iNative] = Func;
 	}
 	return 0;
 }
@@ -2789,92 +3625,81 @@ BYTE CORE_API GRegisterIntrinsic( int iIntrinsic, void* Func )
 -----------------------------------------------------------------------------*/
 
 //
+// Information remembered about an Out parameter.
+//
+struct FOutParmRec
+{
+	UProperty* Property;
+	BYTE*      PropAddr;
+};
+
+//
 // Call a function.
 //
-void UObject::CallFunction( FFrame& Stack, BYTE*& Result, UFunction* Function )
+void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 {
 	guardSlow(UObject::CallFunction);
-#if DO_SLOW_GUARD
-	DWORD Cycles=0; uclock(Cycles);
+#if DO_GUARD_SLOW
+	DWORD Cycles=0; clock(Cycles);
 #endif
-
 	// Found it.
-	if( Function->iIntrinsic )
+	UBOOL SkipIt = 0;
+	if( Function->iNative )
 	{
-		// Call intrinsic final function.
+		// Call native final function.
 		(this->*Function->Func)( Stack, Result );
 	}
-	else if( Function->FunctionFlags & FUNC_Intrinsic )
+	else if( Function->FunctionFlags & FUNC_Native )
 	{
-		// Call intrinsic networkable function.
-		BYTE Buffer[1024], *Addr;
+		// Call native networkable function.
+		BYTE Buffer[1024];
 		if( !ProcessRemoteFunction( Function, Buffer, &Stack ) )
 		{
-			// Call regular intrinsic.
+			// Call regular native function.
 			(this->*Function->Func)( Stack, Result );
 		}
 		else
 		{
 			// Eat up the remaining parameters in the stream.
-			while( *Stack.Code != EX_EndFunctionParms )
-				Stack.Step( Stack.Object, Addr=Buffer );
-			Stack.Code++;
+			SkipIt = 1;
+			goto Temporary;
 		}
 	}
 	else
 	{
 		// Make new stack frame in the current context.
-		FMemMark Mark(GMem);
-		FFrame NewStack( this, Function, 0, NewZeroed<BYTE>(GMem,Function->GetPropertiesSize()) );
-		debug(*NewStack.Code==EX_BeginFunction);
-		NewStack.Code++;
-
-		// Each parameter goes where the function's linked property reads it. EX_BeginFunction lists one byte
-		// per parameter: its size plus the gap to the next one, in the 32-bit script layout (an object is 4
-		// there, 8 on LP64), so here those bytes only count the parameters; the compiler emitted them iterating
-		// the same properties in the same order. Copies use the parameter's own size, not the padded span, so a
-		// byte out-parameter's neighbours are not written back.
-		TFieldIterator<UProperty> Parm( Function );
+		Temporary:
+		BYTE* Frame = (BYTE*)appAlloca(Function->PropertiesSize);
+		appMemzero( Frame, Function->PropertiesSize );
+		FFrame NewStack( this, Function, 0, Frame );
 		FOutParmRec Outs[MAX_FUNC_PARMS], *Out = Outs;
-		while( *NewStack.Code++ != 0 )
+		for( UProperty* Property=(UProperty*)Function->Children; *Stack.Code!=EX_EndFunctionParms; Property=(UProperty*)Property->Next )
 		{
-			debug(*NewStack.Code==0 || *NewStack.Code==1);
-			debug(Parm && (Parm->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm);
-			BYTE* Dest = NewStack.Locals + Parm->Offset;
-			Out->Size = Parm->GetSize();
-			Out->Src  = Out->Dest = Dest;
-			Stack.Step( Stack.Object, Out->Dest );
-			if( Out->Dest != Dest )
+			GPropAddr = NULL;
+			Stack.Step( Stack.Object, NewStack.Locals + Property->Offset );
+			if( (Property->PropertyFlags & CPF_OutParm) && GPropAddr )
 			{
-				// A string is copied up to its terminator, as a string assignment copies it: a string constant is
-				// read in place from the bytecode, where its parameter's fixed size can run past the end of the
-				// function's Script.
-				if( Parm->ArrayDim==1 && Parm->GetClass()==UStringProperty::StaticClass )
-					appStrncpy( (char*)Dest, (char*)Out->Dest, Out->Size );
-				else
-					appMemcpy( Dest, Out->Dest, Out->Size );
+				Out->PropAddr = GPropAddr;
+				Out->Property = Property;
+				Out++;
 			}
-			Out += *NewStack.Code++;
-			++Parm;
 		}
-		debug(*Stack.Code==EX_EndFunctionParms);
 		Stack.Code++;
 
 		// Execute the code.
-		ProcessInternal( NewStack );
+		if( !SkipIt )
+			ProcessInternal( NewStack, Result );
 
 		// Copy back outparms.
 		while( --Out >= Outs )
-			appMemcpy( Out->Dest, Out->Src, Out->Size );
+			Out->Property->CopyCompleteValue( Out->PropAddr, NewStack.Locals + Out->Property->Offset );
 
-		// Snag return offset and finish.
-		Result = &NewStack.Locals[Function->ReturnValueOffset];
-
-		// Release temp memory.
-		Mark.Pop();
+		// Destruct properties on the stack.
+		for( UProperty* Destruct=Function->ConstructorLink; Destruct; Destruct=Destruct->ConstructorLinkNext )
+			Destruct->DestroyValue( NewStack.Locals + Destruct->Offset );
 	}
-#if DO_SLOW_GUARD
-	uunclock(Cycles);
+#if DO_GUARD_SLOW
+	unclock(Cycles);
 	Function->Cycles += Cycles;
 	Function->Calls++;
 #endif
@@ -2883,29 +3708,32 @@ void UObject::CallFunction( FFrame& Stack, BYTE*& Result, UFunction* Function )
 
 //
 // Internal function call processing.
+//!!might not write anything to Result if singular or proper type isn't returned.
 //
-void UObject::ProcessInternal( FFrame& Stack )
+void UObject::ProcessInternal( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::ProcessInternal);
+	DWORD SingularFlag = ((UFunction*)Stack.Node)->FunctionFlags & FUNC_Singular;
 	if
 	(	!ProcessRemoteFunction( (UFunction*)Stack.Node, Stack.Locals, NULL )
-	&&	IsProbing( Stack.Node->GetFName() ) )
+	&&	IsProbing( Stack.Node->GetFName() )
+	&&	!(ObjectFlags & SingularFlag) )
 	{
-		// Local call.
-		if( !(((UFunction*)Stack.Node)->FunctionFlags & FUNC_Singular) )
-		{
-			BYTE Buffer[MAX_STRING_CONST_SIZE], *Addr;
-			while( *Stack.Code != EX_Return )
-				Stack.Step( Stack.Object, Addr=Buffer );
-		}
-		else if( !(GetFlags() & RF_InSingularFunc) )
-		{
-			SetFlags( RF_InSingularFunc );
-			BYTE Buffer[MAX_STRING_CONST_SIZE], *Addr;
-			while( *Stack.Code != EX_Return )
-				Stack.Step( Stack.Object, Addr=Buffer );
-			ClearFlags( RF_InSingularFunc );
-		}
+		ObjectFlags |= SingularFlag;
+		BYTE Buffer[1024];//!!hardcoded size
+		appMemzero( Buffer, sizeof(FString) );//!!
+#if DO_GUARD
+		if( ++Recurse > RECURSE_LIMIT )
+			Stack.Logf( NAME_Critical, TEXT("Infinite script recursion (%i calls) detected"), RECURSE_LIMIT );
+#endif
+		while( *Stack.Code != EX_Return )
+			Stack.Step( Stack.Object, Buffer );
+		Stack.Code++;
+		Stack.Step( Stack.Object, Result );
+		ObjectFlags &= ~SingularFlag;
+#if DO_GUARD
+		--Recurse;
+#endif
 	}
 	unguardSlow;
 }
@@ -2913,67 +3741,52 @@ void UObject::ProcessInternal( FFrame& Stack )
 //
 // Script processing function.
 //
-void UObject::ProcessEvent( UFunction* Function, void* Parms )
+void UObject::ProcessEvent( UFunction* Function, void* Parms, void* UnusedResult )
 {
 	guard(UObject::ProcessEvent);
 
 	// Reject.
 	if
-	(	GIsEditor
+	(	!GIsScriptable
 	||	!IsProbing( Function->GetFName() )
 	||	IsPendingKill()
-	||	Function->iIntrinsic )
+	||	Function->iNative
+	||	((Function->FunctionFlags & FUNC_Native) && ProcessRemoteFunction( Function, Parms, NULL )) )
 		return;
+	checkSlow(Function->ParmsSize==0 || Parms!=NULL);
 
-	// Checks.
-	debug(Function->ParmsSize==0 || Parms!=NULL);
+	// Start timer.
 	if( ++GScriptEntryTag == 1 )
-		uclock(GScriptCycles);
+		clock(GScriptCycles);
 
-	// Call the function.
-	if
-	(	!ProcessRemoteFunction( Function, Parms, NULL )
-	&&	(Function->FunctionFlags & (FUNC_Defined|FUNC_Intrinsic)) )
-	{
-		// Create a new local execution stack.
-		FMemMark Mark(GMem);
-		FFrame NewStack( this, Function, 0, new(GMem,MEM_Zeroed,Function->GetPropertiesSize())BYTE );
-		appMemcpy( NewStack.Locals, Parms, Function->ParmsSize );
-		if( !(Function->FunctionFlags & FUNC_Intrinsic) )
-		{
-			// Skip the parm info in the script code.
-			debug(*NewStack.Code==EX_BeginFunction);
-			NewStack.Code++;
-			while( *NewStack.Code++ != 0 )
-				NewStack.Code++;
-			ProcessInternal( NewStack );
-		}
-		else
-		{
-			// Call intrinsic function and copy the return value back.
-			BYTE* Result = NewStack.Locals+Function->ReturnValueOffset, *Dest=Result;
-			(this->*Function->Func)( NewStack, Result );
-			if( Result != Dest )
-				appMemcpy( Dest, Result, Function->ParmsSize - Function->ReturnValueOffset );
-		}
+	// Create a new local execution stack.
+	FFrame NewStack( this, Function, 0, appAlloca(Function->PropertiesSize) );
+	appMemcpy( NewStack.Locals, Parms, Function->ParmsSize );
+	appMemzero( NewStack.Locals+Function->ParmsSize, Function->PropertiesSize-Function->ParmsSize );
 
-		// Copy everything back.
-		appMemcpy( Parms, NewStack.Locals, Function->ParmsSize );
+	// Call native function or UObject::ProcessInternal.
+	(this->*Function->Func)( NewStack, NewStack.Locals+Function->ReturnValueOffset );
 
-		// Restore locals bin.
-		Mark.Pop();
-	}
+	// Copy everything back.
+	appMemcpy( Parms, NewStack.Locals, Function->ParmsSize );
+
+	// Destroy local variables except function parameters.!! see also UObject::ScriptConsoleExec
+	for( UProperty* P=Function->ConstructorLink; P; P=P->ConstructorLinkNext )
+		if( P->Offset >= Function->ParmsSize )
+			P->DestroyValue( NewStack.Locals + P->Offset );
+
+	// Stop timer.
 	if( --GScriptEntryTag == 0 )
-		uunclock(GScriptCycles);
-	unguardf(( "(%s, %s)", GetFullName(), Function->GetFullName() ));
+		unclock(GScriptCycles);
+
+	unguardf(( TEXT("(%s, %s)"), GetFullName(), Function->GetFullName() ));
 }
 
 //
 // Execute the state code of the object.
 //
 void UObject::ProcessState( FLOAT DeltaSeconds )
-{
-}
+{}
 
 //
 // Process a remote function; returns 1 if remote, 0 if local.

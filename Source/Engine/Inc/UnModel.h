@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnModel.h: Unreal UModel definition.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -13,40 +13,61 @@
 //
 // Model objects are used for brushes and for the level itself.
 //
+// The Dreamcast (16 MB) keeps its reduced BSP limits; every other target has the stock ones, which real
+// maps (CityIntro) need.
+#ifdef PLATFORM_DREAMCAST
+enum {MAX_NODES  = 4096};
+enum {MAX_POINTS = 8192};
+#else
+enum {MAX_NODES  = 65536};
+enum {MAX_POINTS = 128000};
+#endif
 class ENGINE_API UModel : public UPrimitive
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UModel,UPrimitive,0)
+#ifndef NODECALS
+	DECLARE_CLASS(UModel,UPrimitive,0)
+#else
+	DECLARE_CLASS(UModel,UPrimitive,CLASS_RuntimeStatic)
+#endif /*NODECALS*/
 
-	// References.
-	UVectors*				Vectors;
-	UVectors*				Points;
-	UBspNodes*				Nodes;
-	UBspSurfs*				Surfs;
-	UVerts*					Verts;
+	// Arrays and subobjects.
 	UPolys*					Polys;
+	TTransArray<FBspNode>	Nodes;
+	TTransArray<FVert>      Verts;
+	TTransArray<FVector>	Vectors;
+	TTransArray<FVector>	Points;
+	TTransArray<FBspSurf>	Surfs;
 	TArray<FLightMapIndex>	LightMap;
 	TArray<BYTE>			LightBits;
 	TArray<FBox>			Bounds;
 	TArray<INT>				LeafHulls;
 	TArray<FLeaf>			Leaves;
 	TArray<AActor*>			Lights;
-	UBitArray*				LeafZone;
-	UBitMatrix*				LeafLeaf;
 
-	// Used by brush models, not level models.
-	DWORD					MoverLink;
+	// Other variables.
 	UBOOL					RootOutside;
 	UBOOL					Linked;
+	INT						MoverLink;
+	INT						NumSharedSides;
+	INT						NumZones;
+	FZoneProperties			Zones[FBspNode::MAX_ZONES];
 
 	// Constructors.
 	UModel()
-	: RootOutside(1)
-	{}
+	: RootOutside( 1 )
+	, Surfs( this )
+	, Vectors( this )
+	, Points( this )
+	, Verts( this )
+	, Nodes( this )
+	{
+		EmptyModel( 1, 0 );
+	}
 	UModel( ABrush* Owner, UBOOL InRootOutside=1 );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
-	void Export( FOutputDevice& Out, const char* FileType, int Indent );
+	void PostLoad();
 
 	// UPrimitive interface.
 	UBOOL PointCheck
@@ -67,16 +88,21 @@ class ENGINE_API UModel : public UPrimitive
 		DWORD           ExtraNodeFlags
 	);
 	FBox GetCollisionBoundingBox( const AActor *Owner ) const;
-	FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const;
+	FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact );
 
 	// UModel interface.
-	void AllocDatabases( UBOOL AllocPolys );
-	void Modify();
+	void Modify( UBOOL DoTransArrays=0 );
 	void BuildBound();
 	void Transform( ABrush* Owner );
 	void EmptyModel( INT EmptySurfInfo, INT EmptyPolys );
 	void ShrinkModel();
 	UBOOL PotentiallyVisible( INT iLeaf1, INT iLeaf2 );
+	BYTE FastLineCheck( FVector End, FVector Start );
+
+	// UModel transactions.
+	void ModifySelectedSurfs( UBOOL UpdateMaster );
+	void ModifyAllSurfs( UBOOL UpdateMaster );
+	void ModifySurf( INT Index, UBOOL UpdateMaster );
 
 	// UModel collision functions.
 	typedef void (*PLANE_FILTER_CALLBACK )(UModel *Model, INT iNode, int Param);
@@ -97,7 +123,7 @@ class ENGINE_API UModel : public UPrimitive
 	{
 		guard(UModel::GetLightMapIndex);
 		if( iSurf == INDEX_NONE ) return NULL;
-		FBspSurf& Surf = Surfs->Element(iSurf);
+		FBspSurf& Surf = Surfs(iSurf);
 		if( Surf.iLightMap==INDEX_NONE || !LightMap.Num() ) return NULL;
 		return &LightMap(Surf.iLightMap);
 		unguard;

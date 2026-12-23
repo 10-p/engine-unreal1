@@ -1,7 +1,6 @@
 /*=============================================================================
 	FractalPrivate.h: Fractal texture effects private header file.
-	Copyright 1997,1998 by Epic MegaGames, Inc. and Evolution Software.
-	This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	By Erik de Neve.
 =============================================================================*/
@@ -11,19 +10,22 @@
 ----------------------------------------------------------------------------*/
 
 #include "Engine.h"
-#pragma pack (push,4) /* 4-byte packing on every target: these classes mirror UnrealScript's layout */
+
+#pragma pack (push,4) /* script-mirrored classes keep the Win32 /Zp4 layout on every target */
 
 /*----------------------------------------------------------------------------
 	General structures.
 ----------------------------------------------------------------------------*/
 
-// Constants.
-#define MaxSparkTypes 32 /* Maximum # of particle-actor types for any animation */
+// This file uses MSVC's __int64 spelling: supply it where the compiler does not (MinGW has it built in).
+#if !_MSC_VER && !defined(__MINGW32__)
+	typedef SQWORD __int64;
+#endif
 
 // Random numbers.
 BYTE SpeedRand();
 
-// Lightning
+// Lightning.
 struct LineSeg
 {
 	BYTE Xpos,Ypos,Xlen,Ylen;
@@ -45,7 +47,7 @@ __int64  TotalTime4;
 __int64  TotalPixels;
   INT    TotalFrames;
 
-int CycleCount()
+INT CycleCount()
 {
 #if ASM
     INT OutCyc;
@@ -65,8 +67,6 @@ int CycleCount()
 #endif
 }
 
-
-
 /*----------------------------------------------------------------------------
 	UFractalTexture.
 ----------------------------------------------------------------------------*/
@@ -76,19 +76,18 @@ int CycleCount()
 // warning: Mirrored in FractalTexture.uc.
 //
 
-class DLL_EXPORT UFractalTexture : public UTexture
+class DLL_EXPORT_CLASS UFractalTexture : public UTexture
 {
 	DECLARE_ABSTRACT_CLASS(UFractalTexture,UTexture,0)
 
 	// Variables (all transient)
-	INT     UMask;        // 
-	INT     VMask;        //
-	INT     LightOutput;  //
-    INT     SoundOutput;  //
-    INT     GlobalPhase;  // 
-    BYTE    DrawPhase;    //
-    BYTE    AuxPhase;     //
-
+	INT     UMask;
+	INT     VMask;
+	INT     LightOutput;
+    INT     SoundOutput;
+    INT     GlobalPhase;
+    BYTE    DrawPhase;
+    BYTE    AuxPhase;
 
 	// Constructors. Executed on both instantation and reloading of an object.
 	UFractalTexture();
@@ -101,8 +100,7 @@ class DLL_EXPORT UFractalTexture : public UTexture
 	void Init( INT InUSize, INT InVSize );
 
 	// UFractalTexture interface.
-	virtual void TouchTexture(INT UPos, INT VPos, FLOAT Magnitude) {}; 
-
+	virtual void TouchTexture(INT UPos, INT VPos, FLOAT Magnitude) {}
 };
 
 /*----------------------------------------------------------------------------
@@ -110,8 +108,13 @@ class DLL_EXPORT UFractalTexture : public UTexture
 ----------------------------------------------------------------------------*/
 
 // Fire constants.
+#ifdef PLATFORM_LOW_MEMORY
+#define MAXSPARKSINIT     128  /* _Initial_ maximum sparks per fire texture. */
+#define MAXSPARKSLIMIT    1024 /* Total allowed ceiling...*/
+#else
 #define MAXSPARKSINIT     1024 /* _Initial_ maximum sparks per fire texture. */
 #define MAXSPARKSLIMIT    8192 /* Total allowed ceiling...*/
+#endif
 #define MINSPARKSLIMIT    4    /* Minimum required number */
 
 // Spark types.
@@ -163,7 +166,7 @@ enum DMode
 
 // Information about a single spark.
 // warning: Mirrored in FireTexture.uc.
-class DLL_EXPORT FSpark
+class DLL_EXPORT_CLASS FSpark
 {
 	public:
     BYTE    Type;    // Spark type (ESpark).
@@ -187,14 +190,14 @@ class DLL_EXPORT FSpark
 // warning: Mirrored in FireTexture.uc.
 //
 
-class DLL_EXPORT UFireTexture : public UFractalTexture
+class DLL_EXPORT_CLASS UFireTexture : public UFractalTexture
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UFireTexture,UFractalTexture,0)
+	DECLARE_CLASS(UFireTexture,UFractalTexture,0)
 
 	// Persistent variables.
     BYTE		SparkType GCC_ALIGN(4);    
     BYTE        RenderHeat;
-	DWORD		bRising:1 GCC_PACK(4);
+	BITFIELD	bRising:1 GCC_PACK(4);
 
 	// FX specifics
 	BYTE		FX_Heat GCC_ALIGN(4);
@@ -247,18 +250,13 @@ class DLL_EXPORT UFireTexture : public UFractalTexture
 	void DrawFlashRamp( LineSeg LL, BYTE Color1, BYTE Color2 );
 	void MoveSpark( FSpark* Spark );
 	void MoveSparkTwo( FSpark* Spark );
-	void MoveSparkXY( FSpark* Spark, CHAR Xspeed, CHAR Yspeed );
+	void MoveSparkXY( FSpark* Spark, SBYTE Xspeed, SBYTE Yspeed );
 	void MoveSparkAngle( FSpark* Spark, BYTE Direction );
 	void RedrawSparks();
 	void PostDrawSparks();
 	void TempDrawSpark (INT PosX, INT PosY, INT Intensity );
 
 };
-
-
-//
-// WaterTexture is parent class for WaveTexture  and WetTexture.
-//
 
 /*----------------------------------------------------------------------------
 	UWaterTexture.
@@ -294,7 +292,7 @@ enum EDrop
 
 
 // Information about a drop of water in a water texture.
-struct DLL_EXPORT FDrop
+struct DLL_EXPORT_CLASS FDrop
 {
     BYTE Type;     // Water drop type (EDrop).
     BYTE Depth;    // Depth.
@@ -310,13 +308,12 @@ struct DLL_EXPORT FDrop
 // A Wave texture object.
 // warning: Mirrored in WaterTexture.uc.
 //
-
-class DLL_EXPORT UWaterTexture : public UFractalTexture
+class DLL_EXPORT_CLASS UWaterTexture : public UFractalTexture
 {
 	DECLARE_ABSTRACT_CLASS(UWaterTexture,UFractalTexture,0)
 
 	// Persistent variables:
-	BYTE		DropType GCC_ALIGN(4); // Warning: force all 'enum' types to be BYTEs.	
+	BYTE		DropType GCC_ALIGN(4);       // Warning: force all 'enum' types to be BYTEs.	
     BYTE		WaveAmp; 
 	// FX specifics
 	BYTE		FX_Frequency;
@@ -348,7 +345,6 @@ class DLL_EXPORT UWaterTexture : public UFractalTexture
 	// UTexture interface.
 	void Init( INT InUSize, INT InVSize );
 	void Clear( DWORD ClearFlags );
-	//void ConstantTimeTick();
 	void MousePosition( DWORD Buttons, FLOAT X, FLOAT Y );
 	void Click( DWORD Buttons, FLOAT X, FLOAT Y );
 
@@ -362,24 +358,15 @@ class DLL_EXPORT UWaterTexture : public UFractalTexture
 	void AddDrop( INT DropX, INT DropY );
 	void WaterPaint( INT MouseX, INT MouseY, DWORD Buttons );
 	void DeleteDrops( INT DropX, INT DropY, INT AreaWidth );
-
-	//void SetWaveLight( BYTE ViewerAngle, BYTE LightAngle );
 };
-
-
-
-//
-// Subclass of UWaterTexture: A fake-phong shaded water surface.
-// Warning: mirrored in WaterTexture.uc
-//
 
 /*----------------------------------------------------------------------------
 	UWaveTexture.
 ----------------------------------------------------------------------------*/
 
-class DLL_EXPORT UWaveTexture : public UWaterTexture
+class DLL_EXPORT_CLASS UWaveTexture : public UWaterTexture
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UWaveTexture,UWaterTexture,0)
+	DECLARE_CLASS(UWaveTexture,UWaterTexture,0)
 
 	// Persistent variables.
 	BYTE    BumpMapLight;
@@ -393,33 +380,22 @@ class DLL_EXPORT UWaveTexture : public UWaterTexture
 	// UObject interface.
 	void PostLoad();
 
-    /* void Destroy(); */
-
 	// UTexture interface.
 	void Init( INT InUSize, INT InVSize );
 	void Clear( DWORD ClearFlags );
 	void ConstantTimeTick();
-	/* void MousePosition( DWORD Buttons, FLOAT X, FLOAT Y ); */
-	/* void Click( DWORD Buttons, FLOAT X, FLOAT Y ); */
 
 	// UWaveTexture interface.
 	void SetWaveLight();
 };
 
-
-
-//
-// Subclass of UWaterTexture: A displacement water surface.
-// Warning: mirrored in WaterTexture.uc
-//
-
 /*----------------------------------------------------------------------------
 	UWetTexture.
 ----------------------------------------------------------------------------*/
 
-class DLL_EXPORT UWetTexture : public UWaterTexture
+class DLL_EXPORT_CLASS UWetTexture : public UWaterTexture
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UWetTexture,UWaterTexture,0)
+	DECLARE_CLASS(UWetTexture,UWaterTexture,0)
 
     // Persistent variables
     UTexture*	SourceTexture;
@@ -439,13 +415,22 @@ class DLL_EXPORT UWetTexture : public UWaterTexture
 	void Init( INT InUSize, INT InVSize );
 	void Clear( DWORD ClearFlags );
 	void ConstantTimeTick();
+	void Lock( FTextureInfo& TextureInfo, DOUBLE Time, INT LOD, URenderDevice* RenDev )
+	{
+		if( SourceTexture )
+		{
+			FTextureInfo TempInfo;
+			if( SourceTexture != this )
+			{
+				SourceTexture->Lock( TempInfo, Time, 0, NULL );
+				SourceTexture->Unlock( TempInfo );
+			}
+		}
+		Super::Lock( TextureInfo, Time, 0, RenDev );
+	}
 
-	/* void MousePosition( DWORD Buttons, FLOAT X, FLOAT Y ); */
-	/* void Click( DWORD Buttons, FLOAT X, FLOAT Y ); */
-
+private:
 	// UWetTexture interface.
-	/* void SetWaveLight( BYTE ViewerAngle, BYTE LightAngle ); */
-	private:
 	void SetRefractionTable();
 	void ApplyWetTexture();
 };
@@ -456,12 +441,9 @@ class DLL_EXPORT UWetTexture : public UWaterTexture
 ----------------------------------------------------------------------------*/
 
 // Ice constants.
-
 #define MaxGuideKeys 64
 
-
 // Ice movement definitions.
-
 enum PanningType
 {
     SLIDE_Linear,
@@ -471,10 +453,9 @@ enum PanningType
 	SLIDE_WavyY,
 };
 
-
 // A keypoint for movement.
 // warning: Mirrored in IceTexture.uc.
-struct DLL_EXPORT KeyPoint
+struct DLL_EXPORT_CLASS KeyPoint
 {
 	BYTE    X;       // Keypoint X - fix
 	BYTE    Y;       // Keypoint Y - fix
@@ -487,15 +468,13 @@ struct DLL_EXPORT KeyPoint
 	BYTE    Pause4;
 };
 
-
 //
 // An Ice texture object.
 // warning: Mirrored in IceTexture.uc.
 //
-
-class DLL_EXPORT UIceTexture : public UFractalTexture
+class DLL_EXPORT_CLASS UIceTexture : public UFractalTexture
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UIceTexture,UFractalTexture,0)
+	DECLARE_CLASS(UIceTexture,UFractalTexture,0)
 
 	// Persistent variables.
     UTexture*   GlassTexture;
@@ -506,8 +485,7 @@ class DLL_EXPORT UIceTexture : public UFractalTexture
     BYTE        VertPanSpeed;
 	BYTE        Frequency;
 	BYTE        Amplitude;
-
-	DWORD       MoveIce:1 GCC_PACK(4);   // Mirrored as BOOLEAN in C++. On its own word, as in script.
+	BITFIELD    MoveIce:1 GCC_PACK(4);   // Mirrored as BOOLEAN in C++
 	FLOAT       MasterCount;
 	FLOAT       UDisplace;
 	FLOAT 		VDisplace;
@@ -537,15 +515,38 @@ class DLL_EXPORT UIceTexture : public UFractalTexture
 	void Tick(FLOAT DeltaSeconds);
 	void MousePosition( DWORD Buttons, FLOAT X, FLOAT Y );
 	void Click( DWORD Buttons, FLOAT X, FLOAT Y );
+	void Lock( FTextureInfo& TextureInfo, DOUBLE Time, INT LOD, URenderDevice* RenDev )
+	{
+		if( GlassTexture )
+		{
+			FTextureInfo TempInfo;
+			if( GlassTexture != this )
+			{
+				GlassTexture->Lock( TempInfo, Time, 0, NULL );
+				GlassTexture->Unlock( TempInfo );
+			}
+		}
+		if( SourceTexture )
+		{
+			FTextureInfo TempInfo;
+			if( SourceTexture != this )
+			{
+				SourceTexture->Lock( TempInfo, Time, 0, NULL );
+				SourceTexture->Unlock(TempInfo);
+			}
+		}
+		Super::Lock( TextureInfo, Time, 0, RenDev );
+	}
 
-	private:
+private:
 	void MoveIcePosition(FLOAT VTicks);
 	void RenderIce(FLOAT DeltaTime);
 	void BlitTexIce();
 	void BlitIceTex();
 };
 
-#pragma pack (pop)
 /*-----------------------------------------------------------------------------
     The End.
 -----------------------------------------------------------------------------*/
+
+#pragma pack (pop)

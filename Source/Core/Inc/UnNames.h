@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnNames.h: Header file registering global hardcoded Unreal names.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -15,7 +15,7 @@
 	#define REGISTER_NAME(num,name) NAME_##name = num,
 	#define REG_NAME_HIGH(num,name) NAME_##name = num,
 	#define REGISTERING_ENUM
-	enum EName : _WORD {
+	enum EName {
 #endif
 
 /*-----------------------------------------------------------------------------
@@ -34,16 +34,20 @@ REGISTER_NAME(   5, ObjectProperty   )
 REGISTER_NAME(   6, NameProperty     )
 REGISTER_NAME(   7, StringProperty   )
 REGISTER_NAME(   8, ClassProperty    )
+REGISTER_NAME(   9, ArrayProperty    )
 REGISTER_NAME(  10, StructProperty   )
 REGISTER_NAME(  11, VectorProperty   )
 REGISTER_NAME(  12, RotatorProperty  )
+REGISTER_NAME(  13, StrProperty      )//!!
+REGISTER_NAME(  14, MapProperty      )//!!
+REGISTER_NAME(  15, FixedArrayProperty)//!!
 
 // Packages.
 REGISTER_NAME(  20, Core			 )
 REGISTER_NAME(  21, Engine			 )
 REGISTER_NAME(  22, Editor           )
 REGISTER_NAME(  23, UnrealI          )
-REGISTER_NAME(  24, Master           )
+REGISTER_NAME(  24, UnrealShare      )
 
 // UnrealScript types.
 REG_NAME_HIGH(  80, Byte		     )
@@ -55,7 +59,6 @@ REG_NAME_HIGH(  85, String		     )
 REG_NAME_HIGH(  86, Struct			 )
 REG_NAME_HIGH(  87, Vector		     )
 REG_NAME_HIGH(  88, Rotator	         )
-REG_NAME_HIGH(  89, DynamicString    )
 REG_NAME_HIGH(  90, Color            )
 REG_NAME_HIGH(  91, Plane            )
 
@@ -86,20 +89,182 @@ REGISTER_NAME( 158, TextBufferFactory)
 REGISTER_NAME( 159, Exporter         )
 REGISTER_NAME( 160, StackNode        )
 REGISTER_NAME( 161, Property         )
+REGISTER_NAME( 162, Camera           )
+
+// Constants.
+REG_NAME_HIGH( 600, Vect)
+REG_NAME_HIGH( 601, Rot)
+REG_NAME_HIGH( 605, ArrayCount)
+REG_NAME_HIGH( 606, EnumCount)
+
+// Flow control.
+REG_NAME_HIGH( 620, Else)
+REG_NAME_HIGH( 621, If)
+REG_NAME_HIGH( 622, Goto)
+REG_NAME_HIGH( 623, Stop)
+REG_NAME_HIGH( 625, Until)
+REG_NAME_HIGH( 626, While)
+REG_NAME_HIGH( 627, Do)
+REG_NAME_HIGH( 628, Break)
+REG_NAME_HIGH( 629, For)
+REG_NAME_HIGH( 630, ForEach)
+REG_NAME_HIGH( 631, Assert)
+REG_NAME_HIGH( 632, Switch)
+REG_NAME_HIGH( 633, Case)
+REG_NAME_HIGH( 634, Default)
+REG_NAME_HIGH( 635, Continue)
+
+// Variable overrides.
+REG_NAME_HIGH( 640, Private)
+REG_NAME_HIGH( 641, Const)
+REG_NAME_HIGH( 642, Out)
+REG_NAME_HIGH( 643, Export)
+REG_NAME_HIGH( 646, Skip)
+REG_NAME_HIGH( 647, Coerce)
+REG_NAME_HIGH( 648, Optional)
+REG_NAME_HIGH( 649, Input)
+REG_NAME_HIGH( 650, Config)
+REG_NAME_HIGH( 652, Travel)
+REG_NAME_HIGH( 653, EditConst)
+REG_NAME_HIGH( 654, Localized)
+REG_NAME_HIGH( 655, GlobalConfig)
+REG_NAME_HIGH( 656, SafeReplace)
+REG_NAME_HIGH( 657, New)
+
+// Class overrides.
+REG_NAME_HIGH( 660, Expands)
+REG_NAME_HIGH( 661, Intrinsic)
+REG_NAME_HIGH( 662, Within)
+REG_NAME_HIGH( 663, Abstract)
+REG_NAME_HIGH( 664, Package)
+REG_NAME_HIGH( 665, Guid)
+REG_NAME_HIGH( 666, Parent)
+REG_NAME_HIGH( 667, Class)
+REG_NAME_HIGH( 668, Extends)
+REG_NAME_HIGH( 669, NoExport)
+REG_NAME_HIGH( 670, NoUserCreate)
+REG_NAME_HIGH( 671, PerObjectConfig)
+REG_NAME_HIGH( 672, NativeReplication)
+
+// State overrides.
+REG_NAME_HIGH( 675, Auto)
+REG_NAME_HIGH( 676, Ignores)
+
+// Calling overrides.
+REG_NAME_HIGH( 680, Global)
+REG_NAME_HIGH( 681, Super)
+REG_NAME_HIGH( 682, Outer)
+
+// Function overrides.
+REG_NAME_HIGH( 690, Operator)
+REG_NAME_HIGH( 691, PreOperator)
+REG_NAME_HIGH( 692, PostOperator)
+REG_NAME_HIGH( 693, Final)
+REG_NAME_HIGH( 694, Iterator)
+REG_NAME_HIGH( 695, Latent)
+REG_NAME_HIGH( 696, Return)
+REG_NAME_HIGH( 697, Singular)
+REG_NAME_HIGH( 698, Simulated)
+REG_NAME_HIGH( 699, Exec)
+REG_NAME_HIGH( 700, Event)
+REG_NAME_HIGH( 701, Static)
+REG_NAME_HIGH( 702, Native)
+REG_NAME_HIGH( 703, Invariant)
+
+// Variable declaration.
+REG_NAME_HIGH( 710, Var)
+REG_NAME_HIGH( 711, Local)
+REG_NAME_HIGH( 712, Import)
+REG_NAME_HIGH( 713, From)
+
+// Special commands.
+REG_NAME_HIGH( 720, Spawn)
+REG_NAME_HIGH( 721, Array)
+REG_NAME_HIGH( 722, Map)
+
+// Misc.
+REGISTER_NAME( 740, Tag)
+REGISTER_NAME( 742, Role)
+REGISTER_NAME( 743, RemoteRole)
+REGISTER_NAME( 744, System)
+REGISTER_NAME( 745, User)
+
+// Log messages.
+REGISTER_NAME( 760, Log)
+REGISTER_NAME( 761, Critical)
+REGISTER_NAME( 762, Init)
+REGISTER_NAME( 763, Exit)
+REGISTER_NAME( 764, Cmd)
+REGISTER_NAME( 765, Play)
+REGISTER_NAME( 766, Console)
+REGISTER_NAME( 767, Warning)
+REGISTER_NAME( 768, ExecWarning)
+REGISTER_NAME( 769, ScriptWarning)
+REGISTER_NAME( 770, ScriptLog)
+REGISTER_NAME( 771, Dev)
+REGISTER_NAME( 772, DevNet)
+REGISTER_NAME( 773, DevPath)
+REGISTER_NAME( 774, DevNetTraffic)
+REGISTER_NAME( 775, DevAudio)
+REGISTER_NAME( 776, DevLoad)
+REGISTER_NAME( 777, DevSave)
+REGISTER_NAME( 778, DevGarbage)
+REGISTER_NAME( 779, DevKill)
+REGISTER_NAME( 780, DevReplace)
+REGISTER_NAME( 781, DevMusic)
+REGISTER_NAME( 782, DevSound)
+REGISTER_NAME( 783, DevCompile)
+REGISTER_NAME( 784, DevBind)
+REGISTER_NAME( 785, Localization)
+REGISTER_NAME( 786, Compatibility)
+REGISTER_NAME( 787, NetComeGo)
+REGISTER_NAME( 788, Title)
+REGISTER_NAME( 789, Error)
+REGISTER_NAME( 790, Heading)
+REGISTER_NAME( 791, SubHeading)
+REGISTER_NAME( 792, FriendlyError)
+REGISTER_NAME( 793, Progress)
+REGISTER_NAME( 794, UserPrompt)
+
+// Console text colors.
+REGISTER_NAME( 800, White)
+REGISTER_NAME( 801, Black)
+REGISTER_NAME( 802, Red)
+REGISTER_NAME( 803, Green)
+REGISTER_NAME( 804, Blue)
+REGISTER_NAME( 805, Cyan)
+REGISTER_NAME( 806, Magenta)
+REGISTER_NAME( 807, Yellow)
+REGISTER_NAME( 808, DefaultColor)
+
+// Misc.
+REGISTER_NAME( 820, KeyType)
+REGISTER_NAME( 821, KeyEvent)
+REGISTER_NAME( 822, Write)
+REGISTER_NAME( 823, Message)
+REGISTER_NAME( 824, InitialState)
+REGISTER_NAME( 825, Texture)
+REGISTER_NAME( 826, Sound)
+REGISTER_NAME( 827, FireTexture)
+REGISTER_NAME( 828, IceTexture)
+REGISTER_NAME( 829, WaterTexture)
+REGISTER_NAME( 830, WaveTexture)
+REGISTER_NAME( 831, WetTexture)
+REGISTER_NAME( 832, Main)
+REGISTER_NAME( 833, NotifyLevelChange)
+REGISTER_NAME( 834, VideoChange)
+REGISTER_NAME( 835, SendText)
+REGISTER_NAME( 836, SendBinary)
+REGISTER_NAME( 837, ConnectFailure)
 
 /*-----------------------------------------------------------------------------
 	Special engine-generated probe messages.
 -----------------------------------------------------------------------------*/
 
 //
-// In the description for each message, the type of parameter associated with the
-// message is shown in square brackets, such as [PActor], or [null] if there are no
-// parameters. These parameter types are found in UnMsgPar.h.
-//
-//warning: All entries must be filled in, otherwise non-probe names might be mapped
+//warning: All probe entries must be filled in, otherwise non-probe names might be mapped
 // to probe name indices.
 //
-
 #define NAME_PROBEMIN ((EName)300)
 #define NAME_PROBEMAX ((EName)364)
 
@@ -182,148 +347,6 @@ REGISTER_NAME( 362, Probe62			 )
 
 // Special tag meaning 'All probes'.
 REGISTER_NAME( 363, All				 ) // Special meaning, not a message.
-
-/*-----------------------------------------------------------------------------
-	Hardcoded names used by the compiler.
------------------------------------------------------------------------------*/
-
-// Constants.
-REG_NAME_HIGH( 600, Vect)
-REG_NAME_HIGH( 601, Rot)
-REG_NAME_HIGH( 605, ArrayCount)
-REG_NAME_HIGH( 606, EnumCount)
-
-// Flow control.
-REG_NAME_HIGH( 620, Else)
-REG_NAME_HIGH( 621, If)
-REG_NAME_HIGH( 622, Goto)
-REG_NAME_HIGH( 623, Stop)
-REG_NAME_HIGH( 625, Until)
-REG_NAME_HIGH( 626, While)
-REG_NAME_HIGH( 627, Do)
-REG_NAME_HIGH( 628, Break)
-REG_NAME_HIGH( 629, For)
-REG_NAME_HIGH( 630, ForEach)
-REG_NAME_HIGH( 631, Assert)
-REG_NAME_HIGH( 632, Switch)
-REG_NAME_HIGH( 633, Case)
-REG_NAME_HIGH( 634, Default)
-
-// Variable overrides.
-REG_NAME_HIGH( 640, Private)
-REG_NAME_HIGH( 641, Const)
-REG_NAME_HIGH( 642, Out)
-REG_NAME_HIGH( 643, Export)
-REG_NAME_HIGH( 646, Skip)
-REG_NAME_HIGH( 647, Coerce)
-REG_NAME_HIGH( 648, Optional)
-REG_NAME_HIGH( 649, Input)
-REG_NAME_HIGH( 650, Config)
-REG_NAME_HIGH( 652, Travel)
-REG_NAME_HIGH( 653, EditConst)
-REG_NAME_HIGH( 654, Localized)
-REG_NAME_HIGH( 655, GlobalConfig)
-REG_NAME_HIGH( 656, SafeReplace)
-
-// Class overrides.
-REG_NAME_HIGH( 660, Expands)
-REG_NAME_HIGH( 661, Intrinsic)
-REG_NAME_HIGH( 663, Abstract)
-REG_NAME_HIGH( 664, Package)
-REG_NAME_HIGH( 665, Guid)
-REG_NAME_HIGH( 667, Class)
-
-// State overrides.
-REG_NAME_HIGH( 670, Auto)
-REG_NAME_HIGH( 672, Ignores)
-
-// Calling overrides.
-REG_NAME_HIGH( 680, Global)
-REG_NAME_HIGH( 681, Super)
-
-// Function overrides.
-REG_NAME_HIGH( 690, Operator)
-REG_NAME_HIGH( 691, PreOperator)
-REG_NAME_HIGH( 692, PostOperator)
-REG_NAME_HIGH( 693, Final)
-REG_NAME_HIGH( 694, Iterator)
-REG_NAME_HIGH( 695, Latent)
-REG_NAME_HIGH( 696, Return)
-REG_NAME_HIGH( 697, Singular)
-REG_NAME_HIGH( 698, Simulated)
-REG_NAME_HIGH( 699, Exec)
-REG_NAME_HIGH( 700, Event)
-REG_NAME_HIGH( 701, Static)
-
-// Variable declaration.
-REG_NAME_HIGH( 710, Var)
-REG_NAME_HIGH( 711, Local)
-REG_NAME_HIGH( 712, Import)
-REG_NAME_HIGH( 713, From)
-
-// Special commands.
-REG_NAME_HIGH( 720, Spawn)
-
-// Misc.
-REGISTER_NAME( 740, Tag)
-REGISTER_NAME( 742, Role)
-REGISTER_NAME( 743, RemoteRole)
-REGISTER_NAME( 746, Generate)
-REGISTER_NAME( 747, AllInput)
-
-// Log messages.
-REGISTER_NAME( 760, Log)
-REGISTER_NAME( 761, Critical)
-REGISTER_NAME( 762, Init)
-REGISTER_NAME( 763, Exit)
-REGISTER_NAME( 764, Cmd)
-REGISTER_NAME( 765, Play)
-REGISTER_NAME( 766, Console)
-REGISTER_NAME( 767, Warning)
-REGISTER_NAME( 768, ExecWarning)
-REGISTER_NAME( 769, ScriptWarning)
-REGISTER_NAME( 770, ScriptLog)
-REGISTER_NAME( 771, Dev)
-REGISTER_NAME( 772, DevNet)
-REGISTER_NAME( 773, DevPath)
-REGISTER_NAME( 774, DevNetTraffic)
-REGISTER_NAME( 775, DevAudio)
-REGISTER_NAME( 776, DevLoad)
-REGISTER_NAME( 777, DevSave)
-REGISTER_NAME( 778, DevGarbage)
-REGISTER_NAME( 779, DevKill)
-REGISTER_NAME( 780, DevReplace)
-REGISTER_NAME( 781, DevMusic)
-REGISTER_NAME( 782, DevSound)
-REGISTER_NAME( 783, DevCompile)
-REGISTER_NAME( 784, DevBind)
-REGISTER_NAME( 785, Localization)
-REGISTER_NAME( 786, Compatibility)
-
-// Console text colors.
-REGISTER_NAME( 800, White)
-REGISTER_NAME( 801, Black)
-REGISTER_NAME( 802, Red)
-REGISTER_NAME( 803, Green)
-REGISTER_NAME( 804, Blue)
-REGISTER_NAME( 805, Cyan)
-REGISTER_NAME( 806, Magenta)
-REGISTER_NAME( 807, Yellow)
-REGISTER_NAME( 808, DefaultColor)
-
-// Misc.
-REGISTER_NAME( 820, KeyType)
-REGISTER_NAME( 821, KeyEvent)
-REGISTER_NAME( 822, Write)
-REGISTER_NAME( 823, Message)
-REGISTER_NAME( 824, InitialState)
-REGISTER_NAME( 825, Texture)
-REGISTER_NAME( 826, Sound)
-REGISTER_NAME( 827, FireTexture)
-REGISTER_NAME( 828, IceTexture)
-REGISTER_NAME( 829, WaterTexture)
-REGISTER_NAME( 830, WaveTexture)
-REGISTER_NAME( 831, WetTexture)
 
 /*-----------------------------------------------------------------------------
 	Closing.

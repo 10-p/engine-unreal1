@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnAudio.cpp: Unreal base audio.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney
@@ -13,6 +13,134 @@ Revision history:
 	USound implementation.
 -----------------------------------------------------------------------------*/
 
+#pragma DISABLE_OPTIMIZATION
+void FSoundData::Load()
+{
+	guard(FSoundData::Load);
+	UBOOL Loaded = SavedPos>0;
+
+	guard(0);
+	TLazyArray<BYTE>::Load();
+	unguard;
+	if( Loaded )
+	{
+		// Calculate our duration.
+		guard(1);
+		guard(callingGetPerioid);
+		Owner->Duration = GetPeriod();
+		unguard;
+		unguard;
+
+		// Derive these from the exposed 'low quality' preference setting.
+		INT Force8Bit = 0;
+		INT ForceHalve = 0;
+		guard(3);
+		if( Owner->Audio && Owner->Audio->GetLowQualitySetting() && !GIsEditor )
+		{
+			Force8Bit = 1;
+			ForceHalve = 1;
+		}
+		unguard;
+
+		// Frequencies below this sample rate will NOT be downsampled.
+		DWORD FreqThreshold = 22050;
+
+		// Reduce sound frequency and/or bit depth if required.
+		if( Force8Bit || ForceHalve )
+		{		
+			// If ReadWaveInfo returns true, all relevant Wave chunks were found and 
+			// all pointers in the WaveInfo structure have been successfully initialized.			
+			guard(4);
+			FWaveModInfo WaveInfo;
+			if( WaveInfo.ReadWaveInfo(*this) && WaveInfo.SampleDataSize>4  ) 
+			{				
+				// Three main conversions:
+				// * Halving the frequency -> simple 0.25, 0.50, 0.25 kernel. 
+				// * Reducing bit-depth 8->16  
+				// * Both in one sweep.  
+				//
+				// Important: Wave data ALWAYS padded to use 16-bit alignment even
+				// though the number of bytes in pWaveDataSize may be odd.	
+				UBOOL ReduceBits = ((Force8Bit) && (*WaveInfo.pBitsPerSample == 16));
+				UBOOL ReduceFreq = ((ForceHalve) && (*WaveInfo.pSamplesPerSec >= FreqThreshold));
+				if( ReduceBits && ReduceFreq )
+				{
+					// Convert 16-bit sample to 8 bit and halve the frequency too.
+					guard(5);
+					WaveInfo.HalveReduce16to8();
+					unguard;
+				}
+				else if (ReduceBits && (!ReduceFreq))
+				{	
+					// Convert 16-bit sample down to 8-bit.
+					guard(6);
+					WaveInfo.Reduce16to8();
+					unguard;
+				}
+				else if( ReduceFreq )
+				{
+					// Just halve the frequency. Separate cases for 16 and 8 bits.
+					guard(7);
+					WaveInfo.HalveData();
+					unguard;
+				}
+				guard(8);
+				WaveInfo.UpdateWaveData( *this );
+				unguard;
+			}
+			unguard;
+		}
+
+		// Register it.
+		guard(2);
+		Owner->OriginalSize = Num();
+
+		if( Owner->Audio && !GIsEditor )
+		{
+			Owner->Audio->RegisterSound( Owner );
+#if defined(PLATFORM_DREAMCAST)
+			// On Dreamcast, once the audio backend has uploaded the sample
+			// into AICA RAM we do not need to keep another copy in system RAM.
+			//Empty();
+#endif
+		}
+		unguard;
+	}
+	unguard;
+}
+
+FLOAT FSoundData::GetPeriod()
+{
+	// Ensure the data is present.
+	guard(a);
+	TLazyArray<BYTE>::Load();
+	unguard;
+	// Calculate the sound's duration.
+	FLOAT Period = 0.0f;
+	FWaveModInfo WaveInfo;
+	if( WaveInfo.ReadWaveInfo(*this) )
+	{
+		#define DEFAULT_FREQUENCY (22050)
+#ifdef PLATFORM_DREAMCAST
+		INT SPS, Channels, BitsPerSample, WaveDataSize;
+		__builtin_memcpy( &SPS, WaveInfo.pSamplesPerSec, sizeof(INT) );
+		__builtin_memcpy( &Channels, WaveInfo.pChannels, sizeof(INT) );
+		__builtin_memcpy( &BitsPerSample, WaveInfo.pBitsPerSample, sizeof(INT) );
+		__builtin_memcpy( &WaveDataSize, WaveInfo.pWaveDataSize, sizeof(INT) );
+#else
+		INT SPS = *WaveInfo.pSamplesPerSec;
+		INT Channels = *WaveInfo.pChannels;
+		INT BitsPerSample = *WaveInfo.pBitsPerSample;
+		INT WaveDataSize = *WaveInfo.pWaveDataSize;
+#endif
+		if (! SPS) SPS = DEFAULT_FREQUENCY;
+		INT DurDiv = Channels * BitsPerSample * SPS;
+		if ( DurDiv ) Period = WaveDataSize * 8.f / (FLOAT)DurDiv;
+		//debugf(TEXT("Name %19s pChannels %9i pBitsps %9i pSampPs %9i pWaveDataSize %9i Time %9f"),Owner->GetName(),Channels,BitsPerSample,SPS,WaveDataSize, Period );
+	}	
+	return Period;
+}
+
 void USound::Serialize( FArchive& Ar )
 {
 	guard(USound::Serialize);
@@ -23,75 +151,22 @@ void USound::Serialize( FArchive& Ar )
 		Ar << Data;
 		if( Ar.IsLoading() )
 		{
-			// Derive these from the exposed 'low quality' preference setting.
-			INT Force8Bit = 0;
-			INT ForceHalve = 0;
-			if( Audio && Audio->GetLowQualitySetting() && !GIsEditor )
-			{
-				Force8Bit = 1;
-				ForceHalve = 1;
-			}
-
-			// Frequencies below this sample rate will NOT be downsampled.
-			DWORD FreqThreshold = 22050;
-
-			// Reduce sound frequency and/or bit depth if required.
-			if( Force8Bit || ForceHalve )
-			{		
-				// If ReadWaveInfo returns true, all relevant Wave chunks were found and 
-				// all pointers in the WaveInfo structure have been successfully initialized.
-				FWaveModInfo WaveInfo;
-				if( WaveInfo.ReadWaveInfo(Data) &&  (WaveInfo.SampleDataSize > 4)  ) 
-				{				
-					// Three main conversions:
-					// * Halving the frequency -> simple 0.25, 0.50, 0.25 kernel. 
-					// * Reducing bit-depth 8->16  
-					// * Both in one sweep.  
-					//
-					// Important: Wave data ALWAYS padded to use 16-bit alignment even
-					// though the number of bytes in pWaveDataSize may be odd.	
-					UBOOL ReduceBits = ((Force8Bit) && (*WaveInfo.pBitsPerSample == 16));
-					UBOOL ReduceFreq = ((ForceHalve) && (*WaveInfo.pSamplesPerSec >= FreqThreshold));
-					if( ReduceBits && ReduceFreq )
-					{
-						// Convert 16-bit sample to 8 bit and halve the frequency too.
-						WaveInfo.HalveReduce16to8();
-					}
-					else if (ReduceBits && (!ReduceFreq))
-					{	
-						// Convert 16-bit sample down to 8-bit.
-						WaveInfo.Reduce16to8();
-					}
-					else if( ReduceFreq )
-					{
-						// Just halve the frequency. Separate cases for 16 and 8 bits.
-						WaveInfo.HalveData();				
-					}
-					WaveInfo.UpdateWaveData( Data );
-				}
-			}
-
-			// Register it.
 			OriginalSize = Data.Num();
-			if( Audio && !GIsEditor )
-				Audio->RegisterSound( this );
 		}
 	}
-	else Ar.CountBytes( OriginalSize );
+	else
+	{
+		Ar.CountBytes( OriginalSize, OriginalSize );
+	}
 	unguard;
 }
+
 void USound::Destroy()
 {
 	guard(USound::Destroy);
 	if( Audio )
 		Audio->UnregisterSound( this );
 	Super::Destroy();
-	unguard;
-}
-void USound::Export( FOutputDevice& Out, const char* FileType, INT Indent )
-{
-	guard(USound::Export);
-	Out.WriteBinary( &Data(0), Data.Num() );
 	unguard;
 }
 
@@ -108,160 +183,130 @@ IMPLEMENT_CLASS(USound);
 	WaveModInfo implementation - downsampling of wave files.
 -----------------------------------------------------------------------------*/
 
-#if !__INTEL_BYTE_ORDER__
-
-static _WORD wBitsPerSample = 0;
-
-//
-//	Helpers for the below function.
-//
-static inline void ByteSwapChunk( FFormatChunk* Chunk )
-{
-	LittleEndianRef( Chunk->wFormatTag );
-	LittleEndianRef( Chunk->nChannels );
-	LittleEndianRef( Chunk->nSamplesPerSec );
-	LittleEndianRef( Chunk->nAvgBytesPerSec );
-	LittleEndianRef( Chunk->nBlockAlign );
-	LittleEndianRef( Chunk->wBitsPerSample );
-	//LittleEndianRef( Chunk->cbSize );
-}
-
-static inline void ByteSwapChunk( FSampleChunk* Chunk )
-{
-	LittleEndianRef( Chunk->dwSamplePeriod );
-	LittleEndianRef( Chunk->dwMIDIUnityNote );
-	LittleEndianRef( Chunk->dwMIDIPitchFraction );
-	LittleEndianRef( Chunk->dwSMPTEFormat );
-	LittleEndianRef( Chunk->dwSMPTEOffset );
-	LittleEndianRef( Chunk->cSampleLoops );
-	LittleEndianRef( Chunk->cbSamplerData );
-
-	// Swap all the FSampleLoop structs that begin right after this chunk header.
-	FSampleLoop* Loop = (FSampleLoop*) ((BYTE*)Chunk + sizeof(FSampleChunk));
-	for( INT i = 0; i < Chunk->cSampleLoops; ++i, ++Loop )
-	{
-		LittleEndianRef( Loop->dwIdentifier );
-		LittleEndianRef( Loop->dwType );
-		LittleEndianRef( Loop->dwStart );
-		LittleEndianRef( Loop->dwEnd );
-		LittleEndianRef( Loop->dwFraction );
-		LittleEndianRef( Loop->dwPlayCount );
-	}
-}
-
-//
-//	Swaps fields in one wave chunk.
-//
-static inline void ByteSwapChunk( FRiffChunk* RiffChunk )
-{
-	// These will be filled in as we go through the chunks.
-	BYTE* Samples = nullptr;
-	BYTE* SamplesEnd = nullptr;
-
-	// Swap common chunk fields.
-	LittleEndianRef( RiffChunk->ChunkID );
-	LittleEndianRef( RiffChunk->ChunkLen );
-
-	// Swap specific chunks that we will need.
-	switch( RiffChunk->ChunkID )
-	{
-		case mmioFOURCC('f','m','t',' '):
-		{
-			FFormatChunk* FmtChunk = (FFormatChunk*)((BYTE*)RiffChunk + 8);
-			ByteSwapChunk( FmtChunk );
-			wBitsPerSample = FmtChunk->wBitsPerSample;
-			break;
-		}
-		case mmioFOURCC('d','a','t','a'):
-		{
-			Samples = (BYTE*)RiffChunk + 8;
-			SamplesEnd = Samples + RiffChunk->ChunkLen;
-			break;
-		}
-		case mmioFOURCC('s','m','p','l'):
-		{
-			FSampleChunk* SmplChunk = (FSampleChunk*)((BYTE*)RiffChunk + 8);
-			ByteSwapChunk( SmplChunk );
-			break;
-		}
-		default:
-			break;
-	}
-
-	// If we found the data chunk, swap the samples.
-	if( Samples )
-	{
-		if( wBitsPerSample == 16 )
-		{
-			for( _WORD *i = (_WORD*)Samples; i < (_WORD*)SamplesEnd; i++ )
-				*i = LittleEndian( *i );
-		}
-		else if( wBitsPerSample == 32 )
-		{
-			for( DWORD *i = (DWORD*)Samples; i < (DWORD*)SamplesEnd; i++ )
-				*i = LittleEndian( *i );
-		}
-	}
-}
-
-//
-//	Byte-swap wave file headers.
-//	Assumes WaveDataEnd is already set.
-//	Does nothing on LE platforms.
-//
-void FWaveModInfo::ByteSwapWave( TArray<BYTE>& WavData )
-{
-	wBitsPerSample = 0;
-	// Swap header fields.
-	FRiffWaveHeader* RiffHdr = (FRiffWaveHeader*)&WavData(0);
-	LittleEndianRef( RiffHdr->rID );
-	LittleEndianRef( RiffHdr->ChunkLen );
-	LittleEndianRef( RiffHdr->wID );
-	// Swap all the chunks we're going to use.
-	FRiffChunk* RiffChunk = (FRiffChunk*)&WavData(3*4);
-	while( ((BYTE*)RiffChunk + 8) < WaveDataEnd )
-	{
-		ByteSwapChunk( RiffChunk );
-		// Go to next chunk.
-		RiffChunk = (FRiffChunk*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
-	}
-}
-
-#endif // !__INTEL_BYTE_ORDER__
-
 //
 //	Figure out the WAVE file layout.
 //
 UBOOL FWaveModInfo::ReadWaveInfo( TArray<BYTE>& WavData )
 {
+#ifdef PLATFORM_DREAMCAST
 	guard(FWaveModInfo::ReadWaveInfo);
 
+	if( WavData.Num() < (INT)sizeof(FRiffWaveHeader) )
+		return 0;
+
+	BYTE* WaveStart = &WavData(0);
+	WaveDataEnd = WaveStart + WavData.Num();
+
+	FRiffWaveHeader RiffHeader;
+	appMemcpy( &RiffHeader, WaveStart, sizeof(FRiffWaveHeader) );
+
+	// Verify we've got a real 'WAVE' header.
+	if( RiffHeader.wID != mmioFOURCC('W','A','V','E') )
+		return 0;
+
+	pMasterSize = (DWORD*)( WaveStart + STRUCT_OFFSET( FRiffWaveHeader, ChunkLen ) );
+
+	// Helper lambda replacement to safely walk chunks.
+	BYTE* ChunkCursor = WaveStart + sizeof(FRiffWaveHeader);
+	FRiffChunkOld ChunkHeader;
+
+	// Look for the 'fmt ' chunk.
+	while( ChunkCursor + sizeof(FRiffChunkOld) <= WaveDataEnd )
+	{
+		appMemcpy( &ChunkHeader, ChunkCursor, sizeof(FRiffChunkOld) );
+		if( ChunkHeader.ChunkID == mmioFOURCC('f','m','t',' ') )
+			break;
+
+		ChunkCursor += Pad16Bit( ChunkHeader.ChunkLen ) + sizeof(FRiffChunkOld);
+	}
+
+	if( ChunkCursor + sizeof(FRiffChunkOld) > WaveDataEnd || ChunkHeader.ChunkID != mmioFOURCC('f','m','t',' ') )
+		return 0;
+
+	BYTE* FmtData = ChunkCursor + sizeof(FRiffChunkOld);
+	if( FmtData + sizeof(FFormatChunk) > WaveDataEnd )
+		return 0;
+
+	FFormatChunk FmtCopy;
+	appMemcpy( &FmtCopy, FmtData, sizeof(FFormatChunk) );
+
+	pBitsPerSample  = (_WORD*)( FmtData + STRUCT_OFFSET( FFormatChunk, wBitsPerSample ) );
+	pSamplesPerSec  = (DWORD*)( FmtData + STRUCT_OFFSET( FFormatChunk, nSamplesPerSec ) );
+	pAvgBytesPerSec = (DWORD*)( FmtData + STRUCT_OFFSET( FFormatChunk, nAvgBytesPerSec ) );
+	pBlockAlign		= (_WORD*)( FmtData + STRUCT_OFFSET( FFormatChunk, nBlockAlign ) );
+	pChannels       = (_WORD*)( FmtData + STRUCT_OFFSET( FFormatChunk, nChannels ) );
+
+	// Look for the 'data' chunk.
+	ChunkCursor = WaveStart + sizeof(FRiffWaveHeader);
+	while( ChunkCursor + sizeof(FRiffChunkOld) <= WaveDataEnd )
+	{
+		appMemcpy( &ChunkHeader, ChunkCursor, sizeof(FRiffChunkOld) );
+		if( ChunkHeader.ChunkID == mmioFOURCC('d','a','t','a') )
+			break;
+
+		ChunkCursor += Pad16Bit( ChunkHeader.ChunkLen ) + sizeof(FRiffChunkOld);
+	}
+
+	if( ChunkCursor + sizeof(FRiffChunkOld) > WaveDataEnd || ChunkHeader.ChunkID != mmioFOURCC('d','a','t','a') )
+		return 0;
+
+	SampleDataStart = ChunkCursor + sizeof(FRiffChunkOld);
+	pWaveDataSize   = (DWORD*)( ChunkCursor + STRUCT_OFFSET( FRiffChunkOld, ChunkLen ) );
+	SampleDataSize  = ChunkHeader.ChunkLen;
+	OldBitsPerSample = FmtCopy.wBitsPerSample;
+	SampleDataEnd   = SampleDataStart + SampleDataSize;
+
+	if( SampleDataEnd > WaveDataEnd )
+		return 0;
+
+	NewDataSize	= SampleDataSize;
+
+	// Look for a 'smpl' chunk (optional).
+	ChunkCursor = WaveStart + sizeof(FRiffWaveHeader);
+	while( ChunkCursor + sizeof(FRiffChunkOld) <= WaveDataEnd )
+	{
+		appMemcpy( &ChunkHeader, ChunkCursor, sizeof(FRiffChunkOld) );
+		if( ChunkHeader.ChunkID == mmioFOURCC('s','m','p','l') )
+			break;
+
+		ChunkCursor += Pad16Bit( ChunkHeader.ChunkLen ) + sizeof(FRiffChunkOld);
+	}
+
+	// Chunk found ? smpl chunk is optional.
+	// Find the first sample-loop structure, and the total number of them.
+	if( ChunkCursor + sizeof(FRiffChunkOld) <= WaveDataEnd && ChunkHeader.ChunkID == mmioFOURCC('s','m','p','l') )
+	{
+		BYTE* SampleChunkData = ChunkCursor + sizeof(FRiffChunkOld);
+		if( SampleChunkData + sizeof(FSampleChunk) <= WaveDataEnd )
+		{
+			FSampleChunk SampleChunkCopy;
+			appMemcpy( &SampleChunkCopy, SampleChunkData, sizeof(FSampleChunk) );
+			SampleLoopsNum  = SampleChunkCopy.cSampleLoops; // Number of tSampleLoop structures.
+			// First tSampleLoop structure starts right after the tSampleChunk.
+			pSampleLoop = (FSampleLoop*) ( SampleChunkData + sizeof(FSampleChunk) ); 
+		}
+	}
+		
+	return 1;
+	unguard;
+#else
+	guard(FWaveModInfo::ReadWaveInfo);
 	FFormatChunk* FmtChunk;
 	FRiffWaveHeader* RiffHdr = (FRiffWaveHeader*)&WavData(0);
 	WaveDataEnd = &WavData(0) + WavData.Num();	
 	
 	// Verify we've got a real 'WAVE' header.
-#if __INTEL_BYTE_ORDER__
 	if( RiffHdr->wID != ( mmioFOURCC('W','A','V','E') )  )
 		return 0;
-#else
-	if( RiffHdr->wID == ( mmioFOURCC('E','V','A','W') ) )
-	{
-		// Little-endian WAV file, swap it.
-		ByteSwapWave( WavData );
-	}
-	if( RiffHdr->wID != ( mmioFOURCC('W','A','V','E') ) )
-		return 0;
-#endif
 
 	pMasterSize = &RiffHdr->ChunkLen;
 
-	FRiffChunk* RiffChunk = (FRiffChunk*)&WavData(3*4);
+	FRiffChunkOld* RiffChunk = (FRiffChunkOld*)&WavData(3*4);
 	// Look for the 'fmt ' chunk.
 	while( ( ((BYTE*)RiffChunk + 8) < WaveDataEnd)  && ( RiffChunk->ChunkID != mmioFOURCC('f','m','t',' ') ) )
 	{
 		// Go to next chunk.
-		RiffChunk = (FRiffChunk*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
+		RiffChunk = (FRiffChunkOld*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
 	}
 	// Chunk found ?
 	if( RiffChunk->ChunkID != mmioFOURCC('f','m','t',' ') )
@@ -275,12 +320,12 @@ UBOOL FWaveModInfo::ReadWaveInfo( TArray<BYTE>& WavData )
 	pChannels       = &FmtChunk->nChannels;
 
 	// re-initalize the RiffChunk pointer
-	RiffChunk = (FRiffChunk*)&WavData(3*4);
+	RiffChunk = (FRiffChunkOld*)&WavData(3*4);
 	// Look for the 'data' chunk.
 	while( ( ((BYTE*)RiffChunk + 8) < WaveDataEnd) && ( RiffChunk->ChunkID != mmioFOURCC('d','a','t','a') ) )
 	{
 		// Go to next chunk.
-		RiffChunk = (FRiffChunk*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
+		RiffChunk = (FRiffChunkOld*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
 	} 
 	// Chunk found ?
 	if( RiffChunk->ChunkID != mmioFOURCC('d','a','t','a') )
@@ -295,26 +340,28 @@ UBOOL FWaveModInfo::ReadWaveInfo( TArray<BYTE>& WavData )
 	NewDataSize	= SampleDataSize;
 
 	// Re-initalize the RiffChunk pointer
-	RiffChunk = (FRiffChunk*)&WavData(3*4);
+	RiffChunk = (FRiffChunkOld*)&WavData(3*4);
 	// Look for a 'smpl' chunk.
 	while( ( (((BYTE*)RiffChunk) + 8) < WaveDataEnd) && ( RiffChunk->ChunkID != mmioFOURCC('s','m','p','l') ) )
 	{
 		// Go to next chunk.
-		RiffChunk = (FRiffChunk*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
+		RiffChunk = (FRiffChunkOld*) ( (BYTE*)RiffChunk + Pad16Bit(RiffChunk->ChunkLen) + 8); 
 	} 
 
 	// Chunk found ? smpl chunk is optional.
 	// Find the first sample-loop structure, and the total number of them.
-	if( (BYTE*)RiffChunk+8<WaveDataEnd && RiffChunk->ChunkID == mmioFOURCC('s','m','p','l') )
+
+	if( (BYTE*)RiffChunk+4<WaveDataEnd && RiffChunk->ChunkID == mmioFOURCC('s','m','p','l') )
 	{
 		FSampleChunk* pSampleChunk =  (FSampleChunk*)( (BYTE*)RiffChunk + 8);
 		SampleLoopsNum  = pSampleChunk->cSampleLoops; // Number of tSampleLoop structures.
 		// First tSampleLoop structure starts right after the tSampleChunk.
 		pSampleLoop = (FSampleLoop*) ((BYTE*)pSampleChunk + sizeof(FSampleChunk)); 
 	}
-		
+
 	return 1;
 	unguard;
+#endif
 }
 
 
@@ -323,6 +370,67 @@ UBOOL FWaveModInfo::ReadWaveInfo( TArray<BYTE>& WavData )
 //
 UBOOL FWaveModInfo::UpdateWaveData( TArray<BYTE>& WavData )
 {
+#ifdef PLATFORM_DREAMCAST
+	guard(FWaveModInfo::UpdateWaveData);
+	if( NewDataSize < SampleDataSize )
+	{		
+		// Shrinkage of data chunk in bytes -> chunk data must always remain 16-bit-padded.
+		INT ChunkShrinkage = Pad16Bit(SampleDataSize)  - Pad16Bit(NewDataSize);
+
+		// Update sizes.
+		*pWaveDataSize  = NewDataSize;
+		*pMasterSize   -= ChunkShrinkage;
+
+		// Refresh all wave parameters depending on bit depth and/or sample rate.
+		*pBlockAlign    =  *pChannels * (*pBitsPerSample >> 3); // channels * Bytes per sample
+		*pAvgBytesPerSec = *pBlockAlign * *pSamplesPerSec; //sample rate * Block align
+
+		// Update 'smpl' chunk data also, if present.
+		if (SampleLoopsNum && pSampleLoop)
+		{
+			BYTE* SampleLoopPtr = (BYTE*)pSampleLoop;
+			INT SampleDivisor = ( (SampleDataSize *  *pBitsPerSample) / (NewDataSize ) );
+			for (INT SL = 0; SL<SampleLoopsNum; SL++)
+			{
+				FSampleLoop LoopCopy;
+				appMemcpy( &LoopCopy, SampleLoopPtr, sizeof(FSampleLoop) );
+				LoopCopy.dwStart = LoopCopy.dwStart  * OldBitsPerSample / SampleDivisor;
+				LoopCopy.dwEnd   = LoopCopy.dwEnd  * OldBitsPerSample / SampleDivisor;
+				appMemcpy( SampleLoopPtr, &LoopCopy, sizeof(FSampleLoop) );
+				SampleLoopPtr += sizeof(FSampleLoop); // Next TempSampleLoop structure.
+			}	
+		}		
+			
+		// Now shuffle back all data after wave data by SampleDataSize/2 (+ padding) bytes 
+		// INT SampleShrinkage = ( SampleDataSize/4) * 2;
+		BYTE* NewWaveDataEnd = SampleDataEnd - ChunkShrinkage;
+
+		for ( INT pt = 0; pt< ( WaveDataEnd -  SampleDataEnd); pt++ )
+		{ 
+			NewWaveDataEnd[pt] =  SampleDataEnd[pt];
+		}			
+
+		// Resize the dynamic array.
+		WavData.Remove( WavData.Num() - ChunkShrinkage, ChunkShrinkage );
+		
+		/*
+		static INT SavedBytes = 0;
+		SavedBytes += ChunkShrinkage;
+		debugf(NAME_Log," Audio shrunk by: %i bytes, total savings %i bytes.",ChunkShrinkage,SavedBytes);
+		debugf(NAME_Log," New BitsPerSample: %i ", *pBitsPerSample);
+		debugf(NAME_Log," New SamplesPerSec: %i ", *pSamplesPerSec);
+		debugf(NAME_Log," Olddata/NEW*wav* sizes: %i %i ", SampleDataSize, *pMasterSize);
+		*/
+	}
+
+	// Noise gate filtering assumes 8-bit sound.
+	// Warning: While very useful on SOME sounds, it erased too many low-volume sound fx
+	// in its current form - even when 'noise' level scaled to average sound amplitude.
+	// if (NoiseGate) NoiseGateFilter();
+
+	return 1;
+	unguard;
+#else
 	guard(FWaveModInfo::UpdateWaveData);
 	if( NewDataSize < SampleDataSize )
 	{		
@@ -360,7 +468,7 @@ UBOOL FWaveModInfo::UpdateWaveData( TArray<BYTE>& WavData )
 		}			
 
 		// Resize the dynamic array.
-		WavData.SetNum( WavData.Num() - ChunkShrinkage );
+		WavData.Remove( WavData.Num() - ChunkShrinkage, ChunkShrinkage );
 		
 		/*
 		static INT SavedBytes = 0;
@@ -379,6 +487,7 @@ UBOOL FWaveModInfo::UpdateWaveData( TArray<BYTE>& WavData )
 
 	return 1;
 	unguard;
+#endif
 }
 
 //
@@ -591,7 +700,6 @@ void FWaveModInfo::NoiseGateFilter()
 	}
 	unguard;
 }
-
 /*-----------------------------------------------------------------------------
 	UMusic implementation.
 -----------------------------------------------------------------------------*/
@@ -603,11 +711,30 @@ void UMusic::Serialize( FArchive& Ar )
 	Ar << FileType;
 	if( Ar.IsLoading() || Ar.IsSaving() )
 	{
+#ifdef PLATFORM_LOW_MEMORY
+		// Low memory: read the seek position and skip the data
+		if( Ar.IsLoading() && Ar.Ver() > 61 )
+		{
+			INT SeekPos = 0;
+			Ar << SeekPos;
+			Ar.Seek( SeekPos );
+		}
+		else
+		{
+			Ar << Data;
+			Data.Empty();
+		}
+		OriginalSize = 0;
+#else
 		Ar << Data;
 		if( Ar.IsLoading() )
 			OriginalSize = Data.Num();
+#endif
 	}
-	else Ar.CountBytes( OriginalSize );
+	else
+	{
+		Ar.CountBytes( OriginalSize, OriginalSize );
+	}
 	unguard;
 }
 void UMusic::Destroy()
@@ -616,12 +743,6 @@ void UMusic::Destroy()
 	if( Audio )
 		Audio->UnregisterMusic( this );
 	Super::Destroy();
-	unguard;
-}
-void UMusic::Export( FOutputDevice& Out, const char* FileType, int Indent )
-{
-	guard(UMusic::Export);
-	Out.WriteBinary( &Data(0), Data.Num() );
 	unguard;
 }
 void UMusic::PostLoad()

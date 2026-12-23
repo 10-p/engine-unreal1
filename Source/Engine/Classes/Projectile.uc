@@ -4,9 +4,9 @@
 // A delayed-hit projectile moves around for some time after it is created.
 // An instant-hit projectile acts immediately. 
 //=============================================================================
-class Projectile expands Actor
+class Projectile extends Actor
 	abstract
-	intrinsic;
+	native;
 
 #exec Texture Import File=Textures\S_Camera.pcx Name=S_Camera Mips=Off Flags=2
 
@@ -20,6 +20,7 @@ var() float    MaxSpeed;            // Limit on speed of projectile (0 means no 
 // Damage attributes.
 var() float    Damage;         
 var() int	   MomentumTransfer; // Momentum imparted by impacting projectile.
+var() name	   MyDamageType;
 
 // Projectile sound effects
 var() sound    SpawnSound;		// Sound made when projectile is spawned.
@@ -27,6 +28,9 @@ var() sound	   ImpactSound;		// Sound made when projectile hits something.
 var() sound    MiscSound;		// Miscellaneous Sound.
 
 var() float		ExploWallOut;	// distance to move explosions out from wall
+
+// explosion decal
+var() class<Decal> ExplosionDecal;
 
 //==============
 // Encroachment
@@ -40,7 +44,7 @@ function bool EncroachingOn( actor Other )
 
 //==============
 // Touching
-singular function Touch(Actor Other)
+simulated singular function Touch(Actor Other)
 {
 	local actor HitActor;
 	local vector HitLocation, HitNormal, TestLocation;
@@ -56,7 +60,7 @@ singular function Touch(Actor Other)
 	 	HitActor = Trace(HitLocation, HitNormal, Location, OldLocation, true);
 		if (HitActor == Other)
 		{
-			if ( (Pawn(Other) != None) 
+			if ( Other.bIsPawn 
 				&& !Pawn(Other).AdjustHitLocation(HitLocation, Velocity) )
 					return;
 			ProcessTouch(Other, HitLocation); 
@@ -66,21 +70,26 @@ singular function Touch(Actor Other)
 	}
 }
 
-function ProcessTouch(Actor Other, Vector HitLocation)
+simulated function ProcessTouch(Actor Other, Vector HitLocation)
 {
 	//should be implemented in subclass
 }
 
-function HitWall (vector HitNormal, actor Wall)
+simulated function HitWall (vector HitNormal, actor Wall)
 {
-	if ( (Mover(Wall) != None) && Mover(Wall).bDamageTriggered )
-		Wall.TakeDamage( Damage, instigator, Location, MomentumTransfer * Normal(Velocity), '');
+	if ( Role == ROLE_Authority )
+	{
+		if ( (Mover(Wall) != None) && Mover(Wall).bDamageTriggered )
+			Wall.TakeDamage( Damage, instigator, Location, MomentumTransfer * Normal(Velocity), '');
 
-	MakeNoise(1.0);
+		MakeNoise(1.0);
+	}
 	Explode(Location + ExploWallOut * HitNormal, HitNormal);
+	if ( ExplosionDecal != None )
+		Spawn(ExplosionDecal,self,,Location, rotator(HitNormal));
 }
 
-function Explode(vector HitLocation, vector HitNormal)
+simulated function Explode(vector HitLocation, vector HitNormal)
 {
 	Destroy();
 }
@@ -104,8 +113,10 @@ defaultproperties
      CollisionHeight=+00000.000000
      bCollideActors=True
      bCollideWorld=True
-	 bAlwaysRelevant=true
+	 bNetTemporary=true
+	 bGameRelevant=true
+	 bReplicateInstigator=true
      Physics=PHYS_Projectile
      LifeSpan=+00140.000000
-     NetPriority=+00006.000000
+     NetPriority=+00002.500000
 }

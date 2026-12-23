@@ -1,17 +1,34 @@
 /*=============================================================================
 	UnTex.h: Unreal texture related classes.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
-#pragma pack (push,4) /* 4-byte packing on every target: these classes mirror UnrealScript's layout */
+
+#pragma pack (push,4) /* script-mirrored classes keep the Win32 /Zp4 layout on every target */
 
 /*-----------------------------------------------------------------------------
 	Constants.
 -----------------------------------------------------------------------------*/
 
-enum{NUM_PAL_COLORS=256};	// Number of colors in a standard palette.
+enum {NUM_PAL_COLORS=256};	// Number of colors in a standard palette.
+
+// Constants.
+enum
+{
+	EHiColor565_R = 0xf800,
+	EHiColor565_G = 0x07e0,
+	EHiColor565_B = 0x001f,
+
+	EHiColor555_R = 0x7c00,
+	EHiColor555_G = 0x03e0,
+	EHiColor555_B = 0x001f,
+
+	ETrueColor_R  = 0x00ff0000,
+	ETrueColor_G  = 0x0000ff00,
+	ETrueColor_B  = 0x000000ff,
+};
 
 /*-----------------------------------------------------------------------------
 	UPalette.
@@ -20,39 +37,16 @@ enum{NUM_PAL_COLORS=256};	// Number of colors in a standard palette.
 //
 // A truecolor value.
 //
+#define GET_COLOR_DWORD(color) (*(DWORD*)&(color))
 class ENGINE_API FColor
 {
 public:
 	// Variables.
-	union
-	{
-		struct
-		{
-			BYTE R,G,B,A;
-		};
-		struct
-		{
-			CHAR NormalU,NormalV;
-		};
-		DWORD D;
-		BYTE Component[4];
-	};
-
-	// Constants.
-	enum
-	{
-		EHiColor565_R = 0xf800,
-		EHiColor565_G = 0x07e0,
-		EHiColor565_B = 0x001f,
-
-		EHiColor555_R = 0x7c00,
-		EHiColor555_G = 0x03e0,
-		EHiColor555_B = 0x001f,
-
-		ETrueColor_R  = 0x00ff0000,
-		ETrueColor_G  = 0x0000ff00,
-		ETrueColor_B  = 0x000000ff,
-	};
+#if __INTEL_BYTE_ORDER__
+	BYTE R,G,B,A;
+#else
+	BYTE A,B,G,R;
+#endif
 
 	// Constructors.
 	FColor() {}
@@ -61,10 +55,10 @@ public:
 	FColor( BYTE InR, BYTE InG, BYTE InB, BYTE InA )
 	:	R(InR), G(InG), B(InB), A(InA) {}
 	FColor( const FPlane& P )
-	:	R(Clamp(appFloor(P.R*256),0,255))
-	,	G(Clamp(appFloor(P.G*256),0,255))
-	,	B(Clamp(appFloor(P.B*256),0,255))
-	,	A(Clamp(appFloor(P.W*256),0,255))
+	:	R(Clamp<INT>(appFloor(P.X*256),0,255))
+	,	G(Clamp<INT>(appFloor(P.Y*256),0,255))
+	,	B(Clamp<INT>(appFloor(P.Z*256),0,255))
+	,	A(Clamp<INT>(appFloor(P.W*256),0,255))
 	{}
 
 	// Serializer.
@@ -76,15 +70,16 @@ public:
 	// Operators.
 	UBOOL operator==( const FColor &C ) const
 	{
-		return R==C.R && G==C.G && B==C.B;
+		//return D==C.D;
+		return *(DWORD*)this == GET_COLOR_DWORD(C);
 	}
-	UBOOL operator!=( const FColor &C ) const
+	UBOOL operator!=( const FColor& C ) const
 	{
-		return R!=C.R || G!=C.G || B!=C.B;
+		return GET_COLOR_DWORD(*this)!=GET_COLOR_DWORD(C);
 	}
 	INT Brightness() const
 	{
-		return (2*(int)R + 3*(int)G + 1*(int)B)>>3;
+		return (2*(INT)R + 3*(INT)G + 1*(INT)B)>>3;
 	}
 	FLOAT FBrightness() const
 	{
@@ -92,15 +87,26 @@ public:
 	}
 	DWORD TrueColor() const
 	{
+		DWORD D=*(DWORD*)this;
 		return ((D&0xff)<<16) + (D&0xff00) + ((D&0xff0000)>>16);
 	}
 	_WORD HiColor565() const
 	{
+		DWORD D=GET_COLOR_DWORD(*this);
 		return ((D&0xf8) << 8) + ((D&0xfC00) >> 5) + ((D&0xf80000) >> 19);
 	}
 	_WORD HiColor555() const
 	{
+		DWORD D=GET_COLOR_DWORD(*this);
 		return ((D&0xf8) << 7) + ((D&0xf800) >> 6) + ((D&0xf80000) >> 19);
+	}
+	inline _WORD RGB888ToARGB1555() const
+	{
+		return ((B & 0xF8) >> 3) | ((G & 0xF8) << 2) | ((R & 0xF8) << 7) | 0x8000;
+	}
+	inline _WORD BGRA7777ToRGB565() const
+	{
+		return ((R & 0x7C) >> 2) | ((G & 0x7E) << 4) | ((B & 0x7C) << 9);
 	}
 	FVector Plane() const
 	{
@@ -111,15 +117,7 @@ public:
 		return FColor( Plane() * (1.0 - Amount/24.0) );
 	}
 };
-
 extern ENGINE_API FPlane FGetHSV( BYTE H, BYTE S, BYTE V );
-
-enum EBestMatchRange
-{
-	RANGE_All           = 0,
-	RANGE_AllButZero    = 1,
-	RANGE_AllButWindows = 2,
-};
 
 //
 // A palette object.  Holds NUM_PAL_COLORS unique FColor values, 
@@ -132,63 +130,82 @@ class ENGINE_API UPalette : public UObject
 	// Variables.
 	TArray<FColor> Colors;
 
-	// Constructors. 
+	// Constructors.
+	UPalette();
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 
 	// UPalette interface.
-	BYTE BestMatch( FColor Color, EBestMatchRange Range );
+	BYTE BestMatch( FColor Color, INT First );
 	UPalette* ReplaceWithExisting();
-	void Smooth();
 	void FixPalette();
-	void Flush();
 };
 
 /*-----------------------------------------------------------------------------
 	UTexture and FTextureInfo.
 -----------------------------------------------------------------------------*/
 
-// Maximum texture dimension.
-enum {MAX_TEXTURE_SIZE=1024};
-
-// Flags for normal textures.
-enum ETextureFlags
+// Texture level-of-detail sets.
+enum ELODSet
 {
-	// General info about the texture.
-	TF_Realtime         = 0x00000008,   // Texture data (not animation) changes in realtime.
-	TF_Parametric       = 0x00000010,   // Texture is parametric so data need not be saved.
-	TF_RealtimeChanged  = 0x00000020,   // Realtime texture has changed since last lock.
-	TF_RealtimePalette  = 0x00000040,	// Realtime palette.
+	LODSET_None  = 0,  // No level of detail mipmap tossing.
+	LODSET_World = 1,  // World level-of-detail set.
+	LODSET_Skin  = 2,  // Skin level-of-detail set.
+	LODSET_MAX   = 8,  // Maximum.
 };
 
+enum {MAX_TEXTURE_LOD=4};
+
 //
-// Information about one of the texture's mipmaps.
+// Base mipmap.
 //
-struct ENGINE_API FMipmap
+struct ENGINE_API FMipmapBase
 {
+public:
 	BYTE*			DataPtr;		// Pointer to data, valid only when locked.
 	INT				USize,  VSize;	// Power of two tile dimensions.
 	BYTE			UBits,  VBits;	// Power of two tile bits.
-	TArray<BYTE>	DataArray;		// Data.
-	FMipmap()
-	{}
-	FMipmap( BYTE InUBits, BYTE InVBits )
+	FMipmapBase( BYTE InUBits, BYTE InVBits )
 	:	DataPtr		(0)
-	,	DataArray	()
 	,	USize		(1<<InUBits)
 	,	VSize		(1<<InVBits)
 	,	UBits		(InUBits)
 	,	VBits		(InVBits)
+	{}
+	FMipmapBase()
+	{}
+};
+
+//
+// Texture mipmap.
+//
+struct ENGINE_API FMipmap : public FMipmapBase
+{
+public:
+	TLazyArray<BYTE> DataArray; // Data.
+	FMipmap()
+	{}
+	FMipmap( BYTE InUBits, BYTE InVBits )
+	:	FMipmapBase( InUBits, InVBits )
+	,	DataArray( USize * VSize )
+	{}
+	FMipmap( BYTE InUBits, BYTE InVBits, INT InSize )
+	:	FMipmapBase( InUBits, InVBits )
+	,	DataArray( InSize )
+	{}
+	void Clear()
 	{
-		DataArray.Add( USize * VSize );
+		guard(FMipmap::Clear);
+		appMemzero( &DataArray(0), DataArray.Num() );
+		unguard;
 	}
 	friend FArchive& operator<<( FArchive& Ar, FMipmap& M )
 	{
 		guard(FMipmap<<);
-		return Ar << M.DataArray << M.USize << M.VSize << M.UBits << M.VBits;
-		if( Ar.IsLoading() )
-			M.DataPtr = NULL;
+		Ar << M.DataArray;
+		Ar << M.USize << M.VSize << M.UBits << M.VBits;
+		return Ar;
 		unguard;
 	}
 };
@@ -200,6 +217,30 @@ enum ETextureClear
 {
 	TCLEAR_Temporal	= 1,	// Clear temporal texture effects.
 	TCLEAR_Bitmap   = 2,    // Clear the immediate bitmap.
+};
+
+//
+// Texture formats.
+//
+enum ETextureFormat
+{
+	// Base types.
+	TEXF_P8			= 0x00,
+	TEXF_RGBA7		= 0x01,
+	TEXF_RGB16		= 0x02,
+	TEXF_DXT1       = 0x03,
+	TEXF_RGB8       = 0x04,
+	TEXF_RGBA8      = 0x05,
+	TEXF_MAX		= 0xff,
+
+	TEXF_EXT_START         = 128, // beginning of extended formats
+	TEXF_EXT_ARGB1555      = 128, // 16bpp ARGB1555
+	TEXF_EXT_ARGB1555_TWID = 129, // [Dreamcast] pre-twiddled 16bpp ARGB1555
+	TEXF_EXT_ARGB1555_VQ   = 130, // [Dreamcast] VQ-compressed pre-twiddled ARGB1555
+	TEXF_EXT_RGB565_TWID   = 131, // [Dreamcast] pre-twiddled RGB565
+	TEXF_EXT_RGB565_VQ     = 132, // [Dreamcast] VQ-compressed pre-twiddled RGB565
+	
+	TEXF_EXT_MAX
 };
 
 //
@@ -217,18 +258,18 @@ class ENGINE_API UBitmap : public UObject
 	INT			UClamp, VClamp;		// Clamped width, must be <= size.
 	FColor		MipZero;			// Overall average color of texture.
 	FColor		MaxColor;			// Maximum color for normalization.
-	DOUBLE		LastUpdateTime GCC_PACK(4);	// Last time texture was locked for rendering.
+	DOUBLE		LastUpdateTime;		// Last time texture was locked for rendering.
 
 	// Static.
-	static class UClient* Client;
+	static class UClient* __Client;
 
 	// Constructor.
 	UBitmap();
 
 	// UBitmap interface.
-	virtual void GetInfo( FTextureInfo& TextureInfo, DOUBLE Time )=0;
-	virtual INT GetNumMips()=0;
-	virtual FMipmap* GetMip( INT i )=0;
+	virtual void Lock( FTextureInfo& TextureInfo, DOUBLE Time, INT LOD, URenderDevice* RenDev )=0;
+	virtual void Unlock( FTextureInfo& TextureInfo )=0;
+	virtual FMipmapBase* GetMip( INT i )=0;
 };
 
 //
@@ -236,10 +277,10 @@ class ENGINE_API UBitmap : public UObject
 //
 class ENGINE_API UTexture : public UBitmap
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UTexture,UBitmap,CLASS_SafeReplace)
+	DECLARE_CLASS(UTexture,UBitmap,CLASS_SafeReplace)
 
 	// Subtextures.
-	UTexture*	BumpMap GCC_PACK(4);	// Bump map to illuminate this texture with.
+	UTexture*	BumpMap;			// Bump map to illuminate this texture with.
 	UTexture*	DetailTexture;		// Detail texture to apply.
 	UTexture*	MacroTexture;		// Macrotexture to apply, not currently used.
 
@@ -257,7 +298,13 @@ class ENGINE_API UTexture : public UBitmap
 
 	// Flags.
 	DWORD		PolyFlags;			// Polygon flags to be applied to Bsp polys with texture (See PF_*).
-	DWORD		TextureFlags;		// Texture flags, see TF_*.
+	BITFIELD	bHighColorQuality:1 GCC_PACK(4); // High color quality hint.
+	BITFIELD	bHighTextureQuality:1; // High color quality hint.
+	BITFIELD	bRealtime:1;        // Texture changes in realtime.
+	BITFIELD	bParametric:1;      // Texture data need not be stored.
+	BITFIELD	bRealtimeChanged:1; // Changed since last render.
+	BITFIELD    bHasComp:1;         // Compressed version included?
+	BYTE        LODSet GCC_ALIGN(4); // Level of detail type.
 
 	// Animation related.
 	UTexture*	AnimNext;			// Next texture in looped animation sequence.
@@ -269,23 +316,43 @@ class ENGINE_API UTexture : public UBitmap
 	FLOAT		Accumulator;		// Frame accumulator.
 
 	// Table of mipmaps.
-	TArray<FMipmap> Mips;			// Mipmaps.
+	TArray<FMipmap> Mips;			// Mipmaps in native format.
+	TArray<FMipmap> CompMips;		// Mipmaps in requested format.
+	BYTE            CompFormat;     // Decompressed texture format.
 
 	// Constructor.
 	UTexture();
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
-	const char* Import( const char* Buffer, const char* BufferEnd, const char* FileType );
-	void Export( FOutputDevice& Out, const char* FileType, INT Indent );
+	const TCHAR* Import( const TCHAR* Buffer, const TCHAR* BufferEnd, const TCHAR* FileType );
+	void Export( FArchive& Ar, const TCHAR* FileType, INT Indent );
 	void PostLoad();
+	void Destroy();
 
 	// UBitmap interface.
-	DWORD GetColorsIndex() {return Palette->GetIndex();}
-	FColor* GetColors()    {return Palette ? &Palette->Colors(0) : NULL;}
-	INT GetNumMips()       {return Mips.Num();}
-	FMipmap* GetMip(INT i) {return &Mips(i);}
-	void GetInfo( FTextureInfo& TextureInfo, DOUBLE Time );
+	DWORD GetColorsIndex()
+	{
+		return Palette->GetIndex();
+	}
+	FColor* GetColors()
+	{
+		return Palette ? &Palette->Colors(0) : NULL;
+	}
+	INT GetNumMips()
+	{
+		return Mips.Num();
+	}
+	FMipmapBase* GetMip( INT i )
+	{
+		return &Mips(i);
+	}
+	void Lock( FTextureInfo& TextureInfo, DOUBLE Time, INT LOD, URenderDevice* RenDev );
+	void Unlock( FTextureInfo& TextureInfo );
+
+	// Lock for a draw with these PolyFlags: a PF_Masked draw is given the P8 mips, never the S3TC copy (UnTex.cpp).
+	void LockForDraw( FTextureInfo& TextureInfo, DOUBLE Time, INT LOD, URenderDevice* RenDev, DWORD PolyFlags );
+	void LockMips( FTextureInfo& TextureInfo, DOUBLE Time, INT LOD, URenderDevice* RenDev, UBOOL UseComp );
 
 	// UTexture interface.
 	virtual void Clear( DWORD ClearFlags );
@@ -294,12 +361,15 @@ class ENGINE_API UTexture : public UBitmap
 	virtual void ConstantTimeTick();
 	virtual void MousePosition( DWORD Buttons, FLOAT X, FLOAT Y ) {}
 	virtual void Click( DWORD Buttons, FLOAT X, FLOAT Y ) {}
+	virtual void Update( DOUBLE Time );
 
 	// UTexture functions.
-	void Update( DOUBLE Time );
 	void BuildRemapIndex( UBOOL Masked );
 	void CreateMips( UBOOL FullMips, UBOOL Downsample );
 	void CreateColorRange();
+	UBOOL Compress( ETextureFormat Format, UBOOL Mipmap );
+	UBOOL Decompress( ETextureFormat Format );
+	INT DefaultLOD();
 
 	// UTexture accessors.
 	UTexture* Get( DOUBLE Time )
@@ -310,65 +380,62 @@ class ENGINE_API UTexture : public UBitmap
 };
 
 //
-// Texture formats.
-//
-enum ETextureFormat
-{
-	TEXF_P8			= 0,
-	TEXF_RGB32		= 1,
-	TEXF_RGB64		= 2,
-	TEXF_MAX		= 3,
-};
-
-//
-// Return the number of bytes per texel of a 
-// specified texture format.
-//
-inline int GColorBytes( ETextureFormat F )
-{
-	static int ColorBytes[TEXF_MAX] = {1,4};
-	return ColorBytes[F];
-}
-
-//
 // Information about a locked texture. Used for ease of rendering.
 //
 enum {MAX_MIPS=12};
-struct FTextureInfo
+struct ENGINE_API FTextureInfo
 {
-	QWORD				CacheID;		// Unique cache ID.
-	QWORD				PaletteCacheID;	// Unique cache ID of palette.
-	FVector				Pan;			// Panning value relative to texture planes.
-	FColor*				MaxColor;		// Maximum color in texture and all its mipmaps.
-	ETextureFormat		Format;			// Texture format.
-	FLOAT				UScale;			// U Scaling.
-	FLOAT				VScale;			// V Scaling.
-	INT					USize;			// Base U size.
-	INT					VSize;			// Base V size.
-	INT					UClamp;			// U clamping value, or 0 if none.
-	INT					VClamp;			// V clamping value, or 0 if none.
-	INT					NumMips;		// Number of mipmaps.
-	FColor*				Palette;		// Palette colors.
-	DWORD				TextureFlags;	// From ETextureFlags.
-	FMipmap*			Mips[MAX_MIPS];	// Array of NumMips of mipmaps.
+	friend class UBitmap;
+	friend class UTexture;
+
+	// Variables.
+	UTexture*		Texture;				// Optional texture.
+	QWORD			CacheID;				// Unique cache ID.
+	QWORD			PaletteCacheID;			// Unique cache ID of palette.
+	FVector			Pan;					// Panning value relative to texture planes.
+	FColor*			MaxColor;				// Maximum color in texture and all its mipmaps.
+	ETextureFormat	Format;					// Texture format.
+	FLOAT			UScale;					// U Scaling.
+	FLOAT			VScale;					// V Scaling.
+	INT				USize;					// Base U size.
+	INT				VSize;					// Base V size.
+	INT				UClamp;					// U clamping value, or 0 if none.
+	INT				VClamp;					// V clamping value, or 0 if none.
+	INT				NumMips;				// Number of mipmaps.
+	INT				LOD;					// Level of detail, 0=highest.
+	FColor*			Palette;				// Palette colors.
+	BITFIELD		bHighColorQuality:1;	// High color quality hint.
+	BITFIELD		bHighTextureQuality:1;	// High color quality hint.
+	BITFIELD		bRealtime:1;			// Texture changes in realtime.
+	BITFIELD		bParametric:1;			// Texture data need not be stored.
+	BITFIELD		bRealtimeChanged:1;		// Changed since last render.
+	FMipmapBase*	Mips[MAX_MIPS];			// Array of NumMips of mipmaps.
+
+	// Functions.
+	void Load();
+	void Unload();
+	void CacheMaxColor();
 };
 
 /*-----------------------------------------------------------------------------
 	UFont.
 -----------------------------------------------------------------------------*/
 
+// Font constants.
+enum {NUM_FONT_PAGES=256};
+enum {NUM_FONT_CHARS=256};
+
 //
-// Information about one font character which resides in a texture.
+// Information about one font glyph which resides in a texture.
 //
-class ENGINE_API FFontCharacter
+struct ENGINE_API FFontCharacter
 {
-public:
 	// Variables.
-	int	StartU, StartV;
-	int	USize, VSize;
+	INT StartU, StartV;
+	INT USize, VSize;
 
 	// Serializer.
-	friend FArchive& operator<< (FArchive &Ar, FFontCharacter &Ch )
+	friend FArchive& operator<<( FArchive& Ar, FFontCharacter& Ch )
 	{
 		guard(FFontCharacter<<);
 		return Ar << Ch.StartU << Ch.StartV << Ch.USize << Ch.VSize;
@@ -377,20 +444,36 @@ public:
 };
 
 //
-// A font object, containing information about a set of characters.
-// The character bitmaps are stored in the contained textures, while
-// the font database only contains the coordinates of the individual
-// characters.
+// A font page.
 //
-class ENGINE_API UFont : public UTexture
+struct ENGINE_API FFontPage
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UFont,UTexture,0)
+	// Variables.
+	UTexture* Texture;
+	TArray<FFontCharacter> Characters;
 
-	// Constants.
-	enum {NUM_FONT_CHARS=256};
+	// Serializer.
+	friend FArchive& operator<<( FArchive& Ar, FFontPage& Ch )
+	{
+		guard(FFontCharacter<<);
+		return Ar << Ch.Texture << Ch.Characters;
+		unguard;
+	}
+};
+
+//
+// A font object, containing information about a set of glyphs.
+// The glyph bitmaps are stored in the contained textures, while
+// the font database only contains the coordinates of the individual
+// glyph.
+//
+class ENGINE_API UFont : public UObject
+{
+	DECLARE_CLASS(UFont,UObject,0)
 
 	// Variables.
-	TArray<FFontCharacter> Characters;
+	INT CharactersPerPage;
+	TArray<FFontPage> Pages;
 
 	// Constructors.
 	UFont();
@@ -399,7 +482,8 @@ class ENGINE_API UFont : public UTexture
 	void Serialize( FArchive& Ar );
 };
 
-#pragma pack (pop)
 /*----------------------------------------------------------------------------
 	The End.
 ----------------------------------------------------------------------------*/
+
+#pragma pack (pop)

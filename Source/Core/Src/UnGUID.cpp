@@ -7,6 +7,7 @@
 ============================================================================*/
 
 /*
+** Copyright (c) 1990- 1993, 1996 Open Software Foundation, Inc.
 ** Copyright (c) 1989 by Hewlett-Packard Company, Palo Alto, Ca. &
 ** Digital Equipment Corporation, Maynard, Mass.
 ** To anyone who acknowledges that this file is provided "AS IS"
@@ -23,18 +24,16 @@
 ** this software for any purpose.
 */
 
-#include <stdlib.h>
-#include <string.h>
 #include <sys/types.h>
 #include <sys/time.h>
 #include <unistd.h>
-#include <netdb.h>
+#include "UnUnix.h"
 
 /*----------------------------------------------------------------------------
 	Private definitions.
 ----------------------------------------------------------------------------*/
 
-typedef unsigned int    unsigned32;	// 32 bits on every target (a long is 8 bytes on LP64)
+typedef unsigned int    unsigned32;	// 32 bits on LP64 too (an unsigned long would overrun the 16-byte FGuid).
 typedef unsigned short  unsigned16;
 typedef unsigned char   unsigned8;
 typedef unsigned char   byte;
@@ -94,27 +93,17 @@ void appGetGUID( void* GUID )
 //
 void get_ieee_node_identifier( byte* nodeid )
 {
-	static unsigned32 ip32 = 0;
+	unsigned32 ip32;
 	unsigned16 random16;
-
-#ifdef PLATFORM_PSVITA
-	// gethostname/gethostbyname are unavailable when WLAN is turned off
-	ip32 = 0x0100007f; // 127.0.0.1
-#elif !defined(PLATFORM_WIN32)
-	struct hostent *hinfo;
-	char hname[256];
-	if (ip32 == 0)
-	{
-		gethostname(hname, sizeof(hname));
-		hinfo = gethostbyname(hname);
-		ip32 = *(unsigned32*)hinfo->h_addr_list[0];
-	}
+#ifdef PLATFORM_DREAMCAST
+  ip32 = 0x0100007f; // 127.0.0.1
+#else
+	ip32 = appGetLocalIP();
 #endif
-
 	random16 = true_random();
 
-#ifdef PLATFORM_ARM
-	// avoid unaligned access on ARM
+#ifdef PLATFORM_DREAMCAST
+	// avoid unaligned access
 	memcpy(nodeid + 0, &ip32, sizeof(ip32));
 	memcpy(nodeid + 4, &random16, sizeof(random16));
 #else

@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnRender.h: Rendering functions and structures
-	Copyright 1995 Epic MegaGames, Inc.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -49,39 +49,36 @@ struct FBspDrawList;
 struct FDynamicSprite;
 struct ENGINE_API FSceneNode
 {
-	FSceneNode() {}
 	// Variables.
-	UViewport*		Viewport;	// Viewport the scene frame is attached to.
-	ULevel*			Level;		// Level this scene is being rendered from.
-	FSceneNode*		Parent;		// Frame from whence this was created, NULL=top level.
-	FSceneNode*		Sibling;	// Next sibling scene frame.
-	FSceneNode*		Child;		// Next child scene frame.
-	INT				iSurf;		// Surface seen through (Parent,iSurface pair is unique).
-	INT				ZoneNumber;	// Inital rendering zone of viewport in destination level (NOT the zone of the viewpoint!)
-	INT				Recursion;	// Recursion depth, 0 if initial.
-	FLOAT			Mirror;		// Mirror value, 1.0 or -1.0.
-	FPlane			NearClip;	// Near-clipping plane in screenspace.
-	FCoords			Coords;		// Transform coordinate system.
-	FCoords			Uncoords;	// Inverse coordinate system.
-	FSpanBuffer*	Span;		// Initial span buffer for the scene.
-	FBspDrawList*	Draw[3];	// Draw lists (portals, occluding, non-occluding).
-	FDynamicSprite* Sprite;		// Sprites to draw.
+	UViewport*		Viewport;		// Viewport the scene frame is attached to.
+	ULevel*			Level;			// Level this scene is being rendered from.
+	FSceneNode*		Parent;			// Frame from whence this was created, NULL=top level.
+	FSceneNode*		Sibling;		// Next sibling scene frame.
+	FSceneNode*		Child;			// Next child scene frame.
+	INT				iSurf;			// Surface seen through (Parent,iSurface pair is unique).
+	INT				ZoneNumber;		// Inital rendering zone of viewport in destination level (NOT the zone of the viewpoint!)
+	INT				Recursion;		// Recursion depth, 0 if initial.
+	FLOAT			Mirror;			// Mirror value, 1.0 or -1.0.
+	FPlane			NearClip;		// Near-clipping plane in screenspace.
+	FCoords			Coords;			// Transform coordinate system.
+	FCoords			Uncoords;		// Inverse coordinate system.
+	FSpanBuffer*	Span;			// Initial span buffer for the scene.
+	FBspDrawList*	Draw[3];		// Draw lists (portals, occluding, non-occluding).
+	FDynamicSprite* Sprite;			// Sprites to draw.
+	INT				X, Y;			// Frame size.
+	INT				XB, YB;			// Offset of top left active viewport.
 
 	// Precomputes.
-	INT			X, Y;			// Frame size.
-	INT         XB, YB;         // Offset of top left active viewport.
-	FLOAT		FX, FY;			// Floating point X,Y.
-	FLOAT		FX15, FY15;		// (Floating point SXR + 1.0001)/2.0.
-	FLOAT		FX1, FY1;		// Floating point SXR-1.
-	FLOAT		FX2, FY2;		// Floating point SXR / 2.0.
-	FLOAT		Zoom;			// Zoom value, based on OrthoZoom and size.
-	FLOAT		RZoom;			// 1.0/OrthoZoom.
-	FVector	Proj;      	// Projection vector.
-	FVector RProj;		// Reverse projection vector.
-	FLOAT PrjXM, PrjYM, PrjXP, PrjYP; // Clipping numbers.
-
-	FVector		ViewSides[4];	// 4 unit vectors indicating view frustrum extent lines.
-	FPlane		ViewPlanes[4];	// 4 planes indicating view frustrum extent planes.
+	FLOAT			FX, FY;			// Floating point X,Y.
+	FLOAT			FX15, FY15;		// (Floating point SXR + 1.0001)/2.0.
+	FLOAT			FX2, FY2;		// Floating point SXR / 2.0.
+	FLOAT			Zoom;			// Zoom value, based on OrthoZoom and size.
+	FVector			Proj;      		// Projection vector.
+	FVector			RProj;			// Reverse projection vector.
+	FLOAT			PrjXM, PrjYM;	// Minus clipping numbers.
+	FLOAT			PrjXP, PrjYP;	// Plus clipping numbers.
+	FVector			ViewSides [4];	// 4 unit vectors indicating view frustrum extent lines.
+	FPlane			ViewPlanes[4];	// 4 planes indicating view frustrum extent planes.
 
 	// Functions.
 	BYTE* Screen( INT X, INT Y ) {return Viewport->ScreenPointer + (X+XB+(Y+YB)*Viewport->Stride)*Viewport->ColorBytes;}
@@ -135,19 +132,19 @@ struct FTransform : public FOutVector
 		+	OutYMinTab [ClipYM < 0.0]
 		+	OutYMaxTab [ClipYP < 0.0]);
 	}
-	FTransform inline operator+( const FTransform& V ) const
+	FTransform operator+( const FTransform& V ) const
 	{
 		FTransform Temp;
 		Temp.Point = Point + V.Point;
 		return Temp;
 	}
-	FTransform inline operator-( const FTransform& V ) const
+	FTransform operator-( const FTransform& V ) const
 	{
 		FTransform Temp;
 		Temp.Point = Point - V.Point;
 		return Temp;
 	}
-	FTransform inline operator*(FLOAT Scale ) const
+	FTransform operator*(FLOAT Scale ) const
 	{
 		FTransform Temp;
 		Temp.Point = Point * Scale;
@@ -166,7 +163,10 @@ struct FTransSample : public FTransform
 		FTransSample Temp;
 		Temp.Point = Point + T.Point;
 		Temp.Light = Light + T.Light;
-		Temp.Fog   = Fog   + T.Fog;
+		Temp.Fog.X = Fog.X + T.Fog.X;
+		Temp.Fog.Y = Fog.Y + T.Fog.Y;
+		Temp.Fog.Z = Fog.Z + T.Fog.Z;
+		Temp.Fog.W = Fog.W + T.Fog.W;
 		return Temp;
 	}
 	FTransSample operator-( const FTransSample& T ) const
@@ -174,7 +174,10 @@ struct FTransSample : public FTransform
 		FTransSample Temp;
 		Temp.Point = Point - T.Point;
 		Temp.Light = Light - T.Light;
-		Temp.Fog   = Fog   - T.Fog;
+		Temp.Fog.X = Fog.X - T.Fog.X;
+		Temp.Fog.Y = Fog.Y - T.Fog.Y;
+		Temp.Fog.Z = Fog.Z - T.Fog.Z;
+		Temp.Fog.W = Fog.W - T.Fog.W;
 		return Temp;
 	}
 	FTransSample operator*( FLOAT Scale ) const
@@ -182,7 +185,10 @@ struct FTransSample : public FTransform
 		FTransSample Temp;
 		Temp.Point = Point * Scale;
 		Temp.Light = Light * Scale;
-		Temp.Fog   = Fog   * Scale;
+		Temp.Fog.X = Fog.X * Scale;
+		Temp.Fog.Y = Fog.Y * Scale;
+		Temp.Fog.Z = Fog.Z * Scale;
+		Temp.Fog.W = Fog.W * Scale;
 		return Temp;
 	}
 };
@@ -193,24 +199,30 @@ struct FTransSample : public FTransform
 struct FTransTexture : public FTransSample
 {
 	FLOAT U, V;
-	FTransTexture operator+( const FTransTexture& F ) const
+	FTransTexture operator+( const FTransTexture& T ) const
 	{
 		FTransTexture Temp;
-		Temp.Point = Point + F.Point;
-		Temp.Light = Light + F.Light;
-		Temp.Fog   = Fog   + F.Fog;
-		Temp.U     = U     + F.U;
-		Temp.V     = V     + F.V;
+		Temp.Point = Point + T.Point;
+		Temp.Light = Light + T.Light;
+		Temp.Fog.X = Fog.X + T.Fog.X;
+		Temp.Fog.Y = Fog.Y + T.Fog.Y;
+		Temp.Fog.Z = Fog.Z + T.Fog.Z;
+		Temp.Fog.W = Fog.W + T.Fog.W;
+		Temp.U     = U     + T.U;
+		Temp.V     = V     + T.V;
 		return Temp;
 	}
-	FTransTexture operator-( const FTransTexture& F ) const
+	FTransTexture operator-( const FTransTexture& T ) const
 	{
 		FTransTexture Temp;
-		Temp.Point = Point - F.Point;
-		Temp.Light = Light - F.Light;
-		Temp.Fog   = Fog   - F.Fog;
-		Temp.U     = U     - F.U; 
-		Temp.V     = V     - F.V;
+		Temp.Point = Point - T.Point;
+		Temp.Light = Light - T.Light;
+		Temp.Fog.X = Fog.X - T.Fog.X;
+		Temp.Fog.Y = Fog.Y - T.Fog.Y;
+		Temp.Fog.Z = Fog.Z - T.Fog.Z;
+		Temp.Fog.W = Fog.W - T.Fog.W;
+		Temp.U     = U     - T.U; 
+		Temp.V     = V     - T.V;
 		return Temp;
 	}
 	FTransTexture operator*( FLOAT Scale ) const
@@ -218,7 +230,10 @@ struct FTransTexture : public FTransSample
 		FTransTexture Temp;
 		Temp.Point = Point * Scale;
 		Temp.Light = Light * Scale;
-		Temp.Fog   = Fog   * Scale;
+		Temp.Fog.X = Fog.X * Scale;
+		Temp.Fog.Y = Fog.Y * Scale;
+		Temp.Fog.Z = Fog.Z * Scale;
+		Temp.Fog.W = Fog.W * Scale;
 		Temp.U     = U     * Scale;
 		Temp.V     = V     * Scale;
 		return Temp;
@@ -242,7 +257,6 @@ struct FSurfaceInfo
 	FTextureInfo*	MacroTexture;	// Macrotexture, if any.
 	FTextureInfo*	DetailTexture;	// Detail map, if any.
 	FTextureInfo*	FogMap;			// Fog map, if any.
-	FTextureInfo*	BumpMap;		// Bump map.
 };
 
 //
@@ -251,9 +265,10 @@ struct FSurfaceInfo
 struct FSavedPoly
 {
 	FSavedPoly* Next;
+	INT			iNode;
 	void*       User;
 	INT         NumPts;
-	FTransform* Pts[];
+	FTransform* Pts[ZEROARRAY];
 };
 
 //
@@ -309,7 +324,7 @@ class ENGINE_API URenderBase : public USubsystem
 
 	// Init/exit functions.
 	virtual void Init( UEngine* InEngine ) {Engine=InEngine;}
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem)=0;
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog )=0;
 
 	// Prerender/postrender functions.
 	virtual void PreRender( FSceneNode* Frame )=0;
@@ -318,6 +333,7 @@ class ENGINE_API URenderBase : public USubsystem
 	// Scene frame management.
 	virtual FSceneNode* CreateMasterFrame( UViewport* Viewport, FVector Location, FRotator Rotation, FScreenBounds* Bounds )=0;
 	virtual FSceneNode* CreateChildFrame( FSceneNode* Parent, FSpanBuffer* Span, ULevel* Level, INT iSurf, INT iZone, FLOAT Mirror, const FPlane& NearClip, const FCoords& Coords, FScreenBounds* Bounds )=0;
+	virtual void FinishMasterFrame()=0;
 
 	// Major rendering functions.
 	virtual void DrawWorld( FSceneNode* Frame )=0;
@@ -329,10 +345,9 @@ class ENGINE_API URenderBase : public USubsystem
 	virtual UBOOL BoundVisible( FSceneNode* Frame, FBox* Bound, FSpanBuffer* SpanBuffer, FScreenBounds& Results )=0;
 	virtual void GetVisibleSurfs( UViewport* Viewport, TArray<INT>& iSurfs )=0;
 	virtual void GlobalLighting( UBOOL Realtime, AActor* Owner, FLOAT& Brightness, FPlane& Color )=0;
+	virtual void Precache( UViewport* Viewport )=0;
 
 	// High level primitive drawing.
-	virtual void Draw2DClippedLine( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector P1, FVector P2 )=0;
-	virtual void Draw3DLine( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector OrigP, FVector OrigQ )=0;
 	virtual void DrawCircle( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector& Location, FLOAT Radius )=0;
 	virtual void DrawBox( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector Min, FVector Max )=0;
 };

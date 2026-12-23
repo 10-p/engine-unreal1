@@ -1,5 +1,9 @@
 /*=============================================================================
-	UnFpsLog.cpp: the frame rate in the log, one line per interval. Quiet by default.
+	UnFpsLog.cpp: the frame rate in the log, one line per interval (not Epic's; the same
+	setting, command and line in every engine of the frontend). Quiet by default.
+
+	STAT FPS draws the frame rate on the screen only; a tool, a headless run and a browser
+	run read it from the log, with the slow frames a mean hides.
 
 	Setting (ini; set from outside with -ini:System:[Engine.GameEngine]:FpsLogSeconds=5):
 	  [Engine.GameEngine] FpsLogSeconds=<seconds>   0 (default) = off
@@ -10,21 +14,22 @@
 	A line, logged under the name FPS at the end of each interval:
 	  FPS: <secs> s <frames> frames <fps> fps; frame ms avg <a> min <b> max <c> p99 <d>; 1% low <e> fps; <W>x<H>
 	A frame is the wall time between two calls of UGameEngine::Tick: the whole main-loop
-	iteration. 1% low = the frame rate of the average of the slowest 1% of the frames.
+	iteration (tick, draw, present, the launcher's limiter and, on the web, the yield).
+	1% low = the frame rate of the average of the slowest 1% of the frames (at least one).
 =============================================================================*/
 
 #include "EnginePrivate.h"
 
-static EName FpsLogName()
+static FName FpsLogName()
 {
-	// RF_Intrinsic keeps a run-time name out of the engine's purge of unreachable names.
+	// RF_Native keeps a run-time name out of the purge of unreferenced names.
 	static FName Name;
 	if( Name==NAME_None )
 	{
-		Name = FName( "FPS" );
-		Name.SetFlags( RF_Intrinsic );
+		Name = FName( TEXT("FPS") );
+		Name.SetFlags( RF_Native );
 	}
-	return (EName)Name.GetIndex();
+	return Name;
 }
 
 static FLOAT			GFpsLogSeconds = -1.f;	// -1: the ini not read yet
@@ -32,7 +37,7 @@ static DOUBLE			GFpsLogStart   = 0.0;	// start of the interval (0: the next fram
 static DOUBLE			GFpsLogLast    = 0.0;	// the previous Tick
 static TArray<FLOAT>	GFpsLogFrames;			// frame lengths of this interval, seconds
 
-static int CDECL CompareFrameDesc( const void* A, const void* B )
+static QSORT_RETURN CDECL CompareFrameDesc( const void* A, const void* B )
 {
 	const FLOAT X = *(const FLOAT*)A, Y = *(const FLOAT*)B;
 	return X > Y ? -1 : X < Y ? 1 : 0;
@@ -69,8 +74,8 @@ static void FpsLogReport( UEngine* Engine, DOUBLE Seconds )
 		SizeX = Engine->Client->Viewports(0)->SizeX;
 		SizeY = Engine->Client->Viewports(0)->SizeY;
 	}
-	debugf( FpsLogName(),
-		"%.2f s %i frames %.1f fps; frame ms avg %.2f min %.2f max %.2f p99 %.2f; 1%% low %.1f fps; %ix%i",
+	debugf( (EName)FpsLogName().GetIndex(),
+		TEXT("%.2f s %i frames %.1f fps; frame ms avg %.2f min %.2f max %.2f p99 %.2f; 1%% low %.1f fps; %ix%i"),
 		Seconds, N, N / Seconds,
 		1000.0 * Sum / N, 1000.f * Sorted(N-1), 1000.f * Sorted(0), 1000.f * Sorted(P99),
 		SlowSum > 0.0 ? Slow / SlowSum : 0.0,
@@ -83,10 +88,10 @@ ENGINE_API void UfrontFpsLogTick( UEngine* Engine )
 	if( GFpsLogSeconds < 0.f )
 	{
 		GFpsLogSeconds = 0.f;
-		GetConfigFloat( "Engine.GameEngine", "FpsLogSeconds", GFpsLogSeconds );
+		GConfig->GetFloat( TEXT("Engine.GameEngine"), TEXT("FpsLogSeconds"), GFpsLogSeconds );
 		GFpsLogSeconds = Max( 0.f, GFpsLogSeconds );
 		if( GFpsLogSeconds > 0.f )
-			debugf( NAME_Init, "FpsLogSeconds=%g: the frame rate is logged every %g s", GFpsLogSeconds, GFpsLogSeconds );
+			debugf( NAME_Init, TEXT("FpsLogSeconds=%g: the frame rate is logged every %g s"), GFpsLogSeconds, GFpsLogSeconds );
 	}
 	if( GFpsLogSeconds <= 0.f )
 		return;
@@ -102,25 +107,20 @@ ENGINE_API void UfrontFpsLogTick( UEngine* Engine )
 	{
 		FpsLogReport( Engine, Now - GFpsLogStart );
 		GFpsLogStart = Now;
-		GFpsLogFrames.Empty();
+		GFpsLogFrames.Empty( GFpsLogFrames.Num() );
 	}
 }
 
 // FPSLOG [seconds]
-ENGINE_API UBOOL UfrontFpsLogExec( const char* Cmd, FOutputDevice* Out )
+ENGINE_API UBOOL UfrontFpsLogExec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	if( !ParseCommand( &Cmd, "FPSLOG" ) )
+	if( !ParseCommand( &Cmd, TEXT("FPSLOG") ) )
 		return 0;
 	if( *Cmd )
 	{
-		GFpsLogSeconds = Max( 0.f, (FLOAT)appAtof( Cmd ) );
+		GFpsLogSeconds = Max( 0.f, appAtof( Cmd ) );
 		FpsLogRestart();
 	}
-	if( Out )
-		Out->Logf( "FPSLOG: %g s (0 = off)", Max( 0.f, GFpsLogSeconds ) );
+	Ar.Logf( TEXT("FPSLOG: %g s (0 = off)"), Max( 0.f, GFpsLogSeconds ) );
 	return 1;
 }
-
-/*-----------------------------------------------------------------------------
-	The End.
------------------------------------------------------------------------------*/

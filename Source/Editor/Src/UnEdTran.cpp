@@ -1,12 +1,6 @@
 /*=============================================================================
-	UnEdTran.cpp: Unreal transaction-tracking functions
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
-
-	The functions here are used for tracking modifications to the Bsp, editor
-	solids, actors, etc., to support "Undo", "Redo", and automatically aborting
-	operations which cause problems (while undoing their changes).
-
-	See end of file for more information about all things tracked.
+	UnEdTran.cpp: Unreal transaction-tracking functions.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -15,804 +9,606 @@
 #include "EditorPrivate.h"
 
 /*-----------------------------------------------------------------------------
-	All transaction-related data types.
------------------------------------------------------------------------------*/
-
-class FTransaction			// Transaction (one entry per transaction).
-{
-public:
-	int	TransCount;			// Transaction number, starts at 0 when loaded and counts up.
-	int	StartDataOffset;	// Data offset where transaction data starts.
-	int	TotalDataSize;		// Total size of all data for the transaction.
-	int	NumChanges;			// Number of changes thus far.
-	char Name[80];			// Description of transaction.
-};
-
-class FTransChangeLog  		// Log of additions/deletions/modifications to records.
-{
-public:
-	UObject		*Res;		// Object operated on.
-	int			Index;		// Index of element.
-	int			TransCount;	// Transaction number the change corresponds to.
-	int			DataOffset;	// Offset of data in data buffer.
-	int			DataSize;	// Size of this change's data in data buffer.
-};
-
-/*-----------------------------------------------------------------------------
-	UTransBuffer constructor.
------------------------------------------------------------------------------*/
-
-UTransBuffer::UTransBuffer
-(
-	int ThisMaxTrans,
-	int ThisMaxChanges,
-	int ThisMaxDataOffset
-)
-{
-	// Set values.
-	MaxTrans		= ThisMaxTrans;
-	MaxChanges		= ThisMaxChanges;
-	MaxDataOffset	= ThisMaxDataOffset;
-
-	// Allocate data.
-	DWORD TransactionSize  = MaxTrans 	* sizeof (FTransaction);
-	DWORD ChangeLogSize    = MaxChanges * sizeof (FTransChangeLog);
-	DWORD DataSize		   = MaxDataOffset;
-	DWORD TotalSize		   = TransactionSize + ChangeLogSize + DataSize;
-	Data.Add( TotalSize );
-
-	// Set action.
-	appStrcpy( ResetAction, "startup" );
-
-	// Subsystem init message.
-	debugf( NAME_Init, "Transaction tracking system initialized" );
-}
-
-/*-----------------------------------------------------------------------------
-	Lock, Unlock, and Reset.
+	A single transaction.
 -----------------------------------------------------------------------------*/
 
 //
-// Lock the transaction tracking object.
+// A single transaction, representing a set of serialized, undoable changes to a set of objects.
 //
-UBOOL UTransBuffer::Lock( DWORD )
+//warning: The undo buffer cannot be made persistent because of its dependence on offsets 
+// of arrays from their owning UObjects.
+//
+//warning: Transactions which rely on Preload calls cannot be garbage collected
+// since references to objects point to the most recent version of the object, not
+// the ordinally correct version which was referred to at the time of serialization.
+// Therefore, Preload-sensitive transactions may only be performed using
+// a temporary UTransactor::CreateInternalTransaction transaction, not a
+// garbage-collectable UTransactor::Begin transaction.
+//
+//warning: UObject::Serialize implicitly assumes that class properties do not change
+// in between transaction resets.
+//
+class FTransaction : public FTransactionBase
 {
-	guard(UTransBuffer::Lock);
-	
-	DWORD	TransactionSize	= MaxTrans 		* sizeof (FTransaction);
-	DWORD	ChangeLogSize	= MaxChanges	* sizeof (FTransChangeLog);
-	DWORD	DataSize		= MaxDataOffset;
-
-	if( !GIsRunning )
-		return 1;
-
-	Transactions 	= (FTransaction		*)&Data(0);
-	ChangeLog 		= (FTransChangeLog  *)&Data(TransactionSize);
-	Buffer 			= (BYTE				*)&Data(TransactionSize + ChangeLogSize);
-
-	return 0;
-	unguard;
-}
-
-//
-// Unlock transaction buffer.
-//
-void UTransBuffer::Unlock( DWORD )
-{
-	guard(UTransBuffer::Unlock);
-	
-	if( !GIsRunning )
-		return;
-
-	unguard;
-}
-
-//
-// Reset the transaction tracking system, clearing all transactions (so that
-// following undo/redo operations can't occur).  This is called before a
-// routine that invalidates the main set of level/transaction data, for example
-// before rebuilding the Bsp.
-//
-// Action = description of reason for reset (i.e. "loading level", "rebuilding Bsp")
-//
-void UTransBuffer::Reset( const char* Action )
-{
-	guard(UTransBuffer::Reset);
-	if( !GIsRunning )
-		return;
-	
-	appStrcpy( ResetAction, Action );
-	NumTrans		= 0;
-	NumChanges		= 0;
-	Overflow 		= 0;
-	TransCount		= 0;
-	UndoTransCount	= 0;
-
-	debugf( NAME_Log, "Transaction buffer %s reset", GetName() );
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	Deletion.
------------------------------------------------------------------------------*/
-
-//
-// Delete the first transaction from the transaction list, remove all of its entries
-// from the change log and data tables, and scroll the list down.
-//
-void UTransBuffer::DeleteFirstTransaction()
-{
-	guard(UTransBuffer::DeleteFirstTransaction);
-
-	FTransaction 	*FirstTrans,*LastTrans;
-	int				MinTransCount;
-	int				MinDataOffset,MaxDataOffset;
-	int 			i,j;
-
-	if( !GIsRunning )
-		return;
-	
-	check(NumTrans!=0);	
-
-	// Remove from *Transactions.
-	for( i=1; i<NumTrans; i++ )
-		Transactions[i-1] = Transactions[i];
-	
-	NumTrans--;
-
-	if( NumTrans == 0 )
+private:
+	// Record of an object.
+	class FObjectRecord
 	{
-		// All transactions are gone, so just empty everything.
-		NumChanges = 0;
-	}
-	else
-	{
-		FirstTrans = &Transactions [0];
-		LastTrans  = &Transactions [NumTrans-1];
+	public:
+		// Variables.
+		TArray<BYTE>	Data;
+		UObject*		Object;
+		FArray*			Array;
+		INT				Index;
+		INT				Count;
+		INT				Oper;
+		INT				ElementSize;
+		STRUCT_AR		Serializer;
+		STRUCT_DTOR		Destructor;
+		UBOOL			Restored;
 
-		MinTransCount = FirstTrans->TransCount;
-
-		MinDataOffset = FirstTrans->StartDataOffset;
-		MaxDataOffset = LastTrans ->StartDataOffset + LastTrans->TotalDataSize;
-
-		// Move data and update data offsets for all remaining transactions.
-		appMemmove( Buffer, Buffer + MinDataOffset, MaxDataOffset-MinDataOffset );
-		for( i=0; i<NumTrans; i++ )
-			Transactions[i].StartDataOffset -= MinDataOffset;
-
-		// Delete all old entries from TRANS.ChangeLog.
-		j=0;
-		for( i=0; i<NumChanges; i++ )
+		// Constructors.
+		FObjectRecord()
+		{}
+		FObjectRecord( FTransaction* Owner, UObject* InObject, FArray* InArray, INT InIndex, INT InCount, INT InOper, INT InElementSize, STRUCT_AR InSerializer, STRUCT_DTOR InDestructor )
+		:	Object		( InObject )
+		,	Array		( InArray )
+		,	Index		( InIndex )
+		,	Count		( InCount )
+		,	Oper		( InOper )
+		,	ElementSize	( InElementSize )
+		,	Serializer	( InSerializer )
+		,	Destructor	( InDestructor )
 		{
-			if( ChangeLog[i].TransCount >= MinTransCount )
+			guard(FObjectRecord::FObjectRecord);
+			FWriter Writer( Data );
+			SerializeContents( Writer, Oper );
+			unguardf(( Array ? TEXT("(%s %i)") : TEXT("(%s)"), Object->GetFullName(), Index ));
+		}
+
+		// Functions.
+		void SerializeContents( FArchive& Ar, INT InOper )
+		{
+			guard(FTransaction::SerializeContents);
+			if( Array )
 			{
-				if( j != i )
-					ChangeLog[j] = ChangeLog[i];
-				j++;
+				//debugf( "Array %s %i*%i: %i",Object->GetFullName(),Index,ElementSize,InOper);
+				checkSlow((SIZE_T)Array>=(SIZE_T)Object+sizeof(UObject));
+				checkSlow((SIZE_T)Array+sizeof(FArray)<=(SIZE_T)Object+Object->GetClass()->GetPropertiesSize());
+				checkSlow(ElementSize!=0);
+				checkSlow(Serializer!=NULL);
+				checkSlow(Index>=0);
+				checkSlow(Count>=0);
+				if( InOper==1 )
+				{
+					// "Saving add order" or "Undoing add order" or "Redoing remove order".
+					if( Ar.IsLoading() )
+					{
+						checkSlow(Index+Count<=Array->Num());
+						for( INT i=Index; i<Index+Count; i++ )
+							Destructor( (BYTE*)Array->GetData() + i*ElementSize );
+						Array->Remove( Index, Count, ElementSize );
+					}
+				}
+				else
+				{
+					// "Undo/Redo Modify" or "Saving remove order" or "Undoing remove order" or "Redoing add order".
+					if( InOper==-1 && Ar.IsLoading() )
+					{
+						Array->Insert( Index, Count, ElementSize );
+						appMemzero( (BYTE*)Array->GetData() + Index*ElementSize, Count*ElementSize );
+					}
+
+					// Serialize changed items.
+					checkSlow(Index+Count<=Array->Num());
+					for( INT i=Index; i<Index+Count; i++ )
+						Serializer( Ar, (BYTE*)Array->GetData() + i*ElementSize );
+				}
 			}
 			else
 			{
-				// The entry has been passed over (deleted).
+				//debugf( "Object %s",Object->GetFullName());
+				checkSlow(Index==0);
+				checkSlow(ElementSize==0);
+				checkSlow(Serializer==NULL);
+				Object->Serialize( Ar );
 			}
+			unguard;
 		}
-		NumChanges = j;
-	}
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	Begin, End, Rollback, Continue.
------------------------------------------------------------------------------*/
-
-//
-// Begin a new transaction.  If any undone transactions haven't been redone,
-// they will be overwritten.
-//
-void UTransBuffer::Begin( ULevel* Level, const char* SessionName )
-{
-	guard(UTransBuffer::Begin);
-
-	FTransaction	*Transaction;
-	int				Index,Count;
-
-	// Check existing transaction status.
-	if (!GIsRunning) return;
-	debugf(NAME_Log,"Begin transaction %s",SessionName);
-
-	Lock(0);
-	Overflow = 0;
-
-	//
-	// If transaction list is full, must scroll it back by deleting first entry.
-	if (NumTrans >= MaxTrans) DeleteFirstTransaction();
-
-	// If undo without matching redo's, cut off the rest of the list.
-	Count = 0;
-	for( int i=0; i<NumTrans; i++ )
-	{
-		if( Transactions[i].TransCount >= UndoTransCount )
+		void Restore( FTransaction* Owner )
 		{
-			NumTrans    = i;
-			TransCount  = UndoTransCount;
-			break;
-		}
-		else
-		{
-			Count += Transactions[i].NumChanges;
-		}
-	}
-	NumChanges = Count;
-
-	// Fill in *Transaction information.
-	Index                	= NumTrans++;
-	Transaction				= &Transactions[Index];
-	Transaction->TransCount	= TransCount++;
-	Transaction->NumChanges = 0;
-
-	// Will be increased as changes are logged.
-	appStrcpy( Transaction->Name, SessionName );
-	Transaction->TotalDataSize = 0;
-
-	// Set undo pointer to very top of transaction list.
-	UndoTransCount    = TransCount;
-
-	// Calc starting data offset.
-	if( NumTrans==1 )
-	{
-		Transaction->StartDataOffset = 0;
-	}
-	else
-	{
-		Transaction->StartDataOffset =
-		Transactions [Index-1].StartDataOffset +
-		Transactions [Index-1].TotalDataSize;
-	}
-	GUndo=this;
-	unguard;
-}
-
-//
-// End a transaction
-//
-void UTransBuffer::End()
-{
-	guard(UTransBuffer::End);
-	if( !GIsRunning )
-		return;
-
-	Unlock(0);
-	if( Overflow )
-	{
-		debugf(NAME_Log,"End overflowed transaction");
-		Reset("Undo buffer filled up");
-	}
-	else
-	{
-		//debugf (LOG_Trans,"End transaction");
-	}
-	GUndo=NULL;
-	unguard;
-}
-
-void UTransBuffer::ForceOverflow( const char* Reason )
-{
-	guard(UTransBuffer::ForceOverflow);
-	if (!GIsRunning) return;
-	Overflow = 1;
-	unguard;
-}
-
-//
-// Abort a transaction and restore original state
-//
-void UTransBuffer::Rollback( ULevel* Level )
-{
-	guard(UTransBuffer::Rollback);
-
-	if( !GIsRunning )
-		return;
-	
-	if( Overflow )
-	{
-		// Can't rollback overflowed transactions because data is gone.
-		End();
-	}
-	else
-	{
-		End();
-		Undo(Level);
-
-		// Prevent rolled-back transaction from being redone.
-		if (NumTrans>0)		NumTrans--;
-		if (TransCount>0)	TransCount--;
-
-		UndoTransCount = TransCount;
-
-		// Wipe out the rolled-back transaction's changes.
-		NumChanges = 0;
-		for( int i=0; i<NumTrans; i++ )
-			NumChanges += Transactions[i].NumChanges;
-	}
-	unguard;
-}
-
-//
-// Reopen the previous transaction and continue it
-//
-void UTransBuffer::Continue()
-{
-	guard(UTransBuffer::Continue);
-
-	if( !GIsRunning )
-		return;
-	
-	debugf(NAME_Log,"Continue previous transaction");
-
-	Lock(0);
-	if (NumTrans==0)	Overflow    = 1; // Assume previous transaction overflowed
-	else				Overflow 	= 0;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	Applying Undo/Redo changes.
------------------------------------------------------------------------------*/
-
-//
-// Begin applying changes.
-//
-void UTransBuffer::BeginChanges( FTransaction* Trans )
-{
-	guard(UTransBuffer::BeginChanges);
-
-	// Tag all objects as "not affected by transaction tracking system".
-	for( FObjectIterator It; It; ++It )
-		It->ClearFlags( RF_Trans | RF_TransData );
-
-	unguard;
-}
-
-//
-// End applying changes and do any necessary cleanup work.
-//
-void UTransBuffer::EndChanges( FTransaction* Trans )
-{
-	guard(UTransBuffer::EndChanges);
-
-	// Postload all objects.
-	for( FObjectIterator It; It; ++It )
-	{
-		if( It->GetFlags() & RF_Trans )
-		{
-			if( It->IsA(UModel::StaticClass) )
+			guard(FObjectRecord::Restore);
+			if( !Restored )
 			{
-				UModel* Model = (UModel*)*It;
-				if
-				(	Model->Nodes
-				&&	Model->Surfs
-				&&	((Model->Nodes->GetFlags() & RF_TransData) || (Model->Surfs->GetFlags() & RF_TransData)) )
-					GEditor->bspBuildBounds(Model);
+				Restored = 1;
+				TArray<BYTE> FlipData;
+				if( Owner->Flip )
+				{
+					FWriter Writer( FlipData );
+					SerializeContents( Writer, -Oper );
+				}
+				FReader Reader( Owner, Data );
+				SerializeContents( Reader, Oper );
+				if( Owner->Flip )
+				{
+					ExchangeArray( Data, FlipData );
+					Oper *= -1;
+				}
 			}
-			else if( It->IsA(UBspNodes::StaticClass) )
+			unguardf(( Array ? TEXT("(%s %i)") : TEXT("(%s)"), Object->GetFullName(), Index ));
+		}
+		friend FArchive& operator<<( FArchive& Ar, FObjectRecord& R )
+		{
+			guard(FObjectRecord<<);
+			checkSlow(R.Object);
+			FMemMark Mark(GMem);
+			Ar << R.Object;
+			FReader Reader( NULL, R.Data );
+			if( !R.Array )
 			{
-				UBspNodes* Nodes = (UBspNodes*)*It;
-				for( INT i=0; i<Nodes->Num(); i++ )
-					Nodes->Element(i).NodeFlags &= ~(NF_IsNew);
+				guard(Object);
+				//warning: Relies on the safety of calling UObject::Serialize
+				// on pseudoobjects.
+				UClass*  Class        = R.Object->GetClass();
+				UObject* PseudoObject = (UObject*)New<BYTE>(GMem,Class->GetPropertiesSize());
+				PseudoObject->InitClassDefaultObject( Class );
+				Class->ClassConstructor( PseudoObject );
+				PseudoObject->Serialize( Reader );
+				PseudoObject->Serialize( Ar );
+				PseudoObject->~UObject();
+				unguard;
 			}
-			It->ClearFlags( RF_Trans );
-		}
-	}
-	unguard;
-}
-
-//
-// Apply one logged change, Undo = 1 (Undo), 0 (Redo).
-//
-void UTransBuffer::ApplyChange( FTransChangeLog* Change, BYTE* SourcePtr, INT DataSize )
-{
-	guard(UTransBuffer::ApplyChange);
-
-	if( Change->Index >= 0 )
-	{
-		UDatabase*	Res   	= (UDatabase*)Change->Res;
-		UClass      *Class 	= Res->GetClass();
-		BYTE		*DestPtr;
-		check(DataSize==Class->ClassRecordSize);
-		//debugf( "Applying %s %i", Res->GetFullName(), Change->Index );
-
-		// Change a data record.
-		DestPtr = ((BYTE*)((UDatabase*)Change->Res)->GetData()) + Change->Index * Class->ClassRecordSize;
-
-		// Mark it.
-		Res->SetFlags(RF_TransData);
-
-		// Swap the memory.
-		appMemswap( DestPtr, SourcePtr, DataSize );
-	}
-	else
-	{
-		// Change object.
-		UObject *Dest   = Change->Res;
-		UObject *Source	= (UObject *)SourcePtr;
-		check(DataSize == Dest->GetClass()->GetPropertiesSize());
-		//debugf( "Applying %s", Dest->GetFullName() );
-
-		// Remember that we have performed a transaction on this object.
-		DWORD DestFlags = RF_Trans | (Dest->GetFlags() & RF_TransData);
-
-		void* CurrentData=NULL;
-		int CurrentMax=0, NewMax;
-		if( Dest->GetClass()->ClassRecordSize != 0 )
-		{
-			// Remember database's current data pointer.
-			CurrentData	= ((UDatabase*)Dest)->GetData();
-			CurrentMax  = ((UDatabase*)Dest  )->GetMax();
-			NewMax      = ((UDatabase*)Source)->GetMax();
-
-			// Reallocate data if max increased.
-			if( NewMax > CurrentMax )
+			else if( R.Data.Num() )
 			{
-				CurrentData = appRealloc
-				(
-					CurrentData,
-					NewMax * Dest->GetClass()->ClassRecordSize,
-					"Trans"
-				);
-				CurrentMax = NewMax;
+				guard(Array);
+				checkSlow(R.Serializer);
+				FArray* Temp = (FArray*)NewZeroed<BYTE>(GMem,R.ElementSize);
+				for( INT i=R.Index; i<R.Index+R.Count; i++ )
+				{
+					appMemzero( Temp, R.ElementSize );
+					R.Serializer( Reader, Temp );
+					R.Serializer( Ar,     Temp );
+					R.Destructor( Temp );
+				}
+				unguard;
+			}
+			Mark.Pop();
+			return Ar;
+			unguard;
+		}
+
+		// Transfers data from an array.
+		class FReader : public FArchive
+		{
+		public:
+			FReader( FTransaction* InOwner, TArray<BYTE>& InBytes )
+			:	Bytes	( InBytes )
+			,	Offset	( 0 )
+			,	Owner	( InOwner )
+			{
+				ArIsLoading = ArIsTrans = 1;
+			}
+		private:
+			void Serialize( void* Data, INT Num )
+			{
+				checkSlow(Offset+Num<=Bytes.Num());
+				appMemcpy( Data, &Bytes(Offset), Num );
+				Offset += Num;
+			}
+			FArchive& operator<<( class FName& N )
+			{
+				checkSlow(Offset+(INT)sizeof(FName)<=Bytes.Num());
+				N = *(FName*)&Bytes(Offset);
+				Offset += sizeof(FName);
+				return *this;
+			}
+			FArchive& operator<<( class UObject*& Res )
+			{
+				checkSlow(Offset+(INT)sizeof(UObject*)<=Bytes.Num());
+				Res = *(UObject**)&Bytes(Offset);
+				Offset += sizeof(UObject*);
+				return *this;
+			}
+			void Preload( UObject* Object )
+			{
+				guard(FReader::Preload);
+				if( Owner )
+					for( INT i=0; i<Owner->Records.Num(); i++ )
+						if( Owner->Records(i).Object==Object )
+							Owner->Records(i).Restore( Owner );
+				unguard;
+			}
+			FTransaction* Owner;
+			TArray<BYTE>& Bytes;
+			INT Offset;
+		};
+
+		// Transfers data to an array.
+		class FWriter : public FArchive
+		{
+		public:
+			FWriter( TArray<BYTE>& InBytes )
+			: Bytes( InBytes )
+			{
+				ArIsSaving = ArIsTrans = 1;
+			}
+		private:
+			void Serialize( void* Data, INT Num )
+			{
+				INT Index = Bytes.Add(Num);
+				appMemcpy( &Bytes(Index), Data, Num );
+			}
+			FArchive& operator<<( class FName& N )
+			{
+				INT Index = Bytes.Add( sizeof(FName) );
+				*(FName*)&Bytes(Index) = N;
+				return *this;
+			}
+			FArchive& operator<<( class UObject*& Res )
+			{
+				INT Index = Bytes.Add( sizeof(UObject*) );
+				*(UObject**)&Bytes(Index) = Res;
+				return *this;
+			}
+			TArray<BYTE>& Bytes;
+		};
+	};
+
+	// Transaction variables.
+	TArray<FObjectRecord>	Records;
+	FString					Title;
+	UBOOL					Flip;
+	INT						Inc;
+
+public:
+	// Constructor.
+	FTransaction( const TCHAR* InTitle=NULL, UBOOL InFlip=0 )
+	: Title( InTitle ? InTitle : TEXT("") )
+	, Flip( InFlip )
+	, Inc( -1 )
+	{}
+
+	// FTransactionBase interface.
+	void SaveObject( UObject* Object )
+	{
+		guard(FTransaction::SaveObject);
+		check(Object);
+
+		// Save the object.
+		new( Records )FObjectRecord( this, Object, NULL, 0, 0, 0, 0, NULL, NULL );
+
+		unguard;
+	}
+	void SaveArray( UObject* Object, FArray* Array, INT Index, INT Count, INT Oper, INT ElementSize, STRUCT_AR Serializer, STRUCT_DTOR Destructor )
+	{
+		guard(FTransaction::SaveArray);
+		checkSlow(Object);
+		checkSlow(Array);
+		checkSlow(ElementSize);
+		checkSlow(Serializer);
+		checkSlow(Object->IsValid());
+		checkSlow((SIZE_T)Array>=(SIZE_T)Object);
+		checkSlow((SIZE_T)Array+sizeof(FArray)<=(SIZE_T)Object+Object->GetClass()->PropertiesSize);
+		checkSlow(Index>=0);
+		checkSlow(Count>=0);
+		checkSlow(Index+Count<=Array->Num());
+
+		// Save the array.
+		new( Records )FObjectRecord( this, Object, Array, Index, Count, Oper, ElementSize, Serializer, Destructor );
+
+		unguard;
+	}
+	void Apply()
+	{
+		guard(FTransaction::Apply);
+		checkSlow(Inc==1||Inc==-1);
+
+		// Figure out direction.
+		INT Start = Inc==1 ? 0             : Records.Num()-1;
+		INT End   = Inc==1 ? Records.Num() :              -1;
+		INT i;
+
+		// Init objects.
+		for( INT i=Start; i!=End; i+=Inc )
+		{
+			Records(i).Restored = 0;
+			Records(i).Object->SetFlags( RF_NeedPostLoad );
+		}
+		for( i=Start; i!=End; i+=Inc )
+		{
+			Records(i).Restore( this );
+		}
+		for( i=Start; i!=End; i+=Inc )
+		{
+			if( Records(i).Object->GetFlags() & RF_NeedPostLoad )
+			{
+				Records(i).Object->ConditionalPostLoad();
+				UModel* Model = Cast<UModel>(Records(i).Object);
+				if( Model )
+					if( Model->Nodes.Num() )
+						GEditor->bspBuildBounds( Model );
 			}
 		}
 
-		// Swap the object.
-		appMemswap( Dest, Source, DataSize );
+		// Flip it.
+		if( Flip )
+			Inc *= -1;
 
-		if( Dest->GetClass()->ClassRecordSize != 0 )
-		{
-			// Update the data pointer and max.
-			((UDatabase*)Dest)->SetData(CurrentData);
-			((UDatabase*)Dest)->SetMax( CurrentMax );
-		}
-
-		// Mark the thing as unlocked.
-		Dest->SetFlags(DestFlags);
+		unguard;
 	}
-	unguard;
-}
+
+	// FTransaction interface.
+	SIZE_T DataSize()
+	{
+		guard(DataSize);
+		SIZE_T Result=0;
+		for( INT i=0; i<Records.Num(); i++ )
+			Result += Records(i).Data.Num();
+		return Result;
+		unguard;
+	}
+	const TCHAR* GetTitle()
+	{
+		guard(FTransaction::GetTitle);
+		return *Title;
+		unguard;
+	}
+	friend FArchive& operator<<( FArchive& Ar, FTransaction& T )
+	{
+		guard(FTransaction<<);
+		return Ar << T.Records << T.Title;
+		unguard;
+	}
+
+	// Transaction friends.
+	friend class FObjectRecord;
+	friend class FObjectRecord::FReader;
+	friend class FObjectRecord::FWriter;
+};
 
 /*-----------------------------------------------------------------------------
-	Undo.
+	Transaction tracking system.
 -----------------------------------------------------------------------------*/
 
 //
-// Returns 1 if "undo" is possible, sets Str to name.
+// Transaction tracking system, manages the undo and redo buffer.
 //
-int UTransBuffer::CanUndo( char* Str )
+class EDITOR_API UTransBuffer : public UTransactor
 {
-	guard(UTransBuffer::CanUndo);
+	DECLARE_CLASS(UTransBuffer,UObject,CLASS_Transient)
+	NO_DEFAULT_CONSTRUCTOR(UTransBuffer)
 
-	if( !GIsRunning )
-		return 0;
-	
-	Lock(0);
+	// Variables.
+	TArray<FTransaction>	UndoBuffer;
+	INT						UndoCount;
+	FString					ResetReason;
+	INT						ActiveCount;
+	SIZE_T					MaxMemory;
+	UBOOL					Overflow;
 
-	if( (NumTrans==0) ||
-		(UndoTransCount <= Transactions[0].TransCount) )
+	// Constructor.
+	UTransBuffer( SIZE_T InMaxMemory )
+	:	MaxMemory( InMaxMemory )
 	{
-		appStrcpy( Str, ResetAction );
-		Unlock(0);
-		return 0;
+		guard(UTransBuffer::UTransBuffer);
+
+		// Reset.
+		Reset( TEXT("startup") );
+		CheckState();
+
+		debugf( NAME_Init, TEXT("Transaction tracking system initialized") );
+		unguard;
 	}
 
-	// Find transaction name.
-	for( int i=0; i < NumTrans; i++ )
+	// UObject interface.
+	void Serialize( FArchive& Ar )
 	{
-		if( Transactions[i].TransCount == (UndoTransCount-1) )
+		guard(UTransBuffer::Serialize);
+		CheckState();
+
+		// Handle garbage collection.
+		Super::Serialize( Ar );
+		Ar << UndoBuffer << ResetReason << UndoCount << ActiveCount << Overflow;
+
+		CheckState();
+		unguard;
+	}
+	void Destroy()
+	{
+		guard(UTransBuffer::Destroy);
+		CheckState();
+		debugf( NAME_Exit, TEXT("Transaction tracking system shut down") );
+		Super::Destroy();
+		unguard;
+	}
+
+	// UTransactor interface.
+	void Reset( const TCHAR* Reason )
+	{
+		guard(UTransBuffer::Reset);
+		CheckState();
+		check(ActiveCount==0);
+
+		// Reset all transactions.
+		UndoBuffer.Empty();
+		UndoCount    = 0;
+		ResetReason  = Reason;
+		ActiveCount  = 0;
+		Overflow     = 0;
+
+		CheckState();
+		unguard;
+	}
+	void Begin( const TCHAR* SessionName )
+	{
+		guard(UTransBuffer::Begin);
+		CheckState();
+		if( ActiveCount++==0 )
 		{
-			appStrcpy( Str, Transactions[i].Name );
-			Unlock(0);
-			return 1;
+			// Cancel redo buffer.
+			//debugf("BeginTrans %s",SessionName);
+			if( UndoCount )
+				UndoBuffer.Remove( UndoBuffer.Num()-UndoCount, UndoCount );
+			UndoCount = 0;
+
+			// Purge previous transactions if too much data occupied.
+			while( UndoDataSize() > MaxMemory )
+				UndoBuffer.Remove( 0 );
+
+			// Begin a new transaction.
+			GUndo = new(UndoBuffer)FTransaction( SessionName, 1 );
+			Overflow = 0;
 		}
+		CheckState();
+		unguard;
 	}
-	appStrcpy( Str, "aborted transaction" );
-	Unlock(0);
-	return 1;
-	unguard;
-}
-
-//
-// Undo a transaction, 1 if undone, 0 if not possible.
-//
-UBOOL UTransBuffer::Undo( ULevel* Level )
-{
-	guard(UTransBuffer::Undo);
-
-	FTransaction	*Transaction;
-	FTransChangeLog	*Change;
-	char			Descr[256];
-	INT 			i;
-
-	if( !GIsRunning )
-		return 0;
-
-	// See if undo is possible.
-	if( !CanUndo(Descr) )
+	void End()
 	{
-		if( UndoTransCount == 0 )
+		guard(UTransBuffer::End);
+		CheckState();
+		check(ActiveCount>=1);
+		if( --ActiveCount==0 )
 		{
-			// At beginning of transaction list.
-			debugf(NAME_Log,"Can't undo after %s",Descr);
+			// End the current transaction.
+			//debugf("EndTrans");
+			//FTransaction& Trans = UndoBuffer.Last();
+			GUndo = NULL;
 		}
-		else
+		CheckState();
+		unguard;
+	}
+	void Continue()
+	{
+		guard(UTransBuffer::Continue);
+		CheckState();
+		if( ActiveCount==0 && UndoBuffer.Num()>0 && UndoCount==0 )
 		{
-			debugf(NAME_Log,"At end of undo buffer");
+			// Continue the previous transaction.
+			ActiveCount++;
+			GUndo = &UndoBuffer.Last();
 		}
-		return 0;
+		CheckState();
+		unguard;
 	}
-
-	// Print name of what we're undoing.
-	debugf(NAME_Log,"Undo %s",Descr);
-
-	Lock(0);
-	UndoTransCount--;
-
-	// Find transaction corresponding to UndoTransCount.
-	Transaction = &Transactions[0];
-	for( i=0; i<NumTrans; i++ )
+	UBOOL CanUndo( FString* Str=NULL )
 	{
-		if (Transaction->TransCount == UndoTransCount) goto Found;
-		Transaction++;
-	}
-	debugf(NAME_Log,"Not found");
-	Unlock(0);
-	return 0;
-
-	// Apply all "undo" changes corresponding to UndoTransCount, in reverse order.
-	Found:
-	BeginChanges(Transaction);
-	for( i=NumChanges-1; i >= 0; i-- )
-	{
-		Change = &ChangeLog[i];
-		if( Change->TransCount == UndoTransCount )
+		guard(UTransBuffer::CanUndo);
+		CheckState();
+		if( ActiveCount )
 		{
-			ApplyChange
-			(
-				Change,
-				Buffer + Transaction->StartDataOffset + Change->DataOffset,
-				Change->DataSize
-			);
+			if( Str )
+				*Str = TEXT("Can't undo during a transaction");
+			return 0;
 		}
-	}
-	EndChanges( Transaction );
-	Unlock(0);
-	return 1;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	Redo.
------------------------------------------------------------------------------*/
-
-//
-// Returns 1 if "redo" is possible, sets Str to name.
-//
-int UTransBuffer::CanRedo( char* Str )
-{
-	guard(UTransBuffer::CanRedo);
-
-	FTransaction	*Transaction;
-	int 			i;
-
-	if( !GIsRunning )
-		return 0;
-	
-	Lock(0);
-
-	if( (NumTrans==0) || (UndoTransCount >= TransCount) )
-	{
-		appStrcpy( Str, "" );
-		Unlock(0);
-		return 0;
-	}
-
-	// Find transaction name.
-	Transaction = &Transactions[0];
-	for( i=0; i<NumTrans; i++ )
-	{
-		if( Transaction->TransCount ==  UndoTransCount )
+		if( UndoBuffer.Num()==UndoCount )
 		{
-			appStrcpy( Str, Transaction->Name );
-			Unlock(0);
-			return 1;
+			if( Str )
+				*Str = US + TEXT("Can't undo after ") + ResetReason;
+			return 0;
 		}
-		Transaction++;
+		return 1;
+		unguard;
 	}
-	appStrcpy( Str, "aborted transaction" );
-	Unlock(0);
-	return 1;
-	unguard;
-}
-
-//
-// Redo a transaction, 1 if undone, 0 if not possible.
-//
-int UTransBuffer::Redo( ULevel* Level )
-{
-	guard(UTransBuffer::Redo);
-
-	FTransaction*		Transaction;
-	FTransChangeLog*	Change;
-	char				Descr[256];
-
-	if( !GIsRunning )
-		return 0;
-
-	// See if redo is possible.
-	if( !CanRedo(Descr) )
+	UBOOL CanRedo( FString* Str=NULL )
 	{
-		debugf(NAME_Log,"Nothing to redo",Descr);
-		return 0; // Can't redo
+		guard(UTransBuffer::CanRedo);
+		CheckState();
+		if( ActiveCount )
+		{
+			if( Str )
+				*Str = TEXT("Can't redo during a transaction");
+			return 0;
+		}
+		if( UndoCount==0 )
+		{
+			if( Str )
+				*Str = TEXT("Nothing to redo");
+			return 0;
+		}
+		return 1;
+		unguard;
 	}
-	
-	// Print name of what we're undoing.
-	debugf(NAME_Log,"Redo %s",Descr);
-
-	// Find transaction corresponding to UndoTransCount.
-	Lock(0);
-
-	Transaction = &Transactions [0];
-	for( int i=0; i<NumTrans; i++ )
+	UBOOL Undo()
 	{
-		if (Transaction->TransCount == UndoTransCount) goto Found;
-		Transaction++;
+		guard(UTransBuffer::Undo);
+		CheckState();
+		if( !CanUndo() )
+			return 0;
+
+		// Apply the undo changes.
+		FTransaction& Transaction = UndoBuffer( UndoBuffer.Num() - ++UndoCount );
+		debugf( TEXT("Undo %s"), Transaction.GetTitle() );
+		Transaction.Apply();
+		FinishDo();
+
+		CheckState();
+		return 1;
+		unguard;
 	}
-	debugf( NAME_Log, "Not found" );
-	UndoTransCount++;
-	Unlock(0);
-	return 0;
-
-	// Apply all "redo" changes corresponding to TRANS.UndoTransCount.
-	Found:
-
-	BeginChanges( Transaction );
-	for( int i=0; i<NumChanges; i++ )
+	UBOOL Redo()
 	{
-		Change = &ChangeLog[i];
-		if( Change->TransCount == UndoTransCount )
-			ApplyChange (Change,Buffer + Transaction->StartDataOffset + Change->DataOffset,Change->DataSize);
+		guard(UTransBuffer::Redo);
+		CheckState();
+		if( !CanRedo() )
+			return 0;
+
+		// Apply the redo changes.
+		FTransaction& Transaction = UndoBuffer( UndoBuffer.Num() - UndoCount-- );
+		debugf( TEXT("Redo %s"), Transaction.GetTitle() );
+		Transaction.Apply();
+		FinishDo();
+
+		CheckState();
+		return 1;
+		unguard;
 	}
-	EndChanges( Transaction );
-	UndoTransCount++;
-	Unlock(0);
-	return 1;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	Logging individual transactions.
------------------------------------------------------------------------------*/
-
-//
-// Notce a single record added, deleted, or changed during a transaction.  Index
-// is the index of the record in the object Res, or -1 to note changes to stuff
-// in the object.
-//
-void UTransBuffer::NoteSingleChange( UObject* Res, INT Index )
-{
-	guard(UTransBuffer::NoteSingleChange);
-
-	UClass 			*Class 		 = Res->GetClass();
- 	FTransaction	*Transaction = &Transactions [NumTrans-1];
-	FTransChangeLog	*Changes;
-	BYTE			*SourcePtr,*DestPtr;
-	INT				DataSize;
-
-	if( !GIsRunning || !Res || Overflow )
-		return;
-
-	// There are more changes on file from past transactions than the system
-	// can hold, so delete the first one.
-	Transaction->NumChanges++;
-	while( NumChanges>=MaxChanges && NumTrans>0 )
+	FTransactionBase* CreateInternalTransaction()
 	{
-		DeleteFirstTransaction();
-		Transaction = &Transactions[NumTrans-1];
+		guard(CreateInternalTransaction);
+		return new FTransaction( TEXT("Internal"), 0 );
+		unguard;
 	}
 
-	if( NumTrans == 0 )
+	// Functions.
+	void FinishDo()
 	{
-		Overflow:
-		debugf( NAME_Log, "Transaction overflow" );
-
-		// This single transaction had more changes than the system can hold; end
-		// transaction and mark it as "overflowed".
-		if( NumChanges != 0 )
-			appErrorf("NumChanges inconsistent");
-		
-		NumChanges = 0;
-		Overflow   = 1;
-		return;
+		guard(UTransBuffer::FinishDo);
+		GEditor->NoteSelectionChange( GEditor->Level );
+		unguard;
 	}
-
-	// Add to change log.
-	guard(1);
-	Changes				= &ChangeLog[NumChanges++];
-	Changes->TransCount	= TransCount - 1;
-	Changes->Res		= Res;
-	Changes->Index	 	= Index;
-	Changes->DataOffset	= Transaction->TotalDataSize;
-	unguardf(("%i/%i:%i/%i",NumChanges,MaxChanges,NumTrans-1,MaxTrans));
-
-	if( Index >= 0 )
+	SIZE_T UndoDataSize()
 	{
-		// Save a record of the object's data.
-		DataSize  = Class->ClassRecordSize;
-		SourcePtr = ((BYTE*)((UDatabase*)Res)->GetData()) + Index * Res->GetClass()->ClassRecordSize;
-		//debugf( "Change %s %i", Res->GetFullName(), Index );
+		guard(UTransBuffer::TotalDataSize);
+		SIZE_T Result=0;
+		for( INT i=0; i<UndoBuffer.Num(); i++ )
+			Result += UndoBuffer(i).DataSize();
+		return Result;
+		unguard;
 	}
-	else
+	void CheckState()
 	{
-		// Save object.
-		DataSize  = Class->GetPropertiesSize();
-		SourcePtr = (BYTE *)Res;
-		//debugf( "Change %s", Res->GetFullName() );
+		guard(UTransBuffer::CheckState);
+
+		// Validate the internal state.
+		check(UndoBuffer.Num()>=UndoCount);
+		check(ActiveCount>=0);
+
+		unguard;
 	}
-	Changes->DataSize = DataSize;
-
-	// If there's not enough room in the data buffer, make room.
-	guard(2);
-	while( NumTrans>0 && (Transaction->StartDataOffset + Transaction->TotalDataSize + DataSize) > MaxDataOffset )
-	{
-		DeleteFirstTransaction();
-		Transaction = &Transactions[NumTrans-1];
-	}
-	if( NumTrans == 0 )
-		goto Overflow;
-	unguardf(("%i/%i",NumChanges,MaxChanges));
-
-	// Copy data.
-	guard(3);
-	DestPtr = Buffer + Transaction->StartDataOffset + Transaction->TotalDataSize;
-	appMemcpy( DestPtr, SourcePtr, DataSize );
-	unguard;
-
-	// Update transaction's running data length.
-	Transaction->TotalDataSize += DataSize;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	Object modification.
------------------------------------------------------------------------------*/
-
-//
-// Note that the object is about to change.
-//
-void UTransBuffer::NoteObject( UObject* Res )
-{
-	guard(UTransBuffer::NoteObject);
-	
-	if( GIsRunning && Res )
-		NoteSingleChange( Res, -1 );
-	
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	UTransBuffer object implementation.
------------------------------------------------------------------------------*/
-
-void UTransBuffer::Serialize( FArchive& Ar )
-{
-	guard(UTransBuffer::Serialize);
-
-	UObject::Serialize( Ar );
-	FTransChangeLog* Changes = (FTransChangeLog  *)&Data(MaxTrans * sizeof (FTransaction));
-	for( int i=0; i<NumChanges; i++ )
-		if( Changes[i].Index == -1 )
-			Ar << Changes[i].Res;
-
-	unguard;
-}
+};
 IMPLEMENT_CLASS(UTransBuffer);
+IMPLEMENT_CLASS(UTransactor);
+
+/*-----------------------------------------------------------------------------
+	Allocator.
+-----------------------------------------------------------------------------*/
+
+UTransactor* UEditorEngine::CreateTrans()
+{
+	guard(UEditorEngine::CreateTrans);
+	return new UTransBuffer( 8*1024*1024 );
+	unguard;
+}
 
 /*-----------------------------------------------------------------------------
 	The End.

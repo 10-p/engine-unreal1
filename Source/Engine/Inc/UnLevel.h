@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLevel.h: ULevel definition.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -28,12 +28,12 @@ class ENGINE_API FNetworkNotify
 public:
 	virtual EAcceptConnection NotifyAcceptingConnection()=0;
 	virtual void NotifyAcceptedConnection( class UNetConnection* Connection )=0;
-	virtual UBOOL NotifyAcceptingChannel( class FChannel* Channel )=0;
+	virtual UBOOL NotifyAcceptingChannel( class UChannel* Channel )=0;
 	virtual ULevel* NotifyGetLevel()=0;
-	virtual void NotifyReceivedText( UNetConnection* Connection, const char* Text )=0;
+	virtual void NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )=0;
 	virtual UBOOL NotifySendingFile( UNetConnection* Connection, FGuid GUID )=0;
-	virtual void NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const char* Error )=0;
-	virtual void NotifyProgress( const char* Str1, const char* Str2, FLOAT Seconds )=0;
+	virtual void NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const TCHAR* Error )=0;
+	virtual void NotifyProgress( const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds )=0;
 };
 
 /*-----------------------------------------------------------------------------
@@ -64,16 +64,18 @@ ENGINE_API FCollisionHashBase* GNewCollisionHash();
 //
 // A game level.
 //
-class ENGINE_API ULevelBase : public UDatabase, public FNetworkNotify
+class ENGINE_API ULevelBase : public UObject, public FNetworkNotify
 {
-	DECLARE_ABSTRACT_CLASS(ULevelBase,UDatabase,0)
-	DECLARE_DB_CLASS(ULevelBase,UDatabase,AActor*)
-	NO_DEFAULT_CONSTRUCTOR(ULevelBase)
+	DECLARE_ABSTRACT_CLASS(ULevelBase,UObject,0)
+
+	// Database.
+	TTransArray<AActor*> Actors;
 
 	// Variables.
 	class UNetDriver*	NetDriver;
 	class UEngine*		Engine;
 	FURL				URL;
+	class UNetDriver*	DemoRecDriver;
 
 	// Constructors.
 	ULevelBase( UEngine* InOwner, const FURL& InURL=FURL(NULL) );
@@ -83,7 +85,12 @@ class ENGINE_API ULevelBase : public UDatabase, public FNetworkNotify
 	void Destroy();
 
 	// FNetworkNotify interface.
-	void NotifyProgress( const char* Str1, const char* Str2, FLOAT Seconds );
+	void NotifyProgress( const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds );
+
+protected:
+	ULevelBase()
+	: Actors( this )
+	{}
 };
 
 /*-----------------------------------------------------------------------------
@@ -113,20 +120,21 @@ enum ETraceActorFlags
 //
 // Level updating.
 //
-enum ELevelTick : int
+#if _MSC_VER
+enum ELevelTick
 {
 	LEVELTICK_TimeOnly		= 0,	// Update the level time only.
 	LEVELTICK_ViewportsOnly	= 1,	// Update time and viewports.
 	LEVELTICK_All			= 2,	// Update all.
 };
+#endif
 
 //
 // The level object.  Contains the level's actor list, Bsp information, and brush list.
 //
 class ENGINE_API ULevel : public ULevelBase
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(ULevel,ULevelBase,0)
-	DECLARE_DB_CLASS(ULevel,ULevelBase,AActor*)
+	DECLARE_CLASS(ULevel,ULevelBase,0)
 	NO_DEFAULT_CONSTRUCTOR(ULevel)
 
 	// Number of blocks of descriptive text to allocate with levels.
@@ -136,9 +144,8 @@ class ENGINE_API ULevel : public ULevelBase
 	TArray<FReachSpec>		ReachSpecs;
 	UModel*					Model;
 	UTextBuffer*			TextBlocks[NUM_LEVEL_TEXT_BLOCKS];
-	FLOAT                   TimeSeconds;
-	TArray<FString>			TravelNames;
-	TArray<FString>			TravelItems;
+	DOUBLE                  TimeSeconds;
+	TMap<FString,FString>	TravelInfo;
 
 	// Only valid in memory.
 	FCollisionHashBase* Hash;
@@ -150,18 +157,18 @@ class ENGINE_API ULevel : public ULevelBase
 	BYTE ZoneDist[64][64];
 
 	// Temporary stats.
-	INT NetTickCycles, ActorTickCycles, AudioTickCycles, FindPathCycles, MoveCycles, NumMoves, NumReps, NumPV, GetRelevantCycles, NumRPC, SeePlayer, Spawning, Unused;
+	INT NetTickCycles, NetDiffCycles, ActorTickCycles, AudioTickCycles, FindPathCycles, MoveCycles, NumMoves, NumReps, NumPV, GetRelevantCycles, NumRPC, SeePlayer, Spawning, Unused;
 
 	// Constructor.
 	ULevel( UEngine* InEngine, UBOOL RootOutside );
 
 	// UObject interface.
-	void Export( FOutputDevice& Out, const char* FileType, int Indent );
-	void Serialize( FArchive &Ar );
+	void Serialize( FArchive& Ar );
 	void Destroy();
+	void PostLoad();
 
 	// ULevel interface.
-	virtual void Modify();
+	virtual void Modify( UBOOL DoTransArrays=0 );
 	virtual void SetActorCollision( UBOOL bCollision );
 	virtual void Tick( ELevelTick TickType, FLOAT DeltaSeconds );
 	virtual void TickNetClient( FLOAT DeltaSeconds );
@@ -169,49 +176,50 @@ class ENGINE_API ULevel : public ULevelBase
 	virtual INT ServerTickClient( UNetConnection* Conn, FLOAT DeltaSeconds );
 	virtual void ReconcileActors();
 	virtual void RememberActors();
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem );
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
 	virtual void ShrinkLevel();
-	virtual void ModifyAllItems();
-	virtual INT GetRelevantActors( APlayerPawn* Pawn, AActor** List, INT Max );
 	virtual void CompactActors();
-	virtual UBOOL Listen( char* Error256 );
+	virtual UBOOL Listen( FString& Error );
 	virtual UBOOL IsServer();
 	virtual UBOOL MoveActor( AActor *Actor, FVector Delta, FRotator NewRotation, FCheckResult &Hit, UBOOL Test=0, UBOOL IgnorePawns=0, UBOOL bIgnoreBases=0, UBOOL bNoFail=0 );
 	virtual UBOOL FarMoveActor( AActor* Actor, FVector DestLocation, UBOOL Test=0, UBOOL bNoCheck=0 );
 	virtual UBOOL DropToFloor( AActor* Actor );
 	virtual UBOOL DestroyActor( AActor* Actor, UBOOL bNetForce=0 );
 	virtual void CleanupDestroyed( UBOOL bForce );
-	virtual AActor* SpawnActor( UClass* Class, FName InName=NAME_None, AActor* Owner=NULL, class APawn* Instigator=NULL, FVector Location=FVector(0,0,0), FRotator Rotation=FRotator(0,0,0), AActor* Template=NULL, UBOOL bIsPlayer=0, UBOOL bNoCollisionFail=0, UBOOL bRemoteOwned=0 );
+	virtual AActor* SpawnActor( UClass* Class, FName InName=NAME_None, AActor* Owner=NULL, class APawn* Instigator=NULL, FVector Location=FVector(0,0,0), FRotator Rotation=FRotator(0,0,0), AActor* Template=NULL, UBOOL bNoCollisionFail=0, UBOOL bRemoteOwned=0 );
 	virtual ABrush*	SpawnBrush();
 	virtual void SpawnViewActor( UViewport* Viewport );
-	virtual APlayerPawn* SpawnPlayActor( UPlayer* Viewport, ENetRole RemoteRole, const FURL& URL, FString Items, char* Error256 );
+	virtual APlayerPawn* SpawnPlayActor( UPlayer* Viewport, ENetRole RemoteRole, const FURL& URL, FString& Error );
 	virtual void SetActorZone( AActor* Actor, UBOOL bTest=0, UBOOL bForceRefresh=0 );
 	virtual UBOOL FindSpot( FVector Extent, FVector& Location, UBOOL bCheckActors, UBOOL bAssumeFit );
 	virtual void AdjustSpot( FVector &Adjusted, FVector TraceDest, FLOAT TraceLen, FCheckResult &Hit );
 	virtual UBOOL CheckEncroachment( AActor* Actor, FVector TestLocation, FRotator TestRotation, UBOOL bTouchNotify );
-	virtual FPackageMap* GetSandbox();
 	virtual UBOOL SinglePointCheck( FCheckResult& Hit, FVector Location, FVector Extent, DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors );
 	virtual UBOOL SingleLineCheck( FCheckResult& Hit, AActor* SourceActor, const FVector& End, const FVector& Start, DWORD TraceFlags, FVector Extent=FVector(0,0,0), BYTE NodeFlags=0 );
 	virtual FCheckResult* MultiPointCheck( FMemStack& Mem, FVector Location, FVector Extent, DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors );
 	virtual FCheckResult* MultiLineCheck( FMemStack& Mem, FVector End, FVector Start, FVector Size, UBOOL bCheckActors, ALevelInfo* LevelInfo, BYTE ExtraNodeFlags );
 	virtual void InitStats();
-	virtual void GetStats( char* Result );
+	virtual void GetStats( TCHAR* Result );
 	virtual void DetailChange( UBOOL NewDetail );
+	virtual INT TickDemoRecord( FLOAT DeltaSeconds );
+	virtual INT TickDemoPlayback( FLOAT DeltaSeconds );
+	virtual void UpdateTime( ALevelInfo* Info );
+	virtual void WelcomePlayer( UNetConnection* Connection, TCHAR* Optional=TEXT("") );
 
 	// FNetworkNotify interface.
 	EAcceptConnection NotifyAcceptingConnection();
 	void NotifyAcceptedConnection( class UNetConnection* Connection );
-	UBOOL NotifyAcceptingChannel( class FChannel* Channel );
+	UBOOL NotifyAcceptingChannel( class UChannel* Channel );
 	ULevel* NotifyGetLevel() {return this;}
-	void NotifyReceivedText( UNetConnection* Connection, const char* Text );
-	void NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const char* Error );
+	void NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text );
+	void NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const TCHAR* Error );
 	UBOOL NotifySendingFile( UNetConnection* Connection, FGuid GUID );
 
 	// Accessors.
 	ABrush* Brush()
 	{
 		guardSlow(ULevel::Brush);
-		check(Num()>=2);
+		check(Actors.Num()>=2);
 		check(Actors(1)!=NULL);
 		check(Actors(1)->Brush!=NULL);
 		return (ABrush*)Actors(1);
@@ -220,10 +228,10 @@ class ENGINE_API ULevel : public ULevelBase
 	INT GetActorIndex( AActor* Actor )
 	{
 		guard(ULevel::GetActorIndex);
-		for( int i=0; i<Num(); i++ )
+		for( INT i=0; i<Actors.Num(); i++ )
 			if( Actors(i) == Actor )
 				return i;
-		appErrorf( "Actor not found: %s", Actor->GetFullName() );
+		appErrorf( TEXT("Actor not found: %s"), Actor->GetFullName() );
 		return INDEX_NONE;
 		unguard;
 	}
@@ -231,20 +239,35 @@ class ENGINE_API ULevel : public ULevelBase
 	{
 		guardSlow(ULevel::GetLevelInfo);
 		check(Actors(0));
-		check(Actors(0)->IsA(ALevelInfo::StaticClass));
+		check(Actors(0)->IsA(ALevelInfo::StaticClass()));
 		return (ALevelInfo*)Actors(0);
 		unguardSlow;
 	}
 	AZoneInfo* GetZoneActor( INT iZone )
 	{
 		guardSlow(ULevel::GetZoneActor);
-		return Model->Nodes->Zones[iZone].ZoneActor ? Model->Nodes->Zones[iZone].ZoneActor : GetLevelInfo();
+		return Model->Zones[iZone].ZoneActor ? Model->Zones[iZone].ZoneActor : GetLevelInfo();
 		unguardSlow;
 	}
-	AActor*& Actors( int i )
-	{
-		return Element(i);
-	}
+	void TraceVisible
+	(
+		FVector&		vTraceDirection,
+		FCheckResult&	Hit,			// Item hit.
+		AActor*			SourceActor,	// Source actor, this or its parents is never hit.
+		const FVector&	Start,			// Start location.
+		DWORD           TraceFlags,		// Trace flags.
+		int				iDistance
+	);
+	void TraceVisibleObjects
+	(
+		UClass*			ParentClass,	
+		FVector&		vTraceDirection,
+		FCheckResult&	Hit,			// Item hit.
+		AActor*			SourceActor,	// Source actor, this or its parents is never hit.
+		const FVector&	Start,			// Start location.
+		DWORD           TraceFlags,		// Trace flags.
+		int				iDistance
+	);
 };
 
 /*-----------------------------------------------------------------------------
@@ -262,14 +285,14 @@ public:
 	:	Level   ( InLevel   )
 	,	Index   ( -1        )
 	{
-		debug(Level!=NULL);
+		checkSlow(Level!=NULL);
 		++*this;
 	}
 	void operator++()
 	{
 		do
 		{
-			if( ++Index >= Level->Num() )
+			if( ++Index >= Level->Actors.Num() )
 			{
 				Level = NULL;
 				break;
@@ -280,18 +303,18 @@ public:
 	}
 	ABrush* operator* ()
 	{
-		debug(Level);
-		debug(Index<Level->Num());
-		debug(Level->Actors(Index));
-		debug(Level->Actors(Index)->IsStaticBrush());
+		checkSlow(Level);
+		checkSlow(Index<Level->Actors.Num());
+		checkSlow(Level->Actors(Index));
+		checkSlow(Level->Actors(Index)->IsStaticBrush());
 		return (ABrush*)Level->Actors(Index);
 	}
 	ABrush* operator-> ()
 	{
-		debug(Level);
-		debug(Index<Level->Num());
-		debug(Level->Actors(Index));
-		debug(Level->Actors(Index)->IsStaticBrush());
+		checkSlow(Level);
+		checkSlow(Index<Level->Actors.Num());
+		checkSlow(Level->Actors(Index));
+		checkSlow(Level->Actors(Index)->IsStaticBrush());
 		return (ABrush*)Level->Actors(Index);
 	}
 	operator UBOOL()

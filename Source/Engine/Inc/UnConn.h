@@ -1,17 +1,21 @@
 /*=============================================================================
 	UnConn.h: Unreal network connection base class.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
 class UNetDriver;
-enum EChannelType : int;
 
 /*-----------------------------------------------------------------------------
 	UNetConnection.
 -----------------------------------------------------------------------------*/
+
+//
+// Whether to support net lag and packet loss testing.
+//
+#define DO_ENABLE_NET_TEST 1
 
 //
 // State of a connection.
@@ -24,179 +28,158 @@ enum EConnectionState
 	USOCK_Open      = 3, // Connection is open.
 };
 
+#if DO_ENABLE_NET_TEST
+//
+// A lagged packet
+//
+struct DelayedPacket
+{
+	TArray<BYTE> Data;
+	DOUBLE SendTime;
+};
+#endif
+
 //
 // A network connection.
 //
 class ENGINE_API UNetConnection : public UPlayer
 {
 	DECLARE_ABSTRACT_CLASS(UNetConnection,UPlayer,CLASS_Transient|CLASS_Config)
-	NO_DEFAULT_CONSTRUCTOR(UNetConnection)
 
 	// Constants.
-	enum{ MAX_PROTOCOL_VERSION = 1     }; // Maximum protocol version supported.
-	enum{ MIN_PROTOCOL_VERSION = 1     }; // Minimum protocol version supported.
-	enum{ MAX_PACKET_SIZE      = 512   }; // Absolute maximum size of a packet.
-	enum{ IDEAL_PACKET_SIZE    = 192   }; // Ideal size of a packet.
-	enum{ MAX_CHANNELS         = 2047  }; // Maximum channels that can be open.
+	enum{ MAX_PROTOCOL_VERSION = 1     };	// Maximum protocol version supported.
+	enum{ MIN_PROTOCOL_VERSION = 1     };	// Minimum protocol version supported.
+	enum{ MAX_CHANNELS         = 1023  };	// Maximum channels.
 
 	// Connection information.
-	UNetDriver*		Driver;				  // Owning driver.
-	EConnectionState State;				  // State this connection is in.
-	FURL			URL;				  // URL of the other side.
+	UNetDriver*		Driver;					// Owning driver.
+	EConnectionState State;					// State this connection is in.
+	FURL			URL;					// URL of the other side.
+	UPackageMap*	PackageMap;				// Package map between local and remote.
 
 	// Negotiated parameters.
-	INT				ProtocolVersion;	  // Protocol version we're communicating with (<=PROTOCOL_VERSION).
-	INT				MaxPacket;			  // Maximum packet size.
-	INT				ByteLimit;			  // Maximum bytes per second.
-	INT				SimLatency;			  // Simulated latency in milliseconds.
-	INT 			SimPacketLoss;		  // Simulated packet loss, 0=none, 100=all.
-	INT				Challenge;			  // Server-generated challenge.
-	FString			RequestURL;			  // URL requested by client
+	INT				ProtocolVersion;		// Protocol version we're communicating with (<=PROTOCOL_VERSION).
+	INT				MaxPacket;				// Maximum packet size.
+	INT				PacketOverhead;			// Bytes overhead per packet sent.
+	UBOOL			InternalAck;			// Internally ack all packets, for 100% reliable connections.
+	INT				Challenge;				// Server-generated challenge.
+	INT				NegotiatedVer;			// Negotiated version for new channels.
+	INT				UserFlags;				// User-specified flags.
+	FStringNoInit	RequestURL;				// URL requested by client
 
 	// Internal.
-	DOUBLE			LastReceiveTime;	  // Last time a packet was received, for timeout checking.
-	DOUBLE			LastSendTime;		  // Last time a packet was sent, for keepalives.
-	DOUBLE			LastTickTime;		  // Last time of polling.
-	INT				QueuedBytes;		  // Bytes assumed to be queued up.
-	INT				LastBunchStart;		  // Most recently sent bunch.
-	INT				LastBunchEnd;		  // Most recently sent bunch.
-	INT				LastOutIndex;		  // Most recent outgoing index.
-	INT				SentBunchStart;		  // Most recently sent bunch end.
+	DOUBLE			LastReceiveTime;		// Last time a packet was received, for timeout checking.
+	DOUBLE			LastSendTime;			// Last time a packet was sent, for keepalives.
+	DOUBLE			LastTickTime;			// Last time of polling.
+	DOUBLE			LastRepTime;			// Time of last replication.
+	INT				QueuedBytes;			// Bytes assumed to be queued up.
+	INT				TickCount;				// Count of ticks.
+
+	// Merge info.
+	FBitWriterMark  LastStart;				// Most recently sent bunch start.
+	FBitWriterMark  LastEnd;				// Most recently sent bunch end.
+	UBOOL			AllowMerge;				// Whether to allow merging.
+	UBOOL			TimeSensitive;			// Whether contents are time-sensitive.
+	FOutBunch*		LastOutBunch;			// Most recent outgoing bunch.
+	FOutBunch		LastOut;
+
+	// Stat display.
+	DOUBLE			StatUpdateTime;			// Time of last stat update.
+	FLOAT			StatPeriod;				// Interval between gathering stats.
+	FLOAT			InRate,    OutRate;		// Rate for last interval.
+	FLOAT			InPackets, OutPackets;	// Packet counts.
+	FLOAT			InBunches, OutBunches;	// Bunch counts.
+	FLOAT			InLoss,    OutLoss;		// Packet loss percent.
+	FLOAT			InOrder,   OutOrder;	// Out of order incoming packets.
+	FLOAT			BestLag,   AvgLag;		// Lag.
+
+	// Stat accumulators.
+	FLOAT			LagAcc, BestLagAcc;		// Previous msec lag.
+	INT				InLossAcc, OutLossAcc;	// Packet loss accumulator.
+	INT				InPktAcc,  OutPktAcc;	// Packet accumulator.
+	INT				InBunAcc,  OutBunAcc;	// Bunch accumulator.
+	INT				InByteAcc, OutByteAcc;	// Byte accumulator.
+	INT				InOrdAcc,  OutOrdAcc;	// Out of order accumulator.
+	INT				LagCount;				// Counter for lag measurement.
+	INT				HighLossCount;			// Counts high packet loss.
+	DOUBLE			LastTime, FrameTime;	// Monitors frame time.
+	DOUBLE			CumulativeTime, AverageFrameTime;
+	INT				CountedFrames;
 
 	// Packet.
-	BYTE	OutData[MAX_PACKET_SIZE];     // Outgoing packet.
-	INT		OutNum;						  // Number of bytes in outgoing packet.
+	FBitWriter		Out;					// Outgoing packet.
+	DOUBLE			OutLagTime[256];		// For lag measuring.
+	INT				OutLagPacketId[256];	// For lag measuring.
+	INT				InPacketId;				// Full incoming packet index.
+	INT				OutPacketId;			// Most recently sent packet.
+	INT 			OutAckPacketId;			// Most recently acked outgoing packet.
 
 	// Channel table.
-	FChannel*  Channels     [ MAX_CHANNELS ];
-	_WORD      OutReliable  [ MAX_CHANNELS ];
-	_WORD      OutSequence  [ MAX_CHANNELS ];
-	_WORD      LastInRetired[ MAX_CHANNELS ];
-	_WORD      LastInRcvd   [ MAX_CHANNELS ];
+	UChannel*  Channels     [ MAX_CHANNELS ];
+	INT        OutReliable  [ MAX_CHANNELS ];
+	INT        InReliable   [ MAX_CHANNELS ];
+	TArray<INT> QueuedAcks, ResendAcks;
+	TArray<UChannel*> OpenChannels;
+	TArray<AActor*> SentTemporaries;
+	TMap<AActor*,UActorChannel*> ActorChannels;
+
+#if DO_ENABLE_NET_TEST
+	// For development.
+	INT				PktLoss;
+	INT				PktOrder;
+	INT				PktDup;
+	INT				PktLag;
+	TArray<DelayedPacket> Delayed;
+#endif
 
 	// Constructors and destructors.
-	UNetConnection( UNetDriver* Driver );
+	UNetConnection();
+	UNetConnection( UNetDriver* Driver, const FURL& InURL );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 	void Destroy();
 
 	// UPlayer interface.
-	void ReadInput( APlayerPawn* Actor, FLOAT DeltaSeconds );
+	void ReadInput( FLOAT DeltaSeconds );
 
-	// FOutputDevice interface.
-	void WriteBinary( const void* Data, int Length, EName MsgType=NAME_None );
+	// FArchive interface.
+	void Serialize( const TCHAR* Data, EName MsgType );
+
+	// FExec interface.
+	UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
 
 	// UNetConnection interface.
-	UNetDriver* GetDriver() {return Driver;}
-	virtual char* Describe( char* String256 )=0;
-	virtual void FlushNet( UBOOL Duplicate=0 );
-	virtual void Tick();
+	virtual FString LowLevelGetRemoteAddress()=0;
+	virtual FString LowLevelDescribe()=0;
+	virtual void LowLevelSend( void* Data, INT Count )=0; //!! "Looks like an FArchive"
+	virtual void InitOut();
 	virtual void AssertValid();
-	virtual UBOOL IsNetReady();
-	class FControlChannel* GetControlChannel();
-	FChannel* CreateChannel( enum EChannelType Type, UBOOL bOpenedLocally, _WORD ChannelIndex=MAXWORD );
-	void ReceivedPacket( BYTE* Data, INT Size );
-	void SendAck( _WORD ChIndex, _WORD Sequence );
-	void SendNak( _WORD ChIndex, _WORD Sequence );
-	class FActorChannel* GetActorChannel( AActor* Actor );
+	virtual void SendAck( INT PacketId, UBOOL FirstTime=1 );
+	virtual void FlushNet();
+	virtual void Tick();
+	virtual INT IsNetReady( UBOOL Saturate );
+	virtual void HandleClientPlayer( APlayerPawn* Pawn );
+
+	// Functions.
+	void PurgeAcks();
+	void SendPackageMap();
+	void PreSend( INT SizeBits );
+	void PostSend();
+	void ReceivedRawPacket( void* Data, INT Count );//!! "looks like an FArchive"
+	INT SendRawBunch( FOutBunch& Bunch, UBOOL InAllowMerge );
+	UNetDriver* GetDriver() {return Driver;}
+	class UControlChannel* GetControlChannel();
+	UChannel* CreateChannel( enum EChannelType Type, UBOOL bOpenedLocally, INT ChannelIndex=INDEX_NONE );
+	void ReceivedPacket( FBitReader& Reader );
+	void ReceivedNak( INT NakPacketId );
 	void ReceiveFile( INT PackageIndex );
 	void SlowAssertValid()
 	{
-#if CHECK_ALL
+#if DO_GUARD_SLOW
 		AssertValid();
 #endif
 	}
-};
-
-/*-----------------------------------------------------------------------------
-	Channel iterators.
------------------------------------------------------------------------------*/
-
-//
-// Simple channel iterator.
-//
-class FChannelIterator
-{
-public:
-	// Functions.
-	FChannelIterator( UNetConnection* InConn )
-	:	Conn( InConn), Index( -1 )
-	{
-		++*this;
-	}
-	void operator++()
-	{
-		debug(Index<UNetConnection::MAX_CHANNELS);
-		while( ++Index<UNetConnection::MAX_CHANNELS && !Conn->Channels[Index] );
-	}
-	operator UBOOL()
-	{
-		return Index<UNetConnection::MAX_CHANNELS;
-	}
-	INT GetIndex()
-	{
-		return Index;
-	}
-	FChannel* operator* ()
-	{
-		debug(Index<UNetConnection::MAX_CHANNELS);
-		return Conn->Channels[Index];
-	}
-	FChannel* operator-> ()
-	{
-		debug(Index<UNetConnection::MAX_CHANNELS);
-		return Conn->Channels[Index];
-	}
-private:
-	// Variables.
-	INT Index;
-	UNetConnection* Conn;
-};
-
-//
-// Typed channel iterator.
-//
-template<class T> class FTypedChannelIterator
-{
-public:
-	// Functions.
-	FTypedChannelIterator( UNetConnection* InConn )
-	:	Conn( InConn), Index( -1 )
-	{
-		++*this;
-	}
-	void operator++()
-	{
-		debug(Index<UNetConnection::MAX_CHANNELS);
-		while
-		(	++Index<UNetConnection::MAX_CHANNELS
-		&&	(!Conn->Channels[Index] || (INT)Conn->Channels[Index]->ChType!=(INT)T::ChannelType) );
-	}
-	operator UBOOL()
-	{
-		return Index<UNetConnection::MAX_CHANNELS;
-	}
-	INT GetIndex()
-	{
-		return Index;
-	}
-	T* operator* ()
-	{
-		debug(Index<UNetConnection::MAX_CHANNELS);
-		debug(Conn->Channels[Index])
-		return (T*)Conn->Channels[Index];
-	}
-	T* operator-> ()
-	{
-		debug(Index<UNetConnection::MAX_CHANNELS);
-		debug(Conn->Channels[Index])
-		return (T*)Conn->Channels[Index];
-	}
-private:
-	// Variables.
-	INT Index;
-	UNetConnection* Conn;
 };
 
 /*-----------------------------------------------------------------------------

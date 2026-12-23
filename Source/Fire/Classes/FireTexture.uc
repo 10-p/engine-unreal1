@@ -2,8 +2,9 @@
 // FireTexture: A FireEngine fire texture.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class FireTexture expands FractalTexture
-	intrinsic;
+class FireTexture extends FractalTexture
+	native
+	noexport;
 
 //
 // Spark types.
@@ -93,7 +94,7 @@ var(FirePaint)  DMode   DrawMode;
 var(FirePaint)  int     SparksLimit;
 
 var             int     NumSparks;
-var transient   DynamicArray Sparks;
+var transient array<Spark> Sparks;
 
 //
 // Transient fire parameters.

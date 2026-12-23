@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnReach.h: AI reach specs.
-	Copyright 1996 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Steven Polge 3/97
@@ -18,7 +18,16 @@ public:
 	INT reachFlags; //see defined bits above
 	BYTE  bPruned;
 
-	int supports (int iRadius, int iHeight, int moveFlags);
+	/*
+	supports() -
+	 returns true if it supports the requirements of aPawn.  Distance is not considered.
+	*/
+	inline int supports (int iRadius, int iHeight, int moveFlags)
+	{
+		return ( (CollisionRadius >= iRadius) 
+			&& (CollisionHeight >= iHeight)
+			&& ((reachFlags & moveFlags) == reachFlags) );
+	}
 	FReachSpec operator+ (const FReachSpec &Spec) const;
 	int defineFor (AActor * begin, AActor * dest, APawn * Scout);
 	int operator<= (const FReachSpec &Spec);
@@ -31,7 +40,7 @@ public:
 		guard(FReachSpec::Init);
 		// Init everything here.
 		Start = End = NULL;
-		distance = CollisionRadius = CollisionHeight = 0.0;
+		distance = CollisionRadius = CollisionHeight = 0;
 		reachFlags = 0;
 		bPruned = 0;
 		unguard;
@@ -40,25 +49,9 @@ public:
 	friend FArchive& operator<< (FArchive &Ar, FReachSpec &ReachSpec )
 	{
 		guard(FReachSpec<<);
-		// Serialize everything here.
-		if( Ar.Ver() < 54 )
-		{
-				//old
-			FLOAT fCollisionRadius, fCollisionHeight;
-			Ar << ReachSpec.distance << ReachSpec.Start << ReachSpec.End;
-			Ar << fCollisionRadius << fCollisionHeight;
-			Ar << ReachSpec.reachFlags;
-
-			ReachSpec.CollisionRadius = (int)fCollisionRadius;
-			ReachSpec.CollisionHeight = (int)fCollisionHeight;
-		}
-		else
-		{
-				//new
-			Ar << ReachSpec.distance << ReachSpec.Start << ReachSpec.End;
-			Ar << ReachSpec.CollisionRadius << ReachSpec.CollisionHeight;
-			Ar << ReachSpec.reachFlags << ReachSpec.bPruned;
-		}
+		Ar << ReachSpec.distance << ReachSpec.Start << ReachSpec.End;
+		Ar << ReachSpec.CollisionRadius << ReachSpec.CollisionHeight;
+		Ar << ReachSpec.reachFlags << ReachSpec.bPruned;
 		return Ar;
 		unguard;
 	};

@@ -1,12 +1,13 @@
 /*=============================================================================
-	CoolBsp.cpp: Cool new Bsp code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	CoolBsp.cpp: Experimental, unused bsp code. Purely for research.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
 #include "EditorPrivate.h"
+#if 0
 
 /*-------------------------------------------------------------------------------
 	FWinding.
@@ -115,7 +116,6 @@ struct FWinding
 		if( Points.Num() )
 		{
 			FVector Accum(0,0,0);
-			FLOAT F=0;
 			for( TIterator<FVector>It(Points); It; ++It )
 				Accum += ((It.GetNext()-It.GetCurrent())^(It.GetPrev()-It.GetCurrent()));
 			Plane = FPlane( Points(0), Accum.SafeNormal() );
@@ -144,19 +144,19 @@ struct FWinding
 void BspToWindings( UModel* Model, INT iNode, TArray<FWinding>& Windings )
 {
 	guard(BspToWindings);
-	FBspNode& Node = Model->Nodes->Element(iNode);
+	FBspNode& Node = Model->Nodes(iNode);
 	if( Node.iFront )
 		BspToWindings( Model, Node.iFront, Windings );
 	if( Node.iBack )
 		BspToWindings( Model, Node.iBack, Windings );
 	while( iNode != INDEX_NONE )
 	{
-		FBspNode& Node = Model->Nodes->Element(iNode);
+		FBspNode& Node = Model->Nodes(iNode);
 		if( Node.NumVertices )
 		{
 			FWinding* Winding = new(Windings)FWinding(Node.Plane.Flip(),Node.iSurf);
 			for( INT i=Node.NumVertices-1; i>=0; i-- )
-				new(Winding->Points)FVector(Model->Points->Element(Model->Verts->Element(Node.iVertPool+i).pVertex));
+				new(Winding->Points)FVector(Model->Points(Model->Verts(Node.iVertPool+i).pVertex));
 		}
 		iNode = Node.iPlane;
 	}
@@ -169,7 +169,7 @@ void BspToWindings( UModel* Model, INT iNode, TArray<FWinding>& Windings )
 void BrushPolysToWindings( UModel* Model, TArray<FWinding>& Windings )
 {
 	guard(BrushPolysToWindings);
-	for( INT i=0; i<Model->Polys->Num(); i++ )
+	for( INT i=0; i<Model->Polys->Element.Num(); i++ )
 	{
 		FPoly&    Poly    = Model->Polys->Element(i);
 		FWinding* Winding = new(Windings)FWinding(Poly.Normal,INDEX_NONE);
@@ -182,19 +182,19 @@ void BrushPolysToWindings( UModel* Model, TArray<FWinding>& Windings )
 //
 // Convert the windings to active brush FPolys.
 //
-void WindingsToBrushPolys( const TArray<FWinding>& Windings, UModel* Model )
+void WindingsToBrushPolys( TArray<FWinding>& Windings, UModel* Model )
 {
 	guard(WindingsToBrushPolys);
-	Model->Polys->Empty();
+	Model->Polys->Element.Empty();
 	for( TConstIterator<FWinding>ItW(Windings); ItW; ++ItW )
 	{
-		INT    Index     = Model->Polys->Add();
+		INT    Index     = Model->Polys->Element.Add();
 		FPoly& Poly      = Model->Polys->Element(Index);
 		Poly.Init();
 		Poly.Normal      = ItW->Plane;
 		Poly.NumVertices = ItW->Points.Num();
 		Poly.iLink       = ItW.GetIndex();
-		for( TConstIterator<FVector>ItP(ItW->Points); ItP; ++ItP )
+		for( TIterator<FVector>ItP(ItW->Points); ItP; ++ItP )
 			Poly.Vertex[ItP.GetIndex()] = *ItP;
 	}
 	unguard;
@@ -277,6 +277,7 @@ void TimTim( ULevel* Level )
 	debugf( NAME_Log, "Brushes=%i Identical=%i", Count, Id );*/
 	unguard;
 }
+#endif
 
 /*-------------------------------------------------------------------------------
 	The End.

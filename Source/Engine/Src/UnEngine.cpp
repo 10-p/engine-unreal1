@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEngine.cpp: Unreal engine main.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -16,6 +16,7 @@
 IMPLEMENT_CLASS(UEngine);
 IMPLEMENT_CLASS(URenderBase);
 IMPLEMENT_CLASS(URenderDevice);
+IMPLEMENT_CLASS(URenderIterator);
 
 /*-----------------------------------------------------------------------------
 	Engine init and exit.
@@ -33,64 +34,104 @@ UEngine::UEngine()
 //
 // Init class.
 //
-void UEngine::InternalClassInitializer( UClass* Class )
+void UEngine::StaticConstructor()
 {
-	guard(UEngine::InternalClassInitializer);
-	if( appStricmp(Class->GetName(),"Engine")==0 )
+	guard(UEngine::StaticConstructor);
+
+	new(GetClass(),TEXT("CacheSizeMegs"),      RF_Public)UIntProperty (CPP_PROPERTY(CacheSizeMegs      ), TEXT("Settings"), CPF_Config );
+	new(GetClass(),TEXT("UseSound"),           RF_Public)UBoolProperty(CPP_PROPERTY(UseSound           ), TEXT("Settings"), CPF_Config );
+	CurrentTickRate = 0.f;
+
+	unguard;
+}
+
+// Register things.
+#define NAMES_ONLY
+#define AUTOGENERATE_NAME(name) ENGINE_API FName ENGINE_##name;
+#define AUTOGENERATE_FUNCTION(cls,idx,name) IMPLEMENT_FUNCTION(cls,idx,name)
+#include "EngineClasses.h"
+#undef AUTOGENERATE_FUNCTION
+#undef AUTOGENERATE_NAME
+#undef NAMES_ONLY
+
+//
+// Init audio.
+//
+void UEngine::InitAudio()
+{
+	guard(UEngine::InitAudio);
+	if
+	(	UseSound
+	&&	GIsClient
+	&&	!ParseParam(appCmdLine(),TEXT("NOSOUND")) )
 	{
-		new(Class,"CacheSizeMegs",      RF_Public)UIntProperty (CPP_PROPERTY(CacheSizeMegs      ), "Settings", CPF_Config );
-		new(Class,"UseSound",           RF_Public)UBoolProperty(CPP_PROPERTY(UseSound           ), "Settings", CPF_Config );
+		UClass* AudioClass = StaticLoadClass( UAudioSubsystem::StaticClass(), NULL, TEXT("ini:Engine.Engine.AudioDevice"), NULL, LOAD_NoFail, NULL );
+		Audio = ConstructObject<UAudioSubsystem>( AudioClass );
+		if( !Audio->Init() )
+		{
+			debugf( NAME_Log, TEXT("Audio initialization failed.") );
+			delete Audio;
+			Audio = NULL;
+		}
 	}
 	unguard;
 }
 
-// Register names.
-#define NAMES_ONLY
-#define DECLARE_NAME(name) ENGINE_API FName ENGINE_##name;
-#include "EngineClasses.h"
-#undef DECLARE_NAME
-#undef NAMES_ONLY
-
 //
 // Initialize the engine.
 //
+static TCHAR YesKey=0, NoKey=0;//oldver
 void UEngine::Init()
 {
 	guard(UEngine::Init);
 
+	// Add the intrinsic names.
 	#define NAMES_ONLY
-	#define DECLARE_NAME(name) ENGINE_##name = FName(#name,FNAME_Intrinsic);
+	#define AUTOGENERATE_NAME(name) ENGINE_##name = FName(TEXT(#name),FNAME_Intrinsic);
+	#define AUTOGENERATE_FUNCTION(cls,idx,name)
 	#include "EngineClasses.h"
-	#undef DECLARE_NAME
+	#undef AUTOGENERATE_FUNCTION
+	#undef AUTOGENERATE_NAME
 	#undef NAMES_ONLY
 
 	// Subsystems.
-	FURL::Init();
-	GCache.Init( 1024 * 1024 * Clamp(CacheSizeMegs,1,1024), 4096 );
+	FURL::StaticInit();
+	GEngineMem.Init( 65536 );
+#ifdef PLATFORM_DREAMCAST
+	GCache.Init( 1024 * 256, 2048 );
+#else
+	GCache.Init( 1024 * 1024 * Clamp<INT>( GIsClient ? CacheSizeMegs : 1, 1, 1024 ), 4096 );
+#endif
+	// Translation.
+	YesKey = appToUpper( *Localize( "General", "Yes", TEXT("Core") ) );
+	NoKey  = appToUpper( *Localize( "General", "No",  TEXT("Core") ) );
 
 	// Objects.
 	Cylinder = new UPrimitive;
 
 	// Add to root.
-	GObj.AddToRoot( this );
+	AddToRoot();
 
-	// Init audio.
-	if
-	(	UseSound
-	&&	GIsClient
-	&&	!ParseParam(appCmdLine(),"NOSOUND") )
+	debugf( NAME_Init, TEXT("Unreal engine initialized") );
+	unguard;
+}
+
+//
+// Pre shutdown.
+//
+void UEngine::Exit()
+{
+	guard(UEngine::Exit);
+
+	// Exit sound.
+	guard(ExitSound);
+	if( Audio )
 	{
-		UClass* AudioClass = GObj.LoadClass( UAudioSubsystem::StaticClass, NULL, "ini:Engine.Engine.AudioDevice", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-		Audio = ConstructClassObject<UAudioSubsystem>( AudioClass );
-		if( !Audio->Init() )
-		{
-			debugf( NAME_Log, "Audio initialization failed" );
-			delete Audio;
-			Audio = NULL;
-		}
+		delete Audio;
+		Audio = NULL;
 	}
+	unguard;
 
-	debugf( NAME_Init, "Unreal engine initialized" );
 	unguard;
 }
 
@@ -102,41 +143,30 @@ void UEngine::Destroy()
 	guard(UEngine::Destroy);
 
 	// Remove from root.
-	GObj.RemoveFromRoot( this );
+	RemoveFromRoot();
 
 	// Shut down all subsystems.
-	if( Audio )
-	{
-		delete Audio;
-		Audio = NULL;
-	}
-	if( Render )
-	{
-		delete Render;
-		Render = NULL;
-	}
-	if( Client )
-	{
-		delete Client;
-		Client = NULL;
-	}
+	Audio  = NULL;
+	Render = NULL;
+	Client = NULL;
+	FURL::StaticExit();
+	GEngineMem.Exit();
+	GCache.Exit( 1 );
 
-	debugf( NAME_Exit, "Engine shut down" );
-
-	USubsystem::Destroy();
+	Super::Destroy();
 	unguard;
 }
 
 //
 // Flush all caches.
 //
-void UEngine::Flush()
+void UEngine::Flush( UBOOL AllowPrecache )
 {
 	guard(UEngine::Flush);
 
 	GCache.Flush();
 	if( Client )
-		Client->Flush();
+		Client->Flush( AllowPrecache );
 
 	unguard;
 }
@@ -144,7 +174,7 @@ void UEngine::Flush()
 //
 // Tick rate.
 //
-INT UEngine::GetMaxTickRate()
+FLOAT UEngine::GetMaxTickRate()
 {
 	guard(UEngine::GetMaxTickRate);
 	return 0;
@@ -154,7 +184,7 @@ INT UEngine::GetMaxTickRate()
 //
 // Progress indicator.
 //
-void UEngine::SetProgress( const char* Str1, const char* Str2, FLOAT Seconds )
+void UEngine::SetProgress( const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds )
 {
 	guard(UEngine::SetProgress);
 	unguard;
@@ -167,7 +197,7 @@ void UEngine::Serialize( FArchive& Ar )
 {
 	guard(UGameEngine::Serialize);
 
-	USubsystem::Serialize( Ar );
+	Super::Serialize( Ar );
 	Ar << Cylinder << Client << Render << Audio;
 
 	unguardobj;
@@ -181,34 +211,55 @@ void UEngine::Serialize( FArchive& Ar )
 // This always going to be the last exec handler in the chain. It
 // handles passing the command to all other global handlers.
 //
-UBOOL UEngine::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UEngine::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UEngine::Exec);
-	const char* Str = Cmd;
 
-	// FLUSHCONFIG: write the config cache to disk now (the host calls it before harvesting the ini). First, so
-	// no handler below can shadow it, and in UEngine because UEngine::Exec is what `ue_exec_command` reaches.
-	if( ParseCommand(&Str,"FLUSHCONFIG") )
+	// FLUSHCONFIG: write the config cache to the filesystem now. The host calls it (ue_exec_command) before it
+	// copies the files into durable storage, since a browser tab is closed, never shut down. First, so no
+	// subsystem below can shadow it. (SaveConfig already ends in GConfig->Flush(0).)
 	{
-		UBOOL Ok = GConfigCache.SaveAllConfigs();
-		Out->Logf( NAME_Log, "ufront: flushed config to disk (%s)", Ok ? "ok" : "FAILED" );
-		return 1;
+		const TCHAR* FlushStr = Cmd;
+		if( ParseCommand(&FlushStr,TEXT("FLUSHCONFIG")) )
+		{
+			GConfig->Flush( 0 );
+			Ar.Log( TEXT("ufront: flushed config to disk (ok)") );
+			return 1;
+		}
 	}
 
 	// See if any other subsystems claim the command.
-	if( GObj.Exec					(Cmd,Out) ) return 1;
-	if( GCache.Exec					(Cmd,Out) ) return 1;
-	if( GExecHook && GExecHook->Exec(Cmd,Out) ) return 1;
-	if( GSystem && GSystem->Exec	(Cmd,Out) ) return 1;
-	if( Client  && Client->Exec		(Cmd,Out) ) return 1;
-	if( Render  && Render->Exec		(Cmd,Out) ) return 1;
-	if( Audio   && Audio->Exec		(Cmd,Out) ) return 1;
+	if( GSys    && GSys->Exec		(Cmd,Ar) ) return 1;
+	if( UObject::StaticExec			(Cmd,Ar) ) return 1;
+	if( GCache.Exec					(Cmd,Ar) ) return 1;
+	if( GExec   && GExec->Exec      (Cmd,Ar) ) return 1;
+	if( Client  && Client->Exec		(Cmd,Ar) ) return 1;
+	if( Render  && Render->Exec		(Cmd,Ar) ) return 1;
+	if( Audio   && Audio->Exec		(Cmd,Ar) ) return 1;
 
 	// Handle engine command line.
-	if( ParseCommand(&Str,"FLUSH") )
+	if( ParseCommand(&Cmd,TEXT("FLUSH")) )
 	{
-		Flush();
-		Out->Log( "Flushed engine caches" );
+		Flush(1);
+		Ar.Log( TEXT("Flushed engine caches") );
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("CRACKURL")) )
+	{
+		FURL URL(NULL,Cmd,TRAVEL_Absolute);
+		if( URL.Valid )
+		{
+			Ar.Logf( TEXT("     Protocol: %s"), *URL.Protocol );
+			Ar.Logf( TEXT("         Host: %s"), *URL.Host );
+			Ar.Logf( TEXT("         Port: %i"), URL.Port );
+			Ar.Logf( TEXT("          Map: %s"), *URL.Map );
+			Ar.Logf( TEXT("   NumOptions: %i"), URL.Op.Num() );
+			for( INT i=0; i<URL.Op.Num(); i++ )
+				Ar.Logf( TEXT("     Option %i: %s"), i, *URL.Op(i) );
+			Ar.Logf( TEXT("       Portal: %s"), *URL.Portal );
+			Ar.Logf( TEXT("       String: '%s'"), **URL.String() );
+		}
+		else Ar.Logf( TEXT("BAD URL") );
 		return 1;
 	}
 	else return 0;
@@ -228,15 +279,39 @@ UBOOL UEngine::Key( UViewport* Viewport, EInputKey Key )
 //
 // Input event handler.
 //
-int	UEngine::InputEvent( UViewport* Viewport, EInputKey iKey, EInputAction State, FLOAT Delta )
+UBOOL UEngine::InputEvent( UViewport* Viewport, EInputKey iKey, EInputAction State, FLOAT Delta )
 {
 	guard(UEngine::InputEvent);
+
+	//oldver: Translate yes/no if necessary.
+	if
+	(	Viewport->Console
+	&&	Viewport->Actor
+	&&	Viewport->Actor->myHUD
+	&&	Viewport->Actor->myHUD->MainMenu )
+	{
+		UClass* C;
+		for( C = Viewport->Actor->myHUD->MainMenu->GetClass(); C; C=C->GetSuperClass() )
+			if( appStricmp(C->GetName(),TEXT("UnrealQuitMenu"))==0 || appStricmp(C->GetName(),TEXT("UnrealYesNoMenu"))==0 )
+				break;
+		if( C && appToUpper(iKey)==YesKey )
+			iKey=IK_Y;
+		else if( C && appToUpper(iKey)==NoKey )
+			iKey=IK_N;
+	}
+
+	// Process it.
 	if( Viewport->Console && Viewport->Console->eventKeyEvent( iKey, State, Delta ) )
 	{
+		//!! fix for continuous mouse-up events!
+		if( State == IST_Release )
+			Viewport->Input->PreProcess( iKey, State, Delta );
 		// Player console handled it.
 		return 1;
 	}
-	else if( Viewport->Input->Process( Viewport->Console ? (FOutputDevice&)*Viewport->Console : (FOutputDevice&)*GSystem, iKey, State, Delta ) )
+	else if
+	(	Viewport->Input->PreProcess( iKey, State, Delta )
+	&&	Viewport->Input->Process( Viewport->Console ? (FOutputDevice&)*Viewport->Console : *GLog, iKey, State, Delta ) )
 	{
 		// Input system handled it.
 		return 1;
@@ -255,6 +330,72 @@ INT UEngine::ChallengeResponse( INT Challenge )
 	return 0;
 	unguard;
 }
+
+/*-----------------------------------------------------------------------------
+	UServerCommandlet.
+-----------------------------------------------------------------------------*/
+
+class UServerCommandlet : public UCommandlet
+{
+	DECLARE_CLASS(UServerCommandlet,UCommandlet,CLASS_Transient);
+	void StaticConstructor()
+	{
+		guard(UServerCommandlet::StaticConstructor);
+
+		LogToStdout = 1;
+		IsClient    = 0;
+		IsEditor    = 0;
+		IsServer    = 1;
+		LazyLoad    = 1;
+
+		unguard;
+	}
+	INT Main( const TCHAR* Parms )
+	{
+		guard(UServerCommandlet::Main);
+
+		// Create the editor class.
+		UClass* EngineClass = UObject::StaticLoadClass( UEngine::StaticClass(), NULL, TEXT("ini:Engine.Engine.GameEngine"), NULL, LOAD_NoFail | LOAD_DisallowFiles, NULL );
+		UEngine* Engine = ConstructObject<UEngine>( EngineClass );
+		Engine->Init();
+
+		// Main loop.
+		GIsRunning = 1;
+		DOUBLE OldTime = appSeconds();
+		DOUBLE SecondStartTime = OldTime;
+		INT TickCount = 0;
+		while( GIsRunning && !GIsRequestingExit )
+		{
+			// Update the world.
+			guard(UpdateWorld);
+			DOUBLE NewTime = appSeconds();
+			Engine->Tick( NewTime - OldTime );
+			OldTime = NewTime;
+			TickCount++;
+			if( OldTime > SecondStartTime + 1 )
+			{
+				Engine->CurrentTickRate = (FLOAT)TickCount / (OldTime - SecondStartTime);
+				SecondStartTime = OldTime;
+				TickCount = 0;
+			}
+			unguard;
+
+			// Enforce optional maximum tick rate.
+			guard(EnforceTickRate);
+			FLOAT MaxTickRate = Engine->GetMaxTickRate();
+			if( MaxTickRate>0.0 )
+			{
+				FLOAT Delta = (1.0/MaxTickRate) - (appSeconds()-OldTime);
+				appSleep( Max(0.f,Delta) );
+			}
+			unguard;
+		}
+		GIsRunning = 0;
+		return 0;
+		unguard;
+	}
+};
+IMPLEMENT_CLASS(UServerCommandlet)
 
 /*-----------------------------------------------------------------------------
 	The End.

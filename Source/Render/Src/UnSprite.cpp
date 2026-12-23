@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnSprite.cpp: Unreal sprite rendering functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -22,34 +22,81 @@ void URender::SetupDynamics( FSceneNode* Frame, AActor* Exclude )
 {
 	guard(URender::SetupDynamics);
 	if
-	(	!(Frame->Level->Model->Nodes->Num())
+	(	!(Frame->Level->Model->Nodes.Num())
 	||	!(Frame->Viewport->Actor->ShowFlags & SHOW_Actors) )
 		return;
-	STAT(uclock(GStat.FilterTime));
+	STAT(clock(GStat.FilterTime));
 	UBOOL HighDetailActors=Frame->Viewport->RenDev->HighDetailActors;
 
 	// Traverse entire actor list.
-	for( INT iActor=0; iActor<Frame->Level->Num(); iActor++ )
+	for( INT iActor=0; iActor<Frame->Level->Actors.Num(); iActor++ )
 	{
 		// Add this actor to dynamics if it's renderable.
 		AActor* Actor = Frame->Level->Actors(iActor);
 		if
 		(	Actor
 		&&	(!Actor->bHighDetail || HighDetailActors) 
-		&&	(Frame->Recursion!=0 || Actor!=Frame->Viewport->Actor->ViewTarget) )
+		&&	(Frame->Recursion!=0 || Frame->Viewport->Actor->bBehindView || Actor!=Frame->Viewport->Actor->ViewTarget) )
 		{
 			if
 			(	(Actor != Exclude)
 			&&	(GIsEditor ? !Actor->bHiddenEd : !Actor->bHidden)
-			&&	(!Actor->bOnlyOwnerSee || (Actor->IsOwnedBy(Frame->Viewport->Actor) && !Frame->Viewport->Actor->bBehindView)) )
+#if defined(LEGEND) //LEGEND
+			// call PlayerPawn Render Control Interface (RCI) to assess visible actors
+			&&	( ( GIsEditor && !( Frame->Viewport->Actor->ShowFlags & SHOW_PlayerCtrl ) )
+				|| ( Frame->Viewport->Actor->IsA( APlayerPawn::StaticClass() ) 
+					&& Frame->Viewport->Actor->IsActorVisible( Actor ) ) )
+			// clip actors that aren't "visible" 
+			&&	( (Actor->VisibilityRadius == 0.0 || appSqrt((Actor->Location - Frame->Coords.Origin).SizeSquared2D()) < Actor->VisibilityRadius)
+				&&(Actor->VisibilityHeight == 0.0 || Abs    ((Actor->Location - Frame->Coords.Origin).Z              ) < Actor->VisibilityHeight) )
+#endif
+			&&	(!Actor->bOnlyOwnerSee || (Actor->IsOwnedBy(Frame->Viewport->Actor) && !Frame->Viewport->Actor->bBehindView))
+			&&	(!Actor->IsOwnedBy(Frame->Viewport->Actor) || !Actor->bOwnerNoSee || (Actor->IsOwnedBy(Frame->Viewport->Actor) && Frame->Viewport->Actor->bBehindView)) )
 			{
 				// Add the sprite proxy.
 				if( !Actor->IsMovingBrush() )
 				{
+#if defined(LEGEND) //LEGEND
+if( GIsRunning ) //!!Tim -- don't render until after the engine is fully initialized.
+{
+					UClass* ObjectClass = Actor->RenderIteratorClass;
+					if( ObjectClass != NULL && (Actor->RenderInterface == NULL || !Actor->RenderInterface->IsValid()) )
+					{
+						Actor->RenderInterface = (URenderIterator*)StaticConstructObject( ObjectClass, Actor, NAME_None, 0, ObjectClass->GetDefaultObject() );
+						Actor->RenderInterface->AddToRoot();
+					}
+					else if( ObjectClass == NULL && Actor->RenderInterface != NULL )
+					{
+						Actor->RenderInterface->RemoveFromRoot();
+						Actor->RenderInterface->Destroy();
+						Actor->RenderInterface = NULL;
+					}
+					URenderIterator* i = Actor->RenderInterface;
+					// if the RenderInterface for the actor is NULL, use the default actor rendering behavior
+					if( i == NULL )
+					{
+						new(GDynMem)FDynamicSprite( Frame, 0, Actor );
+					}
+					else
+					{
+						i->Init( Frame->Viewport->Actor );
+						for( i->First(); !i->IsDone(); i->Next() )
+						{
+							AActor* DisplayOp = i->CurrentItem();
+							//!! modify the code so that only one FDynamicSprite
+							// is filtered through the BSP per actor, and the resulting span buffer is used
+							// for clipping all of the particles for the actor
+							new(GDynMem)FDynamicSprite( Frame, 0, DisplayOp );
+						}
+					}
+}
+#else
 					new(GDynMem)FDynamicSprite( Frame, 0, Actor );
+#endif
 				}
 				else if( Frame->Level->BrushTracker )
 				{
+					//bounding box reject!!
 					Frame->Level->BrushTracker->Update( Actor );
 				}
 			}
@@ -61,7 +108,7 @@ void URender::SetupDynamics( FSceneNode* Frame, AActor* Exclude )
 			{
 				// Add the dynamic light.
 				FLOAT MaxRadius = Max( Actor->WorldLightRadius(), Actor->WorldVolumetricRadius() );
-				int i;
+				INT i;
 				for( i=0; i<4; i++ )
 					if( Frame->ViewPlanes[i].PlaneDot(Actor->Location) < -MaxRadius )
 						break;
@@ -77,7 +124,7 @@ void URender::SetupDynamics( FSceneNode* Frame, AActor* Exclude )
 			}
 		}
 	}
-	STAT(uunclock(GStat.FilterTime));
+	STAT(unclock(GStat.FilterTime));
 	unguard;
 }
 
@@ -159,7 +206,7 @@ FDynamicSprite::FDynamicSprite( FSceneNode* Frame, INT iNode, AActor* InActor )
 
 		// Add first sprite chunk at end of dynamics list, and cause it to be filtered, since
 		// it's being added at the start.
-		FDynamicChunk* Chunk = new(GDynMem)FDynamicChunk( iNode, this, Raster );
+		new(GDynMem)FDynamicChunk( iNode, this, Raster );
 	}
 	STAT(GStat.NumSprites++);
 	unguardSlow;
@@ -257,10 +304,10 @@ UBOOL FDynamicSprite::Setup( FSceneNode* Frame )
 		if( !GRender->BoundVisible( Frame, &Bounds, NULL, ScreenBounds ) )
 			return 0;
 
-		X1 = ScreenBounds.MinX;
-		X2 = ScreenBounds.MaxX;
-		Y1 = ScreenBounds.MinY;
-		Y2 = ScreenBounds.MaxY;
+		X1 = (INT) ScreenBounds.MinX;
+		X2 = (INT) ScreenBounds.MaxX;
+		Y1 = (INT) ScreenBounds.MinY;
+		Y2 = (INT) ScreenBounds.MaxY;
 		if( Y1>=Y2 )
 			return 0;
 
@@ -292,7 +339,7 @@ FDynamicChunk::FDynamicChunk( INT iNode, FDynamicSprite* InSprite, FRasterPoly* 
 void FDynamicChunk::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, INT Outside )
 {
 	guardSlow(FDynamicChunk::Filter);
-	FBspNode& Node = Frame->Level->Model->Nodes->Element(iNode);
+	FBspNode& Node = Frame->Level->Model->Nodes(iNode);
 
 	// Setup.
 	FRasterPoly *FrontRaster, *BackRaster;
@@ -316,9 +363,8 @@ void FDynamicChunk::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 		FLOAT*      D1 = &Dist			     [3];
 		FLOAT*      D2 = &Dist			     [0];
 		INT			NumInt = 0;
-		INT i;
 
-		for( i=0; i<4; i++ )
+		for( INT i=0; i<4; i++ )
 		{
 			if( (*D1)*(*D2) < 0.0 )
 			{	
@@ -379,8 +425,8 @@ void FDynamicChunk::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 		}
 
 		// Set left and right raster defaults (may be overwritten by TopRaster or BottomRaster).
-		debug(Y0>=0);
-		debug(Y1<=Frame->Y);
+		checkSlow(Y0>=0);
+		checkSlow(Y1<=Frame->Y);
 		LeftRaster->StartY = Y0; RightRaster->StartY = Y0;
 		LeftRaster->EndY   = Y1; RightRaster->EndY   = Y1;
 
@@ -392,6 +438,7 @@ void FDynamicChunk::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 			FRasterSpan* SourceLine	= &Raster->Lines    [0];
 			FRasterSpan* Line		= &TopRaster->Lines [0];
 
+			INT i;
 			for( i=TopRaster->StartY; i<Y0; i++ )
 				*Line++ = *SourceLine++;
 		}
@@ -404,6 +451,7 @@ void FDynamicChunk::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 			FRasterSpan* SourceLine	= &Raster->Lines       [Y1 - Raster->StartY];
 			FRasterSpan* Line       = &BottomRaster->Lines [Y1 - BottomRaster->StartY];
 
+			INT i;
 			for( i=Y1; i<BottomRaster->EndY; i++ )
 				*Line++ = *SourceLine++;
 		}
@@ -413,8 +461,8 @@ void FDynamicChunk::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 		{
 			FLOAT	FloatYAdjust	= (FLOAT)Y0 + 1.0 - Intersect[0].ScreenY;
 			FLOAT	FloatFixDX 		= 65536.0 * (Intersect[1].ScreenX - Intersect[0].ScreenX) / (Intersect[1].ScreenY - Intersect[0].ScreenY);
-			INT		FixDX			= FloatFixDX;
-			INT		FixX			= 65536.0 * Intersect[0].ScreenX + FloatFixDX * FloatYAdjust;
+			INT		FixDX			= (INT) FloatFixDX;
+			INT		FixX			= (INT) (65536.0 * Intersect[0].ScreenX + FloatFixDX * FloatYAdjust);
 
 			if( Raster->StartY > Y0 ) 
 			{
@@ -590,7 +638,7 @@ void FDynamicLight::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 	guardSlow(FDynamicLight::Filter);
 
 	// Filter down.
-	FBspNode& Node = Viewport->Actor->XLevel->Model->Nodes->Element(iNode);
+	FBspNode& Node = Viewport->Actor->GetLevel()->Model->Nodes(iNode);
 	FLOAT Dist   = Node.Plane.PlaneDot( Actor->Location );
 	FLOAT Radius = Actor->WorldLightRadius();
 	if( Dist > -Radius )
@@ -614,11 +662,11 @@ void FDynamicLight::Filter( UViewport* Viewport, FSceneNode* Frame, INT iNode, I
 		// Handle planars.
 		if( Dist < Radius )
 		{
-			for( INT iPlane=iNode; iPlane!=INDEX_NONE; iPlane = Viewport->Actor->XLevel->Model->Nodes->Element(iPlane).iPlane )
+			for( INT iPlane=iNode; iPlane!=INDEX_NONE; iPlane = Viewport->Actor->GetLevel()->Model->Nodes(iPlane).iPlane )
 			{
-				FBspNode&       Node  = Viewport->Actor->XLevel->Model->Nodes->Element(iPlane);
-				FBspSurf&       Surf  = Viewport->Actor->XLevel->Model->Surfs->Element(Node.iSurf);
-				FLightMapIndex* Index = Viewport->Actor->XLevel->Model->GetLightMapIndex(Node.iSurf);
+				FBspNode&       Node  = Viewport->Actor->GetLevel()->Model->Nodes(iPlane);
+				FBspSurf&       Surf  = Viewport->Actor->GetLevel()->Model->Surfs(Node.iSurf);
+				FLightMapIndex* Index = Viewport->Actor->GetLevel()->Model->GetLightMapIndex(Node.iSurf);
 
 				if
 				(	(Index)
@@ -680,7 +728,7 @@ static DWORD GetPolyFlags( FSceneNode* Frame, AActor* Owner )
 	if     ( Owner->bSelected              ) PolyFlags |= PF_Selected;
 	if     ( Owner->bMeshEnviroMap         ) PolyFlags |= PF_Environment;
 	if     (!Owner->bMeshCurvy             ) PolyFlags |= PF_Flat;
-	if     ( Owner->bUnlit || Owner->Region.ZoneNumber==0 || Frame->Viewport->Actor->RendMap!=REN_DynLight || Frame->Viewport->Client->NoLighting ) PolyFlags |= PF_Unlit;
+	if     ( Owner->bUnlit || Owner->Region.ZoneNumber==0 || Frame->Viewport->Actor->RendMap!=REN_DynLight || Frame->Viewport->GetOuterUClient()->NoLighting ) PolyFlags |= PF_Unlit;
 
 	return PolyFlags;
 	unguard;
@@ -692,7 +740,7 @@ static DWORD GetPolyFlags( FSceneNode* Frame, AActor* Owner )
 void URender::DrawActorSprite( FSceneNode* Frame, FDynamicSprite* Sprite )
 {
 	guard(URender::DrawActorSprite);
-	PUSH_HIT(Frame,HActor, Sprite->Actor);
+	PUSH_HIT(Frame,HActor(Sprite->Actor));
 	DWORD PolyFlags = GetPolyFlags(Frame,Sprite->Actor);
 
 	// Draw the actor.
@@ -710,16 +758,16 @@ void URender::DrawActorSprite( FSceneNode* Frame, FDynamicSprite* Sprite )
 		if( Sprite->Actor->ScaleGlow!=1.0 )
 		{
 			Color *= Sprite->Actor->ScaleGlow;
-			if( Color.R>1.0 ) Color.R=1.0;
-			if( Color.G>1.0 ) Color.G=1.0;
-			if( Color.B>1.0 ) Color.B=1.0;
+			if( Color.X>1.0 ) Color.X=1.0;
+			if( Color.Y>1.0 ) Color.Y=1.0;
+			if( Color.Z>1.0 ) Color.Z=1.0;
 		}
 		if( Sprite->Actor->DrawType==DT_SpriteAnimOnce )
 		{
 			INT Count=1;
 			for( UTexture* Test=Texture->AnimNext; Test && Test!=Texture; Test=Test->AnimNext )
 				Count++;
-			INT Num = Clamp( appFloor(Sprite->Actor->LifeFraction()*Count), 0, Count-1 );
+			INT Num = Clamp<INT>( appFloor(Sprite->Actor->LifeFraction()*Count), 0, Count-1 );
 			while( Num-- > 0 )
 				Texture = Texture->AnimNext;
 			SavedNext         = Texture->AnimNext;//sort of a hack!!
@@ -767,6 +815,7 @@ void URender::DrawActorSprite( FSceneNode* Frame, FDynamicSprite* Sprite )
 		(
 			Frame,
 			Sprite->Actor,
+			Sprite->Actor,
 			Sprite->SpanBuffer,
 			Sprite->Actor->Region.Zone,
 			Frame->Coords,
@@ -776,8 +825,9 @@ void URender::DrawActorSprite( FSceneNode* Frame, FDynamicSprite* Sprite )
 		);
 		extern UBOOL HasSpecialCoords;
 		extern FCoords SpecialCoords;
-		if( HasSpecialCoords && Sprite->Actor->IsA(APawn::StaticClass) && ((APawn*)Sprite->Actor)->Weapon )
+		if( HasSpecialCoords && Sprite->Actor->IsA(APawn::StaticClass()) && ((APawn*)Sprite->Actor)->Weapon )
 		{
+			// Draw weapon
 			AInventory* Weapon = ((APawn*)Sprite->Actor)->Weapon;
 			if( Weapon->ThirdPersonMesh )
 			{
@@ -790,6 +840,7 @@ void URender::DrawActorSprite( FSceneNode* Frame, FDynamicSprite* Sprite )
 				(
 					Frame,
 					Weapon,
+					Sprite->Actor,
 					Sprite->SpanBuffer,
 					Sprite->Actor->Region.Zone,
 					SpecialCoords / Weapon->Rotation / Weapon->Location,
@@ -797,10 +848,90 @@ void URender::DrawActorSprite( FSceneNode* Frame, FDynamicSprite* Sprite )
 					Sprite->Volumetrics,
 					GetPolyFlags(Frame,Weapon)
 				);
-				Frame->Mirror = Mirror;
 				Exchange( Weapon->ThirdPersonMesh, Weapon->Mesh );
 				Exchange( Weapon->ThirdPersonScale, Weapon->DrawScale );
+				if ( Weapon->bSteadyFlash3rd )
+					Weapon->bSteadyToggle = !Weapon->bSteadyToggle;
+				if ( (Weapon->bSteadyFlash3rd && (!Weapon->bToggleSteadyFlash || Weapon->bSteadyToggle)) 
+					|| (!Weapon->bFirstFrame && (Weapon->FlashCount != Weapon->OldFlashCount)) )
+				{
+					if ( Weapon->MuzzleFlashMesh )
+					{
+						// Hack for drawing 3rd person muzzle flash
+						Exchange( Weapon->MuzzleFlashMesh, Weapon->Mesh );
+						Exchange( Weapon->MuzzleFlashScale, Weapon->DrawScale );
+						Exchange( Weapon->Style, Weapon->MuzzleFlashStyle );
+						Exchange( Weapon->Texture, Weapon->MuzzleFlashTexture );
+						FName WeapAnim = Weapon->AnimSequence;
+						Weapon->AnimSequence = NAME_All;
+						INT WeapLit = Weapon->bUnlit;
+						FLOAT WeapFrame = Weapon->AnimFrame;
+						Weapon->AnimFrame = appFrand();
+						Weapon->bUnlit = true;
+						Weapon->bParticles = Weapon->bMuzzleFlashParticles;
+
+						DrawMesh
+						(
+							Frame,
+							Weapon,
+							Sprite->Actor,
+							Sprite->SpanBuffer,
+							Sprite->Actor->Region.Zone,
+							SpecialCoords / Weapon->Rotation / Weapon->Location,
+							Sprite->LeafLights,
+							Sprite->Volumetrics,
+							GetPolyFlags(Frame,Weapon)
+						);
+
+						Weapon->AnimSequence = WeapAnim;
+						Weapon->bParticles = false;
+						Weapon->bUnlit = WeapLit;
+						Weapon->AnimFrame = WeapFrame;
+						Exchange( Weapon->Texture, Weapon->MuzzleFlashTexture );
+						Exchange( Weapon->MuzzleFlashMesh, Weapon->Mesh );
+						Exchange( Weapon->MuzzleFlashScale, Weapon->DrawScale );
+						Exchange( Weapon->Style, Weapon->MuzzleFlashStyle );
+					}
+				}
+				Weapon->OldFlashCount = Weapon->FlashCount;
+				Weapon->bFirstFrame = 0;
+				Frame->Mirror = Mirror;
 			}
+			// Draw Flag
+			if ( ((APawn*)Sprite->Actor)->PlayerReplicationInfo )
+			{
+				AActor* Flag = ((APawn*)Sprite->Actor)->PlayerReplicationInfo->HasFlag;
+				if ( Flag )
+				{
+					FVector RealLoc = Flag->Location; // save old location and rotation to avoid network replication
+					FRotator RealRot = Flag->Rotation;
+					Flag->Rotation = Sprite->Actor->Rotation;
+					float Dist = Clamp(2.f + 20.f * GMath.SinTab(Flag->Rotation.Pitch),2.f,3.f); 
+					Flag->Location = Sprite->Actor->Location 
+										- Dist * Sprite->Actor->CollisionRadius * Sprite->Actor->Rotation.Vector()
+										+ FVector(0,0,0.7 * ((APawn*)Sprite->Actor)->BaseEyeHeight);
+					FLOAT Mirror  = Frame->Mirror;
+					Frame->Mirror = 1;
+					DrawMesh
+					(
+						Frame,
+						Flag,
+						Sprite->Actor,
+						Sprite->SpanBuffer,
+						Sprite->Actor->Region.Zone,
+						Frame->Coords,
+						Sprite->LeafLights,
+						Sprite->Volumetrics,
+						GetPolyFlags(Frame,Flag)
+					);
+					Frame->Mirror = Mirror;
+					Flag->Location = RealLoc;
+					Flag->Rotation = RealRot;
+				}
+			}
+			//Draw shadow
+			if ( ((APawn*)Sprite->Actor)->Shadow )
+				((APawn*)Sprite->Actor)->Shadow->eventUpdate(NULL);
 		}
 		unguard;
 	}

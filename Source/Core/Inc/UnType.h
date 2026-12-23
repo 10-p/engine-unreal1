@@ -1,11 +1,18 @@
 /*=============================================================================
 	UnType.h: Unreal engine base type definitions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 /*-----------------------------------------------------------------------------
 	UProperty.
 -----------------------------------------------------------------------------*/
+
+// Property exporting flags.
+enum EPropertyPortFlags
+{
+	PPF_Localized = 1,
+	PPF_Delimited = 2,
+};
 
 //
 // An UnrealScript variable.
@@ -13,69 +20,68 @@
 class CORE_API UProperty : public UField
 {
 	DECLARE_ABSTRACT_CLASS(UProperty,UField,0)
+	DECLARE_WITHIN(UField)
 
 	// Persistent variables.
-	INT		ArrayDim;
-	DWORD	PropertyFlags;
-	FName	Category;
-	_WORD	RepOffset;
+	INT			ArrayDim;
+	INT			ElementSize;
+	DWORD		PropertyFlags;
+	FName		Category;
+	_WORD		RepOffset;
+	_WORD		RepIndex;
 
 	// In memory variables.
-	INT		Offset;
+	INT			Offset;
+	UProperty*	PropertyLinkNext;
+	UProperty*	ConfigLinkNext;
+	UProperty*	ConstructorLinkNext;
+	UProperty*	RepOwner;
 
 	// Constructors.
 	UProperty();
-	UProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags )
-	:	UField( NULL )
-	,	ArrayDim( 1 )
-	,	PropertyFlags( InFlags )
-	,	Category( InCategory )
-	,	Offset( InOffset )
-	{
-		Next = GetParentStruct()->Children;
-		GetParentStruct()->Children = this;
-	}
+	UProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
+	virtual void Link( FArchive& Ar, UProperty* Prev );
 	virtual UBOOL Identical( const void* A, const void* B ) const=0;
-	virtual void ExportCPP( FOutputDevice& Out, UBOOL IsLocal, UBOOL IsParm );
-	virtual void ExportCPPItem( FOutputDevice& Out ) const=0;
-	virtual INT GetElementSize() const=0;
+	virtual void ExportCpp( FOutputDevice& Out, UBOOL IsLocal, UBOOL IsParm ) const;
+	virtual void ExportCppItem( FOutputDevice& Out ) const=0;
 	virtual void SerializeItem( FArchive& Ar, void* Value ) const=0;
-	virtual void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable )=0;
-	virtual const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const=0;
-	virtual UBOOL ExportText( INT ArrayElement, char* ValueStr, BYTE* Data, BYTE* Delta, UBOOL HumanReadable );
-	virtual void Link( FArchive& Ar, UProperty* Prev )=0;
-	virtual void ExecLet( void* Var, FFrame& Stack );
-	virtual UBOOL Port()
-	{
-		return 
-		(	GetSize()
-		&&	(Category!=NAME_None || !(PropertyFlags & (CPF_Transient | CPF_Intrinsic)))
-		&&	GetFName()!=NAME_Class );
-	}
-	virtual BYTE GetID()
-	{
-		return GetClass()->GetFName().GetIndex();
-	}
+	virtual UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	virtual void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const=0;
+	virtual const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const=0;
+	virtual UBOOL ExportText( INT ArrayElement, TCHAR* ValueStr, BYTE* Data, BYTE* Delta, INT PortFlags ) const;
+	virtual void CopySingleValue( void* Dest, void* Src ) const;
+	virtual void CopyCompleteValue( void* Dest, void* Src ) const;
+	virtual void DestroyValue( void* Dest ) const;
+	virtual UBOOL Port() const;
+	virtual BYTE GetID() const;
 
 	// Inlines.
-	UBOOL Matches( const void* A, const void* B, INT ArrayIndex )
+	UBOOL Matches( const void* A, const void* B, INT ArrayIndex ) const
 	{
-		INT Ofs = Offset + ArrayIndex * GetElementSize();
+		guardSlow(UProperty::Matches);
+		INT Ofs = Offset + ArrayIndex * ElementSize;
 		return Identical( (BYTE*)A + Ofs, B ? (BYTE*)B + Ofs : NULL );
+		unguardobjSlow;
 	}
-	UStruct* GetParentStruct()
+	INT GetSize() const
 	{
-		check(CastChecked<UStruct>(GetParent())!=NULL);
-		return (UStruct*)GetParent();
+		guardSlow(UProperty::GetSize);
+		return ArrayDim * ElementSize;
+		unguardobjSlow;
 	}
-	INT GetSize()
+	UBOOL ShouldSerializeValue( FArchive& Ar ) const
 	{
-		return ArrayDim * GetElementSize();
+		guardSlow(UProperty::ShouldSerializeValue);
+		UBOOL Skip
+		=	((PropertyFlags & CPF_Native   )                      )
+		||	((PropertyFlags & CPF_Transient) && Ar.IsPersistent() );
+		return !Skip;
+		unguardobjSlow;
 	}
 };
 
@@ -88,7 +94,7 @@ class CORE_API UProperty : public UField
 //
 class CORE_API UByteProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UByteProperty,UProperty,0)
+	DECLARE_CLASS(UByteProperty,UProperty,0)
 
 	// Variables.
 	UEnum* Enum;
@@ -96,7 +102,7 @@ class CORE_API UByteProperty : public UProperty
 	// Constructors.
 	UByteProperty()
 	{}
-	UByteProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags, UEnum* InEnum=NULL )
+	UByteProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags, UEnum* InEnum=NULL )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	,	Enum( InEnum )
 	{}
@@ -105,25 +111,15 @@ class CORE_API UByteProperty : public UProperty
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return sizeof(BYTE);
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		Offset = Align( GetParentStruct()->PropertiesSize, sizeof(BYTE) );
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return *(BYTE*)A == (B ? *(BYTE*)B : 0);
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar << *(BYTE*)Value;
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void CopyCompleteValue( void* Dest, void* Src ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -135,35 +131,25 @@ class CORE_API UByteProperty : public UProperty
 //
 class CORE_API UIntProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UIntProperty,UProperty,0)
+	DECLARE_CLASS(UIntProperty,UProperty,0)
 
 	// Constructors.
 	UIntProperty()
 	{}
-	UIntProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags )
+	UIntProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	{}
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return sizeof(INT);
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		Offset = Align( GetParentStruct()->PropertiesSize, sizeof(INT) );
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return *(INT*)A == (B ? *(INT*)B : 0);
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar << *(INT*)Value;
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void CopyCompleteValue( void* Dest, void* Src ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -175,15 +161,15 @@ class CORE_API UIntProperty : public UProperty
 //
 class CORE_API UBoolProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UBoolProperty,UProperty,0)
+	DECLARE_CLASS(UBoolProperty,UProperty,0)
 
 	// Variables.
-	DWORD BitMask;
+	BITFIELD BitMask;
 
 	// Constructors.
 	UBoolProperty()
 	{}
-	UBoolProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags )
+	UBoolProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	,	BitMask( 1 )
 	{}
@@ -192,39 +178,14 @@ class CORE_API UBoolProperty : public UProperty
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return sizeof(DWORD);
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		UBoolProperty* PrevBool = Cast<UBoolProperty>( Prev );
-		if( GetParentStruct()->MergeBools() && PrevBool && NEXT_BITFIELD(PrevBool->BitMask) )
-		{
-			Offset  = Prev->Offset;
-			BitMask = NEXT_BITFIELD(PrevBool->BitMask);
-		}
-		else
-		{
-			Offset  = Align(GetParentStruct()->PropertiesSize,sizeof(DWORD));
-			BitMask = FIRST_BITFIELD;
-		}
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return ((*(DWORD*)A ^ (B ? *(DWORD*)B : 0)) & BitMask) == 0;
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		BYTE B = (*(DWORD*)Value & BitMask) ? 1 : 0;
-		Ar << B;
-		if( B ) *(DWORD*)Value |=  BitMask;
-		else    *(DWORD*)Value &= ~BitMask;
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
-	void ExecLet( void* Var, FFrame& Stack );
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -236,35 +197,25 @@ class CORE_API UBoolProperty : public UProperty
 //
 class CORE_API UFloatProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UFloatProperty,UProperty,0)
+	DECLARE_CLASS(UFloatProperty,UProperty,0)
 
 	// Constructors.
 	UFloatProperty()
 	{}
-	UFloatProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags )
+	UFloatProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	{}
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return sizeof(FLOAT);
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		Offset = Align( GetParentStruct()->PropertiesSize, sizeof(FLOAT) );
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return *(FLOAT*)A == (B ? *(FLOAT*)B : 0);
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar << *(FLOAT*)Value;
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void CopyCompleteValue( void* Dest, void* Src ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -276,7 +227,7 @@ class CORE_API UFloatProperty : public UProperty
 //
 class CORE_API UObjectProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UObjectProperty,UProperty,0)
+	DECLARE_CLASS(UObjectProperty,UProperty,0)
 
 	// Variables.
 	class UClass* PropertyClass;
@@ -285,7 +236,7 @@ class CORE_API UObjectProperty : public UProperty
 	// Constructors.
 	UObjectProperty()
 	{}
-	UObjectProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags, UClass* InClass )
+	UObjectProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags, UClass* InClass )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	,	PropertyClass( InClass )
 	{}
@@ -294,27 +245,15 @@ class CORE_API UObjectProperty : public UProperty
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return sizeof(UObject*);
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		// 4, not sizeof(UObject*): the script layout is Win32's /Zp4 on every target, like the pack(4) C++
-		// mirrors; at 64-bit an 8-aligned object property would move every member after it.
-		Offset = Align( GetParentStruct()->PropertiesSize, 4 );
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return *(UObject**)A == (B ? *(UObject**)B : NULL);
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar << *(UObject**)Value;
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void CopyCompleteValue( void* Dest, void* Src ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -326,7 +265,7 @@ class CORE_API UObjectProperty : public UProperty
 //
 class CORE_API UClassProperty : public UObjectProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UClassProperty,UObjectProperty,0)
+	DECLARE_CLASS(UClassProperty,UObjectProperty,0)
 
 	// Variables.
 	class UClass* MetaClass;
@@ -334,8 +273,8 @@ class CORE_API UClassProperty : public UObjectProperty
 	// Constructors.
 	UClassProperty()
 	{}
-	UClassProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags, UClass* InMetaClass )
-	:	UObjectProperty( EC_CppProperty, InOffset, InCategory, InFlags, UClass::StaticClass )
+	UClassProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags, UClass* InMetaClass )
+	:	UObjectProperty( EC_CppProperty, InOffset, InCategory, InFlags, UClass::StaticClass() )
 	,	MetaClass( InMetaClass )
 	{}
 
@@ -343,8 +282,8 @@ class CORE_API UClassProperty : public UObjectProperty
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
-	BYTE GetID()
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	BYTE GetID() const
 	{
 		return NAME_ObjectProperty;
 	}
@@ -359,83 +298,172 @@ class CORE_API UClassProperty : public UObjectProperty
 //
 class CORE_API UNameProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UNameProperty,UProperty,0)
+	DECLARE_CLASS(UNameProperty,UProperty,0)
 
 	// Constructors.
 	UNameProperty()
 	{}
-	UNameProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags )
+	UNameProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	{}
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return sizeof(FName);
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		Offset = Align( GetParentStruct()->PropertiesSize, sizeof(FName) );
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return *(FName*)A == (B ? *(FName*)B : NAME_None);
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar << *(FName*)Value;
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void CopyCompleteValue( void* Dest, void* Src ) const;
 };
 
 /*-----------------------------------------------------------------------------
-	UStringProperty.
+	UStrProperty.
 -----------------------------------------------------------------------------*/
 
 //
-// Describes a string variable.
+// Describes a dynamic string variable.
 //
-class CORE_API UStringProperty : public UProperty
+class CORE_API UStrProperty : public UProperty
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UStringProperty,UProperty,0)
-
-	// Variables.
-	INT StringSize;
+	DECLARE_CLASS(UStrProperty,UProperty,0)
 
 	// Constructors.
-	UStringProperty()
+	UStrProperty()
 	{}
-	UStringProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags, INT InStringSize )
+	UStrProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
-	,	StringSize( InStringSize )
 	{}
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return StringSize;
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		Offset = Align( GetParentStruct()->PropertiesSize, sizeof(char) );
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		return appStricmp((const char*)A,B ? (const char*)B : "")==0;
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar.String( (char*)Value, StringSize );
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
-	void ExecLet( void* Var, FFrame& Stack );
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void DestroyValue( void* Dest ) const;
+};
+
+/*-----------------------------------------------------------------------------
+	UFixedArrayProperty.
+-----------------------------------------------------------------------------*/
+
+//
+// Describes a fixed length array.
+//
+class CORE_API UFixedArrayProperty : public UProperty
+{
+	DECLARE_CLASS(UFixedArrayProperty,UProperty,0)
+
+	// Variables.
+	UProperty* Inner;
+	INT Count;
+
+	// Constructors.
+	UFixedArrayProperty()
+	{}
+	UFixedArrayProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
+	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
+	{}
+
+	// UObject interface.
+	void Serialize( FArchive& Ar );
+
+	// UProperty interface.
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void DestroyValue( void* Dest ) const;
+
+	// UFixedArrayProperty interface.
+	void AddCppProperty( UProperty* Property, INT Count );
+};
+
+/*-----------------------------------------------------------------------------
+	UArrayProperty.
+-----------------------------------------------------------------------------*/
+
+//
+// Describes a dynamic array.
+//
+class CORE_API UArrayProperty : public UProperty
+{
+	DECLARE_CLASS(UArrayProperty,UProperty,0)
+
+	// Variables.
+	UProperty* Inner;
+
+	// Constructors.
+	UArrayProperty()
+	{}
+	UArrayProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
+	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
+	{}
+
+	// UObject interface.
+	void Serialize( FArchive& Ar );
+
+	// UProperty interface.
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void DestroyValue( void* Dest ) const;
+
+	// UArrayProperty interface.
+	void AddCppProperty( UProperty* Property );
+};
+
+/*-----------------------------------------------------------------------------
+	UMapProperty.
+-----------------------------------------------------------------------------*/
+
+//
+// Describes a dynamic map.
+//
+class CORE_API UMapProperty : public UProperty
+{
+	DECLARE_CLASS(UMapProperty,UProperty,0)
+
+	// Variables.
+	UProperty* Key;
+	UProperty* Value;
+
+	// Constructors.
+	UMapProperty()
+	{}
+	UMapProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags )
+	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
+	{}
+
+	// UObject interface.
+	void Serialize( FArchive& Ar );
+
+	// UProperty interface.
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void DestroyValue( void* Dest ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -455,8 +483,9 @@ class CORE_API UStructProperty : public UProperty
 	UStructProperty* NextStruct;
 
 	// Constructors.
-
-	UStructProperty( ECppProperty, INT InOffset, const char* InCategory, DWORD InFlags, UStruct* InStruct )
+	UStructProperty()
+	{}
+	UStructProperty( ECppProperty, INT InOffset, const TCHAR* InCategory, DWORD InFlags, UStruct* InStruct )
 	:	UProperty( EC_CppProperty, InOffset, InCategory, InFlags )
 	,	Struct( InStruct )
 	{}
@@ -465,36 +494,15 @@ class CORE_API UStructProperty : public UProperty
 	void Serialize( FArchive& Ar );
 
 	// UProperty interface.
-	INT GetElementSize() const
-	{
-		return Struct->PropertiesSize;
-	}
-	void Link( FArchive& Ar, UProperty* Prev )
-	{
-		Ar.Preload( Struct );
-		if( GetElementSize()==2 )
-			Offset = Align( GetParentStruct()->PropertiesSize, 2 );
-		else if( GetElementSize()>=4 )
-			Offset = Align( GetParentStruct()->PropertiesSize, 4 );
-		else
-			Offset = GetParentStruct()->PropertiesSize;
-	}
-	UBOOL Identical( const void* A, const void* B ) const
-	{
-		for( TFieldIterator<UProperty> It(Struct); It; ++It )
-			for( INT i=0; i<It->ArrayDim; i++ )
-				if( !It->Matches(A,B,i) )
-					return 0;
-		return 1;
-	}
-	void SerializeItem( FArchive& Ar, void* Value ) const
-	{
-		Ar.Preload( Struct );
-		Struct->SerializeBin( Ar, (BYTE*)Value );
-	}
-	void ExportCPPItem( FOutputDevice& Out ) const;
-	void ExportTextItem( char* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, UBOOL HumanReadable );
-	const char* ImportText( const char* Buffer, BYTE* Data, UBOOL HumanReadable ) const;
+	void Link( FArchive& Ar, UProperty* Prev );
+	UBOOL Identical( const void* A, const void* B ) const;
+	void SerializeItem( FArchive& Ar, void* Value ) const;
+	UBOOL NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const;
+	void ExportCppItem( FOutputDevice& Out ) const;
+	void ExportTextItem( TCHAR* ValueStr, BYTE* PropertyValue, BYTE* DefaultValue, INT PortFlags ) const;
+	const TCHAR* ImportText( const TCHAR* Buffer, BYTE* Data, INT PortFlags ) const;
+	void CopySingleValue( void* Dest, void* Src ) const;
+	void DestroyValue( void* Dest ) const;
 };
 
 /*-----------------------------------------------------------------------------
@@ -504,7 +512,7 @@ class CORE_API UStructProperty : public UProperty
 //
 // Find a typed field in a struct.
 //
-template <class T> T* FindField( UStruct* Owner, const char* FieldName )
+template <class T> T* FindField( UStruct* Owner, const TCHAR* FieldName )
 {
 	guard(FindField);
 	for( TFieldIterator<T>It( Owner ); It; ++It )
@@ -528,20 +536,20 @@ inline UBOOL UObject::IsA( class UClass* SomeBase ) const
 		if( TempClass==SomeBase )
 			return 1;
 	return SomeBase==NULL;
-	unguardSlow;
+	unguardobjSlow;
 }
 
 //
 // See if this object is in a certain package.
 //
-inline UBOOL UObject::IsIn( class UObject* SomeParent ) const
+inline UBOOL UObject::IsIn( class UObject* SomeOuter ) const
 {
 	guardSlow(UObject::IsA);
-	for( UObject* It=GetParent(); It; It=It->GetParent() )
-		if( It==SomeParent )
+	for( UObject* It=GetOuter(); It; It=It->GetOuter() )
+		if( It==SomeOuter )
 			return 1;
-	return SomeParent==NULL;
-	unguardSlow;
+	return SomeOuter==NULL;
+	unguardobjSlow;
 }
 
 //
@@ -552,9 +560,9 @@ inline UBOOL UObject::IsProbing( FName ProbeName )
 	guardSlow(UObject::IsProbing);
 	return	(ProbeName.GetIndex() <  NAME_PROBEMIN)
 	||		(ProbeName.GetIndex() >= NAME_PROBEMAX)
-	||		(!MainFrame)
-	||		(MainFrame->ProbeMask & ((QWORD)1 << (ProbeName.GetIndex() - NAME_PROBEMIN)));
-	unguardSlow;
+	||		(!StateFrame)
+	||		(StateFrame->ProbeMask & ((QWORD)1 << (ProbeName.GetIndex() - NAME_PROBEMIN)));
+	unguardobjSlow;
 }
 
 /*-----------------------------------------------------------------------------
@@ -571,7 +579,7 @@ inline UBOOL UStruct::StructCompare( const void* A, const void* B )
 		for( INT i=0; i<It->ArrayDim; i++ )
 			if( !It->Matches(A,B,i) )
 				return 0;
-	unguardSlow;
+	unguardobjSlow;
 	return 1;
 }
 

@@ -1,7 +1,7 @@
 //=============================================================================
 // Blocks all actors from passing.
 //=============================================================================
-class BlockAll expands Keypoint;
+class BlockAll extends Keypoint;
 
 defaultproperties
 {

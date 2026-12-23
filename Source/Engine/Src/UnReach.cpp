@@ -3,23 +3,12 @@
 
 	These methods are members of the FReachSpec class, 
 
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Steven Polge 3/97
 =============================================================================*/
 #include "EnginePrivate.h"
-
-/*
-supports() -
- returns true if it supports the requirements of aPawn.  Distance is not considered.
-*/
-int FReachSpec::supports (int iRadius, int iHeight, int moveFlags)
-{
-	return ( (CollisionRadius >= iRadius) 
-		&& (CollisionHeight >= iHeight)
-		&& ((reachFlags & moveFlags) == reachFlags) );
-}
 
 /* Monster path 
  returns true if supports typical (Skaarj) movement requirements
@@ -119,7 +108,7 @@ int FReachSpec::findBestReachable(FVector &begin, FVector &Destination, APawn * 
 {
 	guard(FReachSpec::findBestReachable);
 
-	Scout->SetCollisionSize( 18.0, 39.0 );
+	Scout->SetCollisionSize( HUMANRADIUS, HUMANHEIGHT );
 
 	int result = 0;
 	FLOAT stepsize = MAXCOMMONRADIUS - Scout->CollisionRadius;
@@ -151,7 +140,7 @@ int FReachSpec::findBestReachable(FVector &begin, FVector &Destination, APawn * 
 		{
 			Scout->SetCollisionSize(Scout->CollisionRadius - stepsize, Scout->CollisionHeight);
 			stepsize *= 0.5;
-			if ( (stepsize < 2) || (Scout->CollisionRadius < 18) )
+			if ( (stepsize < 2) || (Scout->CollisionRadius < HUMANRADIUS) )
 				stilltrying = 0;
 		}
 	}
@@ -181,15 +170,15 @@ int FReachSpec::findBestReachable(FVector &begin, FVector &Destination, APawn * 
 		{
 			Scout->SetCollisionSize(Scout->CollisionRadius, Scout->CollisionHeight - stepsize);
 			stepsize *= 0.5;
-			if ( (stepsize < 1.0) || (Scout->CollisionHeight < 40.0) )
+			if ( (stepsize < 1.0) || (Scout->CollisionHeight < HUMANHEIGHT + 1) )
 				stilltrying = 0;
 		}
 	}
 
 	if (result)
 	{
-		CollisionRadius = Scout->CollisionRadius;
-		CollisionHeight = bestHeight;
+		CollisionRadius = (INT) Scout->CollisionRadius;
+		CollisionHeight = (INT) bestHeight;
 		FVector path = End->Location - Start->Location;
 		distance = (int)path.Size(); //fixme - reachable code should calculate
 		if ( reachFlags & R_SWIM )

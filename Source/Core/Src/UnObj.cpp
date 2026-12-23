@@ -1,72 +1,109 @@
 /*=============================================================================
 	UnObj.cpp: Unreal object manager.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
-#include "CorePrivate.h" 
-
+#include "CorePrivate.h"
 /*-----------------------------------------------------------------------------
 	Globals.
 -----------------------------------------------------------------------------*/
 
-// Print debugging info.
-#include "UnLinker.h"
+// Object manager internal variables.
+UBOOL						UObject::GObjInitialized		= 0;
+UBOOL						UObject::GObjNoRegister			= 0;
+INT							UObject::GObjBeginLoadCount		= 0;
+INT							UObject::GObjRegisterCount		= 0;
+INT							UObject::GImportCount			= 0;
+UObject*					UObject::GAutoRegister			= NULL;
+UPackage*					UObject::GObjTransientPkg		= NULL;
+TCHAR						UObject::GObjCachedLanguage[32] = TEXT("");
+TCHAR						UObject::GLanguage[64]          = TEXT("int");
+UObject*					UObject::GObjHash[4096];
+TArray<UObject*>			UObject::GObjLoaded;
+TArray<UObject*>			UObject::GObjObjects;
+TArray<INT>					UObject::GObjAvailable;
+TArray<UObject*>			UObject::GObjLoaders;
+TArray<UObject*>			UObject::GObjRoot;
+TArray<UObject*>			UObject::GObjRegistrants;
+TArray<FPreferencesInfo>	UObject::GObjPreferences;
+TArray<FRegistryObjectInfo> UObject::GObjDrivers;
+TMultiMap<FName,FName>*		UObject::GObjPackageRemap;
+static INT GGarbageRefCount=0;
+
 
 /*-----------------------------------------------------------------------------
-	Statics.
------------------------------------------------------------------------------*/
-
-// Static FObjectManager variables.
-UBOOL				FObjectManager::Initialized		 = 0;
-INT					FObjectManager::BeginLoadCount   = 0;
-UObject*			FObjectManager::AutoRegister     = NULL;
-UPackage*			FObjectManager::TransientPackage = NULL;
-UObject*			FObjectManager::ObjHash[4096];
-TArray<UObject*>    FObjectManager::Objects;
-TArray<INT>         FObjectManager::Available;
-TArray<UObject*>	FObjectManager::Loaders;
-TArray<UObject*>	FObjectManager::Root;
-
-// For development.
-UBOOL GNoGC=0;
-UBOOL GCheckConflicts=0;
-
-/*-----------------------------------------------------------------------------
-	UObject constructors.
+   UObject constructors.
 -----------------------------------------------------------------------------*/
 
 UObject::UObject()
-:   MainFrame   ( NULL )
 {}
-UObject::UObject( EIntrinsicConstructor, UClass* InClass, FName InName, FName InPackageName )
-:	Name        ( InName		)
-,	Parent      ( NULL			)
-,	Class		( InClass		)
-,	ObjectFlags	( 0				)
-,	LinkerIndex	( INDEX_NONE	)
-,	Linker		( NULL			)
-,	Index		( INDEX_NONE	)
-,	HashNext	( NULL			)
-,	MainFrame	( NULL	        )
+UObject::UObject( const UObject& Src )
+{
+	guard(UObject::UObject);
+	check(&Src);
+	if( Src.GetClass()!=GetClass() )
+		appErrorf( TEXT("Attempt to copy-construct %s from %s"), GetFullName(), Src.GetFullName() );
+	unguard;
+}
+UObject::UObject( EInPlaceConstructor, UClass* InClass, UObject* InOuter, FName InName, DWORD InFlags )
+{
+	guard(UObject::UObject);
+	StaticAllocateObject( InClass, InOuter, InName, InFlags, NULL, GError, this );
+	unguard;
+}
+UObject::UObject( ENativeConstructor, UClass* InClass, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags )
+:	Index		( INDEX_NONE				)
+,	HashNext	( NULL						)
+,	StateFrame	( NULL						)
+,	_Linker		( NULL						)
+,	ObjectFlags	( InFlags | RF_Native	    )
+,	Class		( InClass					)
+,	_LinkerIndex( INDEX_NONE				)
+,	Outer       ( NULL						)
+,	Name        ( NAME_None					)
 {
 	guard(UObject::UObject);
 
-	// Register.
-	GObj.PreRegister( this, InPackageName );
+	// Make sure registration is allowed now.
+	check(!GObjNoRegister);
+
+	// Setup registration info, for processing now (if inited) or later (if starting up). Names cannot be
+	// made yet, so the strings and the registration chain are parked in the object's own pointer fields
+	// until Register(). Pointer-sized fields only: Name and _LinkerIndex are 4 bytes.
+	check(sizeof(Outer     )>=sizeof(InPackageName));
+	check(sizeof(StateFrame)>=sizeof(InName       ));
+	check(sizeof(_Linker   )>=sizeof(GAutoRegister));
+	*(const TCHAR  **)&Outer      = InPackageName;
+	*(const TCHAR  **)&StateFrame = InName;
+	*(UObject      **)&_Linker    = GAutoRegister;
+	GAutoRegister                 = this;
+
+	// Call native registration from terminal constructor.
+	if( GetInitialized() && GetClass()==StaticClass() )
+		Register();
 
 	unguard;
+}
+UObject& UObject::operator=( const UObject& Src )
+{
+	guard(UObject::operator=);
+	check(&Src);
+	if( Src.GetClass()!=GetClass() )
+		appErrorf( TEXT("Attempt to assign %s from %s"), GetFullName(), Src.GetFullName() );
+	return *this;
+	unguardobj;
 }
 
 /*-----------------------------------------------------------------------------
 	UObject class initializer.
 -----------------------------------------------------------------------------*/
 
-void UObject::InternalClassInitializer( UClass* Class )
+void UObject::StaticConstructor()
 {
-	guard(UObject::InternalClassInitializer);
+	guard(UObject::StaticConstructor);
 	unguard;
 }
 
@@ -77,15 +114,15 @@ void UObject::InternalClassInitializer( UClass* Class )
 //
 // Rename this object to a unique name.
 //
-void UObject::Rename()
+void UObject::Rename( const TCHAR* InName )
 {
 	guard(UObject::Rename);
 
-	FName NewName = GObj.MakeUniqueObjectName( GetParent(), GetClass() );
-	GObj.UnhashObject( this );
-	//debugf( "Renaming %s to %s",*Name,*NewName );
+	FName NewName = InName ? FName(InName) : MakeUniqueObjectName( GetOuter(), GetClass() );
+	UnhashObject( Outer ? Outer->GetIndex() : 0 );
+	debugfSlow( TEXT("Renaming %s to %s"), *Name, *NewName );
 	Name = NewName;
-	GObj.HashObject( this );
+	HashObject();
 
 	unguardobj;
 }
@@ -94,7 +131,10 @@ void UObject::Rename()
 // Shutdown after a critical error.
 //
 void UObject::ShutdownAfterError()
-{}
+{
+	guard(UObject::ShutdownAfterError);
+	unguard;
+}
 
 //
 // Make sure the object is valid.
@@ -104,44 +144,30 @@ UBOOL UObject::IsValid()
 	guard(UObject::IsValid);
 	if( !this )
 	{
-		debugf( NAME_Warning, "NULL object" );
+		debugf( NAME_Warning, TEXT("NULL object") );
 		return 0;
 	}
-	else if( !GObj.Objects.IsValidIndex(GetIndex()) )
+	else if( !GObjObjects.IsValidIndex(GetIndex()) )
 	{
-		debugf( NAME_Warning, "Invalid object index %i", GetIndex() );
+		debugf( NAME_Warning, TEXT("Invalid object index %i"), GetIndex() );
+		debugf( NAME_Warning, TEXT("This is: %s"), GetFullName() );
 		return 0;
 	}
-	else if( GObj.Objects(GetIndex())!=this )
+	else if( GObjObjects(GetIndex())==NULL )
 	{
-		debugf( NAME_Warning, "Unlisted object" );
+		debugf( NAME_Warning, TEXT("Empty slot") );
+		debugf( NAME_Warning, TEXT("This is: %s"), GetFullName() );
+		return 0;
+	}
+	else if( GObjObjects(GetIndex())!=this )
+	{
+		debugf( NAME_Warning, TEXT("Other object in slot") );
+		debugf( NAME_Warning, TEXT("This is: %s"), GetFullName() );
+		debugf( NAME_Warning, TEXT("Other is: %s"), GObjObjects(GetIndex())->GetFullName() );
 		return 0;
 	}
 	else return 1;
 	unguardobj;
-}
-
-//
-// Export an object to a buffer.  This must be overridden by
-// all objects which are capable of exporting.  The type
-// of data to be exported (text, binary, file format, etc) may
-// be determined from the FileType string, which represents the
-// file's extension, such as "PCX" for a PCX file.
-//
-// Buffer is a pointer to the data buffer to begin storing the
-// data; the Export function must return a pointer to the end of
-// the data it has written; if it exports 10 bytes, for example,
-// it must return (Buffer+10).  If the export function fails,
-// it should return NULL, indicating that the data should not be
-// saved.
-//
-// Indent is an optional parameter that objects may use in order
-// to properly format data exported to Unreal text files.
-//
-void UObject::Export( FOutputDevice& Out, const char* FileType, int Indent )
-{
-	// Default implementation should never be called.
-	appErrorf( "%s", "UObject::Export called" );
 }
 
 //
@@ -152,10 +178,9 @@ void UObject::Export( FOutputDevice& Out, const char* FileType, int Indent )
 void UObject::PostLoad()
 {
 	guard(UObject::PostLoad);
-	SetFlags( RF_DebugPostLoad );
 
-	// Clear all non-persistent flags.
-	ClearFlags( RF_Trans );
+	// Note that it has propagated.
+	SetFlags( RF_DebugPostLoad );
 
 	unguardobj;
 }
@@ -167,7 +192,7 @@ void UObject::PostEditChange()
 {
 	guard(UObject::PostEditChange);
 	Modify();
-	unguard;
+	unguardobj;
 }
 
 //
@@ -180,12 +205,18 @@ void UObject::Destroy()
 	guard(UObject::Destroy);
 	SetFlags( RF_DebugDestroy );
 
+	// Destroy properties.
+	ExitProperties( (BYTE*)this, GetClass() );
+
 	// Log message.
-	if( GObj.Initialized && !GIsCriticalError )
-		debugf( NAME_DevKill, "Destroying %s", GetFullName() );
+	if( GObjInitialized && !GIsCriticalError )
+		debugfSlow( NAME_DevKill, TEXT("Destroying %s"), GetFullName() );
 
 	// Unhook from linker.
 	SetLinker( NULL, INDEX_NONE );
+
+	// Remember outer name index.
+	_LinkerIndex = Outer ? Outer->GetIndex() : 0;
 
 	unguardobj;
 }
@@ -198,145 +229,131 @@ void UObject::SetLinker( ULinkerLoad* InLinker, INT InLinkerIndex )
 	guard(UObject::SetLinker);
 
 	// Detach from existing linker.
-	if( Linker )
+	if( _Linker )
 	{
-		check(Linker->ExportMap(LinkerIndex)._Object==this);
-		Linker->ExportMap(LinkerIndex)._Object = NULL;
+		check(_Linker->ExportMap(_LinkerIndex)._Object!=NULL);
+		check(_Linker->ExportMap(_LinkerIndex)._Object==this);
+		_Linker->ExportMap(_LinkerIndex)._Object = NULL;
 	}
 
 	// Set new linker.
-	Linker      = InLinker;
-	LinkerIndex = InLinkerIndex;
+	_Linker      = InLinker;
+	_LinkerIndex = InLinkerIndex;
 
 	unguardobj;
 }
-
-class FOutBuffer : public FOutputDevice, public TArray<BYTE>
-{
-public:
-	void WriteBinary( const void* InData, int Length, EName MsgType )
-	{
-		INT Index = Add(Length);
-		appMemcpy( &(*this)(Index), InData, Length );
-	}
-};
 
 //
 // Return the object's path name.
 //warning: Must be safe for NULL objects.
 //warning: Must be safe for class-default meta-objects.
 //
-const char* UObject::GetPathName( UObject* StopParent, char* Str ) const
+const TCHAR* UObject::GetPathName( UObject* StopOuter, TCHAR* Str ) const
 {
 	guard(UObject::GetPathName);
-	static char Results[8][256];
-	static INT i=0;
 
 	// Return one of 8 circular results.
-	char* Result = Str ? Str : Results[i++%ARRAY_COUNT(Results)];
-	if( this!=StopParent )
+	TCHAR* Result = Str ? Str : appStaticString1024();
+	if( this!=StopOuter )
 	{
 		*Result = 0;
-		if( Parent!=StopParent )
+		if( Outer!=StopOuter )
 		{
-			Parent->GetPathName( StopParent, Result );
-			appStrcat( Result, "." );
+			Outer->GetPathName( StopOuter, Result );
+			appStrcat( Result, TEXT(".") );
 		}
 		appStrcat( Result, GetName() );
 	}
-	else appSprintf( Result, "None" );
+	else appSprintf( Result, TEXT("None") );
 
 	return Result;
-	unguard;
+	unguard; // Not unguard, because it causes crash recusion.
 }
 
 //
 // Return the object's full name.
 //warning: Must be safe for NULL objects.
 //
-const char* UObject::GetFullName( char* Str ) const
+const TCHAR* UObject::GetFullName( TCHAR* Str ) const
 {
 	guard(UObject::GetFullName);
-	static char Results[8][256];
-	static int i=0;
 
 	// Return one of 8 circular results.
-	char* Result = Str ? Str : Results[i++ % ARRAY_COUNT(Results)];
+	TCHAR* Result = Str ? Str : appStaticString1024();
 	if( this )
 	{
-		appSprintf( Result, "%s ", GetClassName() );
+		appSprintf( Result, TEXT("%s "), GetClass()->GetName() );
 		GetPathName( NULL, Result + appStrlen( Result ) );
 	}
 	else
 	{
-		appStrcpy( Result, "None" );
+		appStrcpy( Result, TEXT("None") );
 	}
+
 	return Result;
-
-	unguard;
-}
-
-//
-// Export this object to a file.  Child classes do not
-// override this, but they do provide an Export() function
-// to do the resoource-specific export work.  Returns 1
-// if success, 0 if failed.
-//
-UBOOL UObject::ExportToFile( const char* Filename )
-{
-	guard(UObject::ExportToFile);
-	UBOOL Success = 0;
-
-	FILE* File = appFopen(Filename,"wb");
-	if( File )
-	{
-		FOutBuffer Buffer;
-		Export( Buffer, appFExt(Filename), 0 );
-		Success = Buffer.Num() && appFwrite( &Buffer(0), Buffer.Num(), 1, File )==1;
-		appFclose(File);
-		if( !Success )
-		{
-			GSystem->Warnf( LocalizeError("ExportWrite"), GetFullName(), Filename );
-			appUnlink( Filename );
-		}
-	}
-	else GSystem->Warnf( LocalizeError("ExportOpen"), GetFullName(), Filename );
-	return Success;
-	unguardobj;
+	unguard; // Not unguardobj, because it causes crash recusion.
 }
 
 //
 // Destroy the object if necessary.
 //
-void UObject::ConditionalDestroy()
+UBOOL UObject::ConditionalDestroy()
 {
 	guard(UObject::ConditionalDestroy);
-	if( !(GetFlags() & RF_Destroyed) )
+	if( Index!=INDEX_NONE && !(GetFlags() & RF_Destroyed) )
 	{
 		SetFlags( RF_Destroyed );
 		ClearFlags( RF_DebugDestroy );
+		const INT SavedIndex = Index;
 		Destroy();
+		// A Destroy may delete its own object: a net channel purged before its unreachable
+		// connection routes the Destroy to the connection (UChannel::RouteDestroy), which deletes every
+		// channel it owns, this one included. ~UObject empties the slot, so don't read `this` any more.
+		if( GObjObjects(SavedIndex)!=this )
+			return 1;
 		if( !(GetFlags()&RF_DebugDestroy) )
-			appErrorf( "%s failed to route Destroy", GetFullName() );
+			appErrorf( TEXT("%s failed to route Destroy"), GetFullName() );
+		return 1;
+	}
+	else return 0;
+	unguardobj;
+}
+
+//
+// Register if needed.
+//
+void UObject::ConditionalRegister()
+{
+	guard(UObject::ConditionalRegister);
+	if( GetIndex()==INDEX_NONE )
+	{
+		// Verify this object is on the list to register.
+		INT i;
+		for( i=0; i<GObjRegistrants.Num(); i++ )
+			if( GObjRegistrants(i)==this )
+				break;
+		check(i!=GObjRegistrants.Num());
+
+		// Register it.
+		Register();
 	}
 	unguardobj;
 }
 
 //
-// Postload if needed.
+// PostLoad if needed.
 //
 void UObject::ConditionalPostLoad()
 {
 	guard(UObject::ConditionalPostLoad);
 	if( GetFlags() & RF_NeedPostLoad )
 	{
-		check(GetLinker());
 		ClearFlags( RF_NeedPostLoad | RF_DebugPostLoad );
 		PostLoad();
 		if( !(GetFlags() & RF_DebugPostLoad) )
-			appErrorf( "%s failed to route PostLoad", GetFullName() );
+ 			appErrorf( TEXT("%s failed to route PostLoad"), GetFullName() );
 	}
-	unguard;
+	unguardobj;
 }
 
 //
@@ -348,7 +365,7 @@ UObject::~UObject()
 	guard(UObject::~UObject);
 
 	// If not initialized, skip out.
-	if( GObj.Initialized && !GIsCriticalError )
+	if( Index!=INDEX_NONE && GObjInitialized && !GIsCriticalError )
 	{
 		// Validate it.
 		check(IsValid());
@@ -357,10 +374,14 @@ UObject::~UObject()
 		ConditionalDestroy();
 
 		// Remove object from table.
-		GObj.UnhashObject( this );
-		GObj.Objects(Index) = NULL;
-		GObj.Available.AddItem( Index );
+		UnhashObject( _LinkerIndex );
+		GObjObjects(Index) = NULL;
+		GObjAvailable.AddItem( Index );
 	}
+
+	// Free execution stack.
+	if( StateFrame )
+		delete StateFrame;
 
 	unguard;
 }
@@ -372,46 +393,78 @@ class FArchiveCountMem : public FArchive
 {
 public:
 	FArchiveCountMem( UObject* Src )
-	: Count(0)
+	: Num(0), Max(0)
 	{
 		Src->Serialize( *this );
 	}
-	INT GetCount()
+	SIZE_T GetNum()
 	{
-		return Count;
+		return Num;
 	}
-	void CountBytes( INT InCount )
+	SIZE_T GetMax()
 	{
-		Count += InCount;
+		return Max;
 	}
-	FArchive& Serialize( void* V, int Length )
+	void CountBytes( SIZE_T InNum, SIZE_T InMax )
 	{
-		Count += Length;
-		return *this;
-	}
-	FArchive& operator<<( class FName& N )
-	{
-		Count += sizeof(FName);
-		return *this;
-	}
-	FArchive& operator<<( class UObject*& Obj )
-	{
-		Count += sizeof(Obj);
-		return *this;
+		Num += InNum;
+		Max += InMax;
 	}
 protected:
-	INT Count;
+	SIZE_T Num, Max;
 };
 
 //
-// Count memory usage.
+// Archive for persistent CRC's.
 //
-INT UObject::MemUsage()
+class FArchiveCRC : public FArchive
 {
-	guard(UObject::MemUsage);
-	return FArchiveCountMem(this).GetCount();
-	unguardobj;
-}
+public:
+	FArchiveCRC( UObject* Src, UObject* InBase )
+	: CRC( 0 )
+	, Base( InBase )
+	{
+		ArIsSaving = ArIsPersistent = 1;
+		Src->Serialize( *this );
+	}
+	SIZE_T GetCRC()
+	{
+		return CRC;
+	}
+	void Serialize( void* Data, INT Num )
+	{
+		CRC = appMemCrc( Data, Num, CRC );
+	}
+	void SerializeCapsString( const TCHAR* Str )
+	{
+		TCHAR TCh;
+		while( *Str )
+		{
+			TCh = appToUpper(*Str++);
+			*this << TCh;
+		}
+		TCh = 0;
+		*this << TCh;
+	}
+	virtual FArchive& operator<<( class FName& N )
+	{
+		SerializeCapsString( *N );
+		return *this;
+	}
+	virtual FArchive& operator<<( class UObject*& Res )
+	{
+		if( Res )
+		{
+			SerializeCapsString( Res->GetClass()->GetName() );
+			SerializeCapsString( Res->GetPathName(Res->IsIn(Base) ? Base : NULL) );
+		}
+		else SerializeCapsString( TEXT("None") );
+		return *this;
+	}
+protected:
+	DWORD CRC;
+	UObject* Base;
+};
 
 //
 // Note that the object has been modified.
@@ -422,7 +475,7 @@ void UObject::Modify()
 
 	// Perform transaction tracking.
 	if( GUndo && (GetFlags() & RF_Transactional) )
-		GUndo->NoteObject( this );
+		GUndo->SaveObject( this );
 
 	unguardobj;
 }
@@ -436,136 +489,80 @@ void UObject::Serialize( FArchive& Ar )
 	SetFlags( RF_DebugSerialize );
 
 	// Make sure this object's class's data is loaded.
-	if( Class != UClass::StaticClass )
+	if( Class != UClass::StaticClass() )
 		Ar.Preload( Class );
 
 	// Special info.
+	if( (!Ar.IsLoading() && !Ar.IsSaving()) || Ar.IsTrans() )
+		Ar << Name << Outer << Class;
 	if( !Ar.IsLoading() && !Ar.IsSaving() )
-		Ar << Name << Parent << Class << Linker;
-
-	// Database.
-	if( Ar.Ver() < 40 )//oldver
-		Ar << GObj.TempNum << GObj.TempMax;
+		Ar << _Linker;
 
 	// Execution stack.
+	//!!how does the stack work in conjunction with transaction tracking?
 	guard(SerializeStack);
-	if( (GetFlags() & RF_HasStack) || Ar.Ver()<47 )//oldver
+	if( !Ar.IsTrans() )
 	{
-		if( !MainFrame )
-			MainFrame = new FMainFrame( this );
-		if( Ar.Ver()>=51 )
+		if( GetFlags() & RF_HasStack )
 		{
-			Ar << MainFrame->Node << MainFrame->StateNode;
+			if( !StateFrame )
+				StateFrame = new(TEXT("ObjectStateFrame")) FStateFrame( this );
+			Ar << StateFrame->Node << StateFrame->StateNode;
+			Ar << StateFrame->ProbeMask;
+			Ar << StateFrame->LatentAction;
+			if( StateFrame->Node )
+			{
+				Ar.Preload( StateFrame->Node );
+				if( Ar.IsSaving() && StateFrame->Code )
+					check(StateFrame->Code>=&StateFrame->Node->Script(0) && StateFrame->Code<&StateFrame->Node->Script(StateFrame->Node->Script.Num()));
+				INT Offset = StateFrame->Code ? StateFrame->Code - &StateFrame->Node->Script(0) : INDEX_NONE;
+				Ar << AR_INDEX(Offset);
+				if( Offset!=INDEX_NONE )
+					if( Offset<0 || Offset>=StateFrame->Node->Script.Num() )
+						appErrorf( TEXT("%s: Offset mismatch: %i %i"), GetFullName(), Offset, StateFrame->Node->Script.Num() );
+				StateFrame->Code = Offset!=INDEX_NONE ? &StateFrame->Node->Script(Offset) : NULL;
+			}
+			else StateFrame->Code = NULL;
 		}
-		else //oldver
+		else if( StateFrame )
 		{
-			UClass* OldClass;
-			INT iOldNode;
-			Ar << OldClass;
-			if( OldClass )
-				Ar << iOldNode;
-			MainFrame->Node = NULL;
+			delete StateFrame;
+			StateFrame = NULL;
 		}
-		if( Ar.Ver() < 52 )
-		{
-			UClass* Tmp;
-			Ar << Tmp;
-		}
-		Ar << MainFrame->ProbeMask;
-		if( Ar.Ver() >= 55 )
-			Ar << MainFrame->LatentAction;
-		else
-			MainFrame->LatentAction = 0;
-		if( MainFrame->Node )
-		{
-			Ar.Preload( MainFrame->Node );
-			if( Ar.IsSaving() && MainFrame->Code )
-				check(MainFrame->Code>=&MainFrame->Node->Script(0) && MainFrame->Code<&MainFrame->Node->Script(MainFrame->Node->Script.Num()));
-			INT Offset = MainFrame->Code ? MainFrame->Code - &MainFrame->Node->Script(0) : INDEX_NONE;
-			Ar << AR_INDEX(Offset);
-			if( Offset!=INDEX_NONE )
-				if( Offset<0 || Offset>=MainFrame->Node->Script.Num() )
-					appErrorf( "%s: Offset mismatch: %i %i", GetFullName(), Offset, MainFrame->Node->Script.Num() );
-			MainFrame->Code = Offset!=INDEX_NONE ? &MainFrame->Node->Script(Offset) : NULL;
-		}
-		else MainFrame->Code = NULL;
-		if( !(GetFlags() & RF_HasStack) )
-		{
-			delete MainFrame;
-			MainFrame = NULL;
-		}
-	}
-	else if( MainFrame )
-	{
-		delete MainFrame;
-		MainFrame = NULL;
 	}
 	unguard;
 
 	// Serialize object properties which are defined in the class.
-	if( Class != UClass::StaticClass )
+	if( Class != UClass::StaticClass() )
 	{
-		UObject* ptr = this;
-		if( Ar.IsLoading() || Ar.IsSaving() )
-			GetClass()->SerializeTaggedProperties( Ar, (BYTE*)ptr, Class );
+		if( (Ar.IsLoading() || Ar.IsSaving()) && !Ar.IsTrans() )
+			GetClass()->SerializeTaggedProperties( Ar, (BYTE*)this, Class );
 		else
-			GetClass()->SerializeBin( Ar, (BYTE*)ptr);
+			GetClass()->SerializeBin( Ar, (BYTE*)this );
 	}
 
-	// State and group.
-	if( Ar.Ver() < 57 ) //oldver: Serialize the state.
-	{
-		Ar << GObj.TempState;
-		if( appStricmp(*GObj.TempState,"PlaySound")==0 )
-			GObj.TempState = FName("PlaySoundEffect");
-	}
-	GObj.TempGroup = NAME_None;
-	if( Ar.Ver() < 58 )
-	{
-		Ar << GObj.TempGroup;
-		check(Linker);
-		check(LinkerIndex!=INDEX_NONE);
-		Linker->ExportMap(GetLinkerIndex()).OldGroup = GObj.TempGroup;
-	}
+	// Memory counting.
+	SIZE_T Size = GetClass()->GetPropertiesSize();
+	Ar.CountBytes( Size, Size );
 
 	unguardobj;
 }
 
 //
-// Group.
-//
-void UObject::FixOld()//oldver
-{
-	guard(UObject::FixOld);
-	if( Linker )
-	{
-		check(GetLinkerIndex()>=0);
-		check(GetLinkerIndex()<Linker->ExportMap.Num());
-		FName Group = Linker->ExportMap(GetLinkerIndex()).OldGroup;
-		if( Group!=NAME_None )
-		{
-			Parent = GObj.CreatePackage(GetParent(),*Group);
-			Linker->ExportMap(GetLinkerIndex()).OldGroup = NAME_None;
-		}
-	}
-	unguard;
-}
-
-//
 // Export text object properties.
 //
-CORE_API void FObjectManager::ExportProperties
+void UObject::ExportProperties
 (
+	FOutputDevice&	Out,
 	UClass*			ObjectClass,
 	BYTE*			Object,
-	FOutputDevice*	Out,
 	INT				Indent,
 	UClass*			DiffClass,
 	BYTE*			Diff
 )
 {
-	const char* ThisName="(none)";
-	guard(FObjectManager::ExportProperties);
+	const TCHAR* ThisName = TEXT("(none)");
+	guard(UObject::ExportProperties);
 	check(ObjectClass!=NULL);
 	for( TFieldIterator<UProperty> It(ObjectClass); It; ++It )
 	{
@@ -575,30 +572,30 @@ CORE_API void FObjectManager::ExportProperties
 			for( INT j=0; j<It->ArrayDim; j++ )
 			{
 				// Export single element.
-				char Value[4096];
-				if( It->ExportText( j, Value, Object, (DiffClass && DiffClass->IsChildOf(It.GetStruct())) ? Diff : NULL, 0 ) )
+				TCHAR Value[4096];
+				if( It->ExportText( j, Value, Object, (DiffClass && DiffClass->IsChildOf(It.GetStruct())) ? Diff : NULL, PPF_Delimited ) )
 				{
 					if
-					(	(It->IsA(UObjectProperty::StaticClass))
+					(	(It->IsA(UObjectProperty::StaticClass()))
 					&&	(It->PropertyFlags & CPF_ExportObject) )
 					{
-						UObject* Obj = *(UObject **)((BYTE*)Object + It->Offset + j*It->GetElementSize());
+						UObject* Obj = *(UObject **)((BYTE*)Object + It->Offset + j*It->ElementSize);
 						if( Obj && !(Obj->GetFlags() & RF_TagImp) )
 						{
 							// Don't export more than once.
-							Obj->Export( *Out, "", Indent+1 );
+							UExporter::ExportToOutputDevice( Obj, NULL, Out, TEXT("T3D"), Indent+1 );
 							Obj->SetFlags( RF_TagImp );
 						}
 					}
 					if( It->ArrayDim == 1 )
-						Out->Logf( "%s %s=%s\r\n", appSpc(Indent), It->GetName(), Value );
+						Out.Logf( TEXT("%s %s=%s\r\n"), appSpc(Indent), It->GetName(), Value );
 					else
-						Out->Logf( "%s %s(%i)=%s\r\n", appSpc(Indent), It->GetName(), j, Value );
+						Out.Logf( TEXT("%s %s(%i)=%s\r\n"), appSpc(Indent), It->GetName(), j, Value );
 				}
 			}
 		}
 	}
-	unguardf(( "(%s)", ThisName ));
+	unguardf(( TEXT("(%s)"), ThisName ));
 }
 
 //
@@ -609,25 +606,27 @@ void UObject::InitExecution()
 	guard(UObject::InitExecution);
 	check(GetClass()!=NULL);
 
-	MainFrame = new FMainFrame( this );
+	if( StateFrame )
+		delete StateFrame;
+	StateFrame = new(TEXT("ObjectStateFrame"))FStateFrame( this );
 	SetFlags( RF_HasStack );
 
-	unguard;
+	unguardobj;
 }
 
 //
 // Command line.
 //
-UBOOL UObject::ScriptConsoleExec( const char* Str, FOutputDevice* Out )
+UBOOL UObject::ScriptConsoleExec( const TCHAR* Str, FOutputDevice& Ar, UObject* Executor )
 {
 	guard(UObject::ScriptConsoleExec);
 
-	// No script execution in the editor.
-	if( GIsEditor )
+	// No script execution?
+	if( !GIsScriptable )
 		return 0;
 
 	// Find UnrealScript exec function.
-	char MsgStr[NAME_SIZE];
+	TCHAR MsgStr[NAME_SIZE];
 	FName Message;
 	UFunction* Function;
 	if
@@ -638,18 +637,29 @@ UBOOL UObject::ScriptConsoleExec( const char* Str, FOutputDevice* Out )
 		return 0;
 
 	// Parse all function parameters.
-	FMemMark Mark(GMem);
-	BYTE* Parms = new(GMem,MEM_Zeroed,Function->ParmsSize)BYTE;
+	BYTE* Parms = (BYTE*)appAlloca(Function->ParmsSize);
+	appMemzero( Parms, Function->ParmsSize );
 	UBOOL Failed = 0;
-	for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+	INT Count = 0;
+	for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It,Count++ )
 	{
+		if( Count==0 && Executor )
+		{
+			UObjectProperty* Op = Cast<UObjectProperty>(*It);
+			if( Op && Executor->IsA(Op->PropertyClass) )
+			{
+				// First parameter is implicit reference to object executing the command.
+				*(UObject**)(Parms + It->Offset) = Executor;
+				continue;
+			}
+		}
 		ParseNext( &Str );
-		Str = It->ImportText( Str, Parms+It->Offset, 1 );
+		Str = It->ImportText( Str, Parms+It->Offset, PPF_Localized );
 		if( !Str )
 		{
 			if( !(It->PropertyFlags & CPF_OptionalParm) )
 			{
-				Out->Logf( LocalizeError("BadProperty"), *Message, It->GetName() );
+				Ar.Logf( LocalizeError("BadProperty"), *Message, It->GetName() );
 				Failed = 1;
 			}
 			break;
@@ -657,26 +667,28 @@ UBOOL UObject::ScriptConsoleExec( const char* Str, FOutputDevice* Out )
 	}
 	if( !Failed )
 		ProcessEvent( Function, Parms );
-	Mark.Pop();
+	//!!destructframe see also UObject::ProcessEvent
+	{for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+		It->DestroyValue( Parms + It->Offset );}
 
 	// Success.
 	return 1;
-	unguard;
+	unguardobj;
 }
 
 //
 // Find an UnrealScript field.
 //warning: Must be safe with class default metaobjects.
 //
-UField* UObject::FindField( FName InName, UBOOL Global )
+UField* UObject::FindObjectField( FName InName, UBOOL Global )
 {
-	guardSlow(UObject::FindField);
+	guardSlow(UObject::StaticFindField);
+#if 1 /* Fast, VF-hashed version */
 	INT iHash = InName.GetIndex() & (UField::HASH_COUNT-1);
 
-#if 1
 	// Search current state scope.
-	if( MainFrame && MainFrame->StateNode && !Global )
-		for( UField* Node=MainFrame->StateNode->VfHash[iHash]; Node; Node=Node->HashNext )
+	if( StateFrame && StateFrame->StateNode && !Global )
+		for( UField* Node=StateFrame->StateNode->VfHash[iHash]; Node; Node=Node->HashNext )
 			if( Node->GetFName()==InName )
 				return Node;
 
@@ -684,10 +696,13 @@ UField* UObject::FindField( FName InName, UBOOL Global )
 	for( UField* Node=GetClass()->VfHash[iHash]; Node; Node=Node->HashNext )
 		if( Node->GetFName()==InName )
 			return Node;
-#else
+
+	// Not found.
+	return NULL;
+#else /* Slow, unhashed version */
 	// Search current state scope.
-	if( MainFrame && MainFrame->StateNode && !Global )
-		for( TFieldIterator<UField> It(MainFrame->StateNode); It; ++It )
+	if( StateFrame && StateFrame->StateNode && !Global )
+		for( TFieldIterator<UField> It(StateFrame->StateNode); It; ++It )
 			if( It->GetFName()==InName )
 				return *It;
 
@@ -695,34 +710,34 @@ UField* UObject::FindField( FName InName, UBOOL Global )
 	for( TFieldIterator<UField> It(GetClass()); It; ++It )
 		if( It->GetFName()==InName )
 			return *It;
-#endif
 
 	// Not found.
 	return NULL;
-	unguardfSlow(( "%s (node %s)", GetFullName(), *InName ));
+#endif
+	unguardfSlow(( TEXT("%s (node %s)"), GetFullName(), *InName ));
 }
 UFunction* UObject::FindFunction( FName InName, UBOOL Global )
 {
 	guardSlow(UObject::FindFunction);
-	return Cast<UFunction>( FindField( InName, Global ) );
-	unguardfSlow(( "%s (function %s)", GetFullName(), *InName ));
+	return Cast<UFunction>( FindObjectField( InName, Global ) );
+	unguardfSlow(( TEXT("%s (function %s)"), GetFullName(), *InName ));
 }
 UFunction* UObject::FindFunctionChecked( FName InName, UBOOL Global )
 {
 	guardSlow(UObject::FindFunctionChecked);
-	if( GIsEditor )
+	if( !GIsScriptable )
 		return NULL;
-	UFunction* Result = Cast<UFunction>( FindField( InName, Global ) );
+	UFunction* Result = Cast<UFunction>( FindObjectField( InName, Global ) );
 	if( !Result )
-		appErrorf( "Failed to find function %s in %s", *InName, GetFullName() );
+		appErrorf( TEXT("Failed to find function %s in %s"), *InName, GetFullName() );
 	return Result;
-	unguardfSlow(( "%s (function %s)", GetFullName(), *InName ));
+	unguardfSlow(( TEXT("%s (function %s)"), GetFullName(), *InName ));
 }
 UState* UObject::FindState( FName InName )
 {
 	guardSlow(UObject::FindState);
-	return Cast<UState>( FindField( InName, 1 ) );
-	unguardfSlow(( "%s (state %s)", GetFullName(), *InName ));
+	return Cast<UState>( FindObjectField( InName, 1 ) );
+	unguardfSlow(( TEXT("%s (state %s)"), GetFullName(), *InName ));
 }
 IMPLEMENT_CLASS(UObject);
 
@@ -731,114 +746,184 @@ IMPLEMENT_CLASS(UObject);
 -----------------------------------------------------------------------------*/
 
 //
-// A localized property's text, from the class's own section of <Package>.<language> (e.g. [UnrealMainMenu] of
-// UnrealI.frt), the key falling back to <Package>.int as Localize() does. Unlike Localize(), a key neither file
-// has gives FALSE rather than a "<?...?>" placeholder, so the property keeps its compiled default.
-//
-static UBOOL LocalizedPropertyText( const char* Section, const char* Key, const char* Package, char* Value, INT Size )
-{
-	FString Stem = FString( appBaseDir() ) + Package + ".";	// a path of any length
-	if( GetConfigString( Section, Key, Value, Size, *(Stem + GetLanguage()) ) )
-		return 1;
-	if( appStricmp( GetLanguage(), "int" )==0 )
-		return 0;
-	return GetConfigString( Section, Key, Value, Size, *(Stem + "int") );
-}
-
-//
 // Load configuration.
 //warning: Must be safe on class-default metaobjects.
 //
-void UObject::LoadConfig( FName Type, UClass* Class, const char* Filename )
+void UObject::LoadConfig( UBOOL Propagate, UClass* Class, const TCHAR* InFilename )
 {
 	guard(UObject::LoadConfig);
-	// Localized: every localized property (inherited ones included), from the class's own section of its package's
-	// localization file (the menus' text lives there). The class default starts from its parent's already-localized
-	// values, so a key the section lacks keeps those.
-	if( Type==NAME_Localized )
-	{
-		if( !Class )
-			Class = GetClass();
-		if( !(Class->ClassFlags & CLASS_Localized) || GIsEditor )
-			return;
-		for( TFieldIterator<UProperty> It(Class); It; ++It )
-		{
-			if( It->PropertyFlags & CPF_Localized )
-			{
-				for( INT i=0; i<It->ArrayDim; i++ )
-				{
-					char TempKey[256], Value[1024]="";
-					const char* Key = It->GetName();
-					if( It->ArrayDim!=1 )
-					{
-						appSprintf( TempKey, "%s[%i]", It->GetName(), i );
-						Key = TempKey;
-					}
-					if( LocalizedPropertyText( Class->GetName(), Key, Class->GetParent()->GetName(), Value, ARRAY_COUNT(Value) ) )
-						It->ImportText( Value, (BYTE*)this + It->Offset + i*It->GetElementSize(), 1 );
-				}
-			}
-		}
-		return;
-	}
-	DWORD ClassFlags = Type==NAME_Config ? CLASS_Config : CLASS_Localized;
-	DWORD Flags      = Type==NAME_Config ? CPF_Config   : CPF_Localized;
 	if( !Class )
 		Class = GetClass();
-	if( !(Class->ClassFlags & ClassFlags) )
+	if( !(Class->ClassFlags & CLASS_Config) )
 		return;
-	if( Type==NAME_Localized && GIsEditor )
-		return;
-	if( Class->GetSuperClass() )
-		LoadConfig( Type, Class->GetSuperClass() );
+	if( Propagate && Class->GetSuperClass() )
+		LoadConfig( Propagate, Class->GetSuperClass(), InFilename );
+	UBOOL PerObject = ((GetClass()->ClassFlags & CLASS_PerObjectConfig) && GetIndex()!=INDEX_NONE);
+	const TCHAR* Filename
+	=	InFilename
+	?	InFilename
+	:	(PerObject && Outer!=GObjTransientPkg)
+	?	GetOuter()->GetName()
+	:	*GetClass()->ClassConfigName;
 	for( TFieldIterator<UProperty> It(Class); It; ++It )
 	{
-		if( (It->PropertyFlags & Flags)==Flags )
+		if( It->PropertyFlags & CPF_Config )
+		{
+			TCHAR TempKey[256], Value[1024]=TEXT("");
+			UClass*         BaseClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : Class;
+			const TCHAR*    Section   = PerObject ? GetName() : BaseClass->GetPathName();
+			const TCHAR*    Key       = It->ArrayDim==1 ? It->GetName() : TempKey;
+			UArrayProperty* Array     = Cast<UArrayProperty>( *It );
+			UMapProperty*   Map       = Cast<UMapProperty>( *It );
+			if( Array )
+			{
+				TMultiMap<FString,FString>* Sec = GConfig->GetSectionPrivate( Section, 0, 1, Filename );
+				if( Sec )
+				{
+					TArray<FString> List;
+					Sec->MultiFind( FString(Key), List );
+					FArray* Ptr  = (FArray*)((BYTE*)this + It->Offset);
+					INT     Size = Array->Inner->ElementSize;
+					Array->DestroyValue( Ptr );
+					Ptr->AddZeroed( Size, List.Num() );
+					for( INT i=List.Num()-1,c=0; i>=0; i--,c++ )
+						Array->Inner->ImportText( *List(i), (BYTE*)Ptr->GetData() + c*Size, 0 );
+				}
+			}
+			else if( Map )
+			{
+				TMultiMap<FString,FString>* Sec = GConfig->GetSectionPrivate( Section, 0, 1, Filename );
+				if( Sec )
+				{
+					TArray<FString> List;
+					Sec->MultiFind( Key, List );
+					//FArray* Ptr  = (FArray*)((BYTE*)this + It->Offset);
+					//INT     Size = Array->Inner->ElementSize;
+					//Map->DestroyValue( Ptr );//!!won't do dction
+					//Ptr->AddZeroed( Size, List.Num() );
+					//for( INT i=List.Num()-1,c=0; i>=0; i--,c++ )
+					//	Array->Inner->ImportText( *List(i), (BYTE*)Ptr->GetData() + c*Size, 0 );
+				}
+			}
+			else for( INT i=0; i<It->ArrayDim; i++ )
+			{
+				if( It->ArrayDim!=1 )
+					appSprintf( TempKey, TEXT("%s[%i]"), It->GetName(), i );
+				if( GConfig->GetString( Section, Key, Value, ARRAY_COUNT(Value), Filename ) )
+					It->ImportText( Value, (BYTE*)this + It->Offset + i*It->ElementSize, 0 );
+			}
+		}
+	}
+	unguardobj;
+}
+
+//
+// Load localized text.
+//warning: Must be safe on class-default metaobjects.
+//
+void UObject::LoadLocalized( UBOOL Propagate, UClass* Class )
+{
+	guard(UObject::LoadLocalized);
+	checkSlow(GetClass());
+	if( !Class )
+		Class = GetClass();
+	if( !(Class->ClassFlags & CLASS_Localized) )
+		return;
+	if( GIsEditor )
+		return;
+	if( Propagate && Class->GetSuperClass() )
+		LoadLocalized( Propagate, Class->GetSuperClass() );
+	const TCHAR* PackageName = GetIndex()==INDEX_NONE ? Class->GetOuter()->GetName() : GetOuter()->GetName();
+	const TCHAR* Section     = GetIndex()==INDEX_NONE ? Class->GetName()             : GetName();
+	for( TFieldIterator<UProperty> It(Class); It; ++It )
+	{
+		if( It->PropertyFlags & CPF_Localized )
 		{
 			for( INT i=0; i<It->ArrayDim; i++ )
 			{
-				char TempKey[256], Value[1024]="";
-				const char* Key = It->GetName();
+				TCHAR TempKey[256];
+				const TCHAR* Key = It->GetName();
 				if( It->ArrayDim!=1 )
 				{
-					appSprintf( TempKey, "%s[%i]", It->GetName(), i );
+					appSprintf( TempKey, TEXT("%s[%i]"), It->GetName(), i );
 					Key = TempKey;
 				}
-				UClass* BaseClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : Class;
-				if( GetConfigString( BaseClass->GetPathName(), Key, Value, ARRAY_COUNT(Value), Filename ) )
-					It->ImportText( Value, (BYTE*)this + It->Offset + i*It->GetElementSize(), 1 );
+				const TCHAR* Text = Localize( Section, Key, PackageName, NULL, 1 );
+				if( *Text )
+					It->ImportText( Text, (BYTE*)this + It->Offset + i*It->ElementSize, 0 );
 			}
 		}
 	}
-	unguard;
+	unguardobj;
 }
 
 //
 // Save configuration.
 //warning: Must be safe on class-default metaobjects.
+//!!may benefit from hierarchical propagation, deleting keys that match superclass...not sure what's best yet.
 //
-void UObject::SaveConfig( DWORD Flags, const char* Filename )
+void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 {
 	guard(UObject::SaveConfig);
+	UBOOL PerObject = ((GetClass()->ClassFlags & CLASS_PerObjectConfig) && GetIndex()!=INDEX_NONE);
+	const TCHAR* Filename
+	=	InFilename
+	?	InFilename
+	:	(PerObject && Outer!=GObjTransientPkg)
+	?	GetOuter()->GetName()
+	:	*GetClass()->ClassConfigName;
 	for( TFieldIterator<UProperty> It(GetClass()); It; ++It )
 	{
 		if( (It->PropertyFlags & Flags)==Flags )
 		{
-			for( INT Index=0; Index<It->ArrayDim; Index++ )
+			TCHAR TempKey[256], Value[1024]=TEXT("");
+			const TCHAR*    Key     = It->GetName();
+			const TCHAR*    Section = PerObject ? GetName() : (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass()->GetPathName() : GetClass()->GetPathName();
+			UArrayProperty* Array   = Cast<UArrayProperty>( *It );
+			UMapProperty*   Map     = Cast<UMapProperty>( *It );
+			if( Array )
 			{
-				char TempKey[256], Value[1024]="";
-				const char* Key = It->GetName();
+				TMultiMap<FString,FString>* Sec = GConfig->GetSectionPrivate( Section, 1, 0, Filename );
+				check(Sec);
+				Sec->Remove( Key );
+				FArray* Ptr  = (FArray*)((BYTE*)this + It->Offset);
+				INT     Size = Array->Inner->ElementSize;
+				for( INT i=0; i<Ptr->Num(); i++ )
+				{
+					TCHAR Buffer[1024]=TEXT("");
+					BYTE* Dest = (BYTE*)Ptr->GetData() + i*Size;
+					Array->Inner->ExportTextItem( Buffer, Dest, Dest, 0 );
+					Sec->Add( Key, Buffer );
+				}
+			}
+			else if( Map )
+			{
+				TMultiMap<FString,FString>* Sec = GConfig->GetSectionPrivate( Section, 1, 0, Filename );
+				check(Sec);
+				Sec->Remove( Key );
+				//FArray* Ptr  = (FArray*)((BYTE*)this + It->Offset);
+				//INT     Size = Array->Inner->ElementSize;
+				//for( INT i=0; i<Ptr->Num(); i++ )
+				//{
+				//	TCHAR Buffer[1024]="";
+				//	BYTE* Dest = (BYTE*)Ptr->GetData() + i*Size;
+				//	Array->Inner->ExportTextItem( Buffer, Dest, Dest, 0 );
+				//	Sec->Add( Key, Buffer );
+				//}
+			}
+			else for( INT Index=0; Index<It->ArrayDim; Index++ )
+			{
 				if( It->ArrayDim!=1 )
 				{
-					appSprintf( TempKey, "%s[%i]", It->GetName(), Index );
+					appSprintf( TempKey, TEXT("%s[%i]"), It->GetName(), Index );
 					Key = TempKey;
 				}
-				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 1 );
-				UClass* SaveClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : GetClass();
-				SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
+				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 0 );
+				GConfig->SetString( Section, Key, Value, Filename );
 			}
 		}
 	}
+	GConfig->Flush( 0 );
 	UClass* BaseClass;
 	for( BaseClass=GetClass(); BaseClass->GetSuperClass(); BaseClass=BaseClass->GetSuperClass() )
 		if( !(BaseClass->GetSuperClass()->ClassFlags & CLASS_Config) )
@@ -846,42 +931,48 @@ void UObject::SaveConfig( DWORD Flags, const char* Filename )
 	if( BaseClass )
 		for( TObjectIterator<UClass> It; It; ++It )
 			if( It->IsChildOf(BaseClass) )
-				It->GetDefaultObject()->LoadConfig( NAME_Config );
-
-	// Write through: a saved setting reaches disk now, not only when FConfigCache::Exit() runs at shutdown,
-	// which a process may never reach. One write per SaveConfig call, not per property: the loop above is done.
-	GConfigCache.SaveAllConfigs();
-	unguard;
+				It->GetDefaultObject()->LoadConfig( 1 );//!!propagate??
+	unguardobj;
 }
 
 //
 // Reset configuration.
 //
-void FObjectManager::ResetConfig( UClass* Class, const char* SrcFilename, const char* DestFilename )
+void UObject::ResetConfig( UClass* Class )
 {
-	guard(FObjectManager::ResetConfig);
-	char Buffer[32767];
-	FString Src = FString( appBaseDir() ) + (SrcFilename ? SrcFilename : "Default.ini");	// a path of any length
-	if( GetConfigSection( Class->GetPathName(), Buffer, ARRAY_COUNT(Buffer), *Src ) )
+	guard(UObject::ResetConfig);
+	const TCHAR* SrcFilename=NULL;
+	if( Class->ClassConfigName==NAME_System )
+		SrcFilename = TEXT("Default.ini");
+	else if( Class->ClassConfigName==NAME_User )
+		SrcFilename = TEXT("DefUser.ini");
+	else
+		return;
+#ifdef PLATFORM_DREAMCAST
+	TCHAR Buffer[8192];
+#else
+	TCHAR Buffer[32767];
+#endif
+	if( GConfig->GetSection( Class->GetPathName(), Buffer, ARRAY_COUNT(Buffer), SrcFilename  ) )
 	{
-		char* NewKey;
-		for( char* Key=Buffer; *Key; Key=NewKey )
+		TCHAR* NewKey;
+		for( TCHAR* Key=Buffer; *Key; Key=NewKey )
 		{	
 			NewKey = Key + appStrlen(Key) + 1;
-			char* Value=appStrchr(Key,'=');
+			TCHAR* Value=appStrchr(Key,'=');
 			if( Value )
 			{
 				*Value++ = 0;
-				SetConfigString( Class->GetPathName(), Key, Value, DestFilename );
+				GConfig->SetString( Class->GetPathName(), Key, Value, *Class->ClassConfigName );
 			}
 		}
 	}
 	for( TObjectIterator<UClass> ItC; ItC; ++ItC )
 		if( ItC->IsChildOf(Class) )
-			ItC->GetDefaultObject()->LoadConfig( NAME_Config );
+			ItC->GetDefaultObject()->LoadConfig( 1 );//!!propagate?
 	for( TObjectIterator<UObject> ItO; ItO; ++ItO )
 		if( ItO->IsA(Class) )
-			{ItO->LoadConfig( NAME_Config ); ItO->PostEditChange();}
+			{ItO->LoadConfig( 1 ); ItO->PostEditChange();}//!!propagate?
 	unguard;
 }
 
@@ -930,17 +1021,17 @@ DWORD STDCALL UObject::Release()
 }
 
 /*-----------------------------------------------------------------------------
-	FObjectManager.
+	Mo Functions.
 -----------------------------------------------------------------------------*/
 
 //
 // Object accessor.
 //
-UObject* FObjectManager::GetIndexedObject( INT Index )
+UObject* UObject::GetIndexedObject( INT Index )
 {
-	guardSlow(FObjectManager::GetObject);
-	if( Index>=0 && Index<Objects.Num() )
-		return Objects(Index);
+	guardSlow(UObject::GetIndexedObject);
+	if( Index>=0 && Index<GObjObjects.Num() )
+		return GObjObjects(Index);
 	else
 		return NULL;
 	unguardSlow;
@@ -949,9 +1040,9 @@ UObject* FObjectManager::GetIndexedObject( INT Index )
 //
 // Find an optional object.
 //
-UObject* FObjectManager::FindObject( UClass* ObjectClass, UObject* InObjectPackage, const char* InName, UBOOL ExactClass )
+UObject* UObject::StaticFindObject( UClass* ObjectClass, UObject* InObjectPackage, const TCHAR* InName, UBOOL ExactClass )
 {
-	guard(FObjectManager::Find);
+	guard(UObject::StaticFindObject);
 
 	// Resolve the object and package name.
 	UObject* ObjectPackage = InObjectPackage!=ANY_PACKAGE ? InObjectPackage : NULL;
@@ -964,25 +1055,21 @@ UObject* FObjectManager::FindObject( UClass* ObjectClass, UObject* InObjectPacka
 		return NULL;
 
 	// Find in the specified package.
-	for( UObject* Hash=ObjHash[ObjectName.GetIndex() & (ARRAY_COUNT(ObjHash)-1)]; Hash!=NULL; Hash=Hash->HashNext )
-	{
+	INT iHash = GetObjectHash( ObjectName, ObjectPackage ? ObjectPackage->GetIndex() : 0 );
+	for( UObject* Hash=GObjHash[iHash]; Hash!=NULL; Hash=Hash->HashNext )
 		if
 		(	(Hash->GetFName()==ObjectName)
-		&&	(Hash->Parent==ObjectPackage)
+		&&	(Hash->Outer==ObjectPackage)
 		&&	(ObjectClass==NULL || (ExactClass ? Hash->GetClass()==ObjectClass : Hash->IsA(ObjectClass))) )
 			return Hash;
-	}
+
+	// Find in any package.
 	if( InObjectPackage==ANY_PACKAGE )
-	{
-		// Find in any package.
-		for( UObject* Hash=ObjHash[ObjectName.GetIndex() & (ARRAY_COUNT(ObjHash)-1)]; Hash!=NULL; Hash=Hash->HashNext )
-		{
+		for( FObjectIterator It; It; ++It )
 			if
-			(	(Hash->GetFName()==ObjectName)
-			&&	(ObjectClass==NULL || (ExactClass ? Hash->GetClass()==ObjectClass : Hash->IsA(ObjectClass))) )
-				return Hash;
-		}
-	}
+			(	(It->GetFName()==ObjectName)
+			&&	(ObjectClass==NULL || (ExactClass ? It->GetClass()==ObjectClass : It->IsA(ObjectClass))) )
+				return *It;
 
 	// Not found.
 	return NULL;
@@ -992,57 +1079,97 @@ UObject* FObjectManager::FindObject( UClass* ObjectClass, UObject* InObjectPacka
 //
 // Find an object; can't fail.
 //
-UObject* FObjectManager::FindObjectChecked( UClass* ObjectClass, UObject* ObjectParent, const char* InName, UBOOL ExactClass )
+UObject* UObject::StaticFindObjectChecked( UClass* ObjectClass, UObject* ObjectParent, const TCHAR* InName, UBOOL ExactClass )
 {
-	UObject* Result = FindObject( ObjectClass, ObjectParent, InName, ExactClass );
+	guard(UObject::StaticFindObjectChecked);
+	UObject* Result = StaticFindObject( ObjectClass, ObjectParent, InName, ExactClass );
 	if( !Result )
-		appErrorf( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), ObjectParent==ANY_PACKAGE ? "Any" : ObjectParent ? ObjectParent->GetName() : "None", InName );
+		appErrorf( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), ObjectParent==ANY_PACKAGE ? TEXT("Any") : ObjectParent ? ObjectParent->GetName() : TEXT("None"), InName );
 	return Result;
+	unguard;
 }
 
 //
 // Binary initialize object properties to zero or defaults.
 //
-void FObjectManager::InitProperties( UClass* Class, BYTE* Data, INT DataCount, UClass* DefaultsClass, BYTE* Defaults, INT DefaultsCount )
+void UObject::InitProperties( BYTE* Data, INT DataCount, UClass* DefaultsClass, BYTE* Defaults, INT DefaultsCount )
 {
-	guard(FObjectManager::InitProperties);
+	guard(UObject::InitProperties);
 	check(DataCount>=sizeof(UObject));
-
-	// Count how much memory has been inited.
 	INT Inited = sizeof(UObject);
 
 	// Find class defaults if no template was specified.
-	guard(FindDefaults);
-	if( !Defaults )
+	//warning: At startup, DefaultsClass->Defaults.Num() will be zero for some native classes.
+	guardSlow(FindDefaults);
+	if( !Defaults && DefaultsClass && DefaultsClass->Defaults.Num() )
 	{
-		for( DefaultsClass; DefaultsClass; DefaultsClass=DefaultsClass->GetSuperClass() )
+		Defaults      = &DefaultsClass->Defaults(0);
+		DefaultsCount =  DefaultsClass->Defaults.Num();
+	}
+	unguardSlow;
+
+	// Copy defaults.
+	guardSlow(DefaultsFill);
+	if( Defaults )
+	{
+		checkSlow(DefaultsCount>=Inited);
+		checkSlow(DefaultsCount<=DataCount);
+		appMemcpy( Data+Inited, Defaults+Inited, DefaultsCount-Inited );
+		Inited = DefaultsCount;
+	}
+	unguardSlow;
+
+	// Zero-fill any remaining portion.
+	guardSlow(ZeroFill);
+	if( Inited < DataCount )
+		appMemzero( Data+Inited, DataCount-Inited );
+	unguardSlow;
+
+	// Construct anything required.
+	guardSlow(ConstructProperties);
+	if( DefaultsClass )
+	{
+		for( UProperty* P=DefaultsClass->ConstructorLink; P; P=P->ConstructorLinkNext )
 		{
-			if( DefaultsClass->Defaults.Num() )
+			if( P->Offset < DefaultsCount )
 			{
-				Defaults      = &DefaultsClass->Defaults(0);
-				DefaultsCount =  DefaultsClass->Defaults.Num();
-				break;
+				appMemzero( Data + P->Offset, P->GetSize() );//bad for bools, but not a real problem because they aren't constructed!!
+				P->CopyCompleteValue( Data + P->Offset, Defaults + P->Offset );
 			}
 		}
 	}
-	unguard;
+	unguardSlow;
 
-	// Copy defaults.
-	guard(DefaultsFill);
-	if( Defaults )
-	{
-		check(DefaultsCount>=sizeof(UObject));
-		check(DefaultsCount<=DataCount);
-		appMemcpy( Data+sizeof(UObject), Defaults+sizeof(UObject), DefaultsCount-sizeof(UObject) );
-		Inited = Max( Inited, DefaultsCount );
-	}
 	unguard;
+}
 
-	// Zero-fill any remaining portion.
-	guard(ZeroFill);
-	if( Inited < DataCount )
-		appMemset( Data+Inited, 0, DataCount-Inited );
-	unguard;
+//
+// Destroy properties.
+//
+void UObject::ExitProperties( BYTE* Data, UClass* Class )
+{
+	UProperty* P=NULL;
+	guard(UObject::ExitProperties);
+	for( P=Class->ConstructorLink; P; P=P->ConstructorLinkNext )
+		P->DestroyValue( Data + P->Offset );
+	unguardf(( TEXT("(%s)"), P->GetFullName() ));
+}
+
+//
+// Init class default object.
+//
+void UObject::InitClassDefaultObject( UClass* InClass )
+{
+	guard(UObject::InitClassDefaultObject);
+
+	// Init UObject portion.
+	appMemset( this, 0, sizeof(UObject) );
+	*(void**)this = *(void**)InClass;
+	Class         = InClass;
+	Index         = INDEX_NONE;
+
+	// Init post-UObject portion.
+	InitProperties( (BYTE*)this, InClass->GetPropertiesSize(), InClass->GetSuperClass(), NULL, 0 );
 
 	unguard;
 }
@@ -1050,22 +1177,25 @@ void FObjectManager::InitProperties( UClass* Class, BYTE* Data, INT DataCount, U
 //
 // Global property setting.
 //
-void FObjectManager::GlobalSetProperty( const char* Value, UClass* Class, UProperty* Property, INT Offset, UBOOL Immediate )
+void UObject::GlobalSetProperty( const TCHAR* Value, UClass* Class, UProperty* Property, INT Offset, UBOOL Immediate )
 {
-	guard(FObjectManager::GlobalSetProperty);
+	guard(UObject::GlobalSetProperty);
 
 	// Apply to existing objects of the class, with notification.
 	if( Immediate )
 	{
-		for( FObjectIterator It(Class); It; ++It )
+		for( FObjectIterator It; It; ++It )
 		{
-			Property->ImportText( Value, (BYTE*)*It + Offset, 1 );
-			It->PostEditChange();
+			if( It->IsA(Class) )
+			{
+				Property->ImportText( Value, (BYTE*)*It + Offset, PPF_Localized );
+				It->PostEditChange();
+			}
 		}
 	}
 
 	// Apply to defaults.
-	Property->ImportText( Value, &Class->Defaults(Offset), 1 );
+	Property->ImportText( Value, &Class->Defaults(Offset), PPF_Localized );
 	Class->GetDefaultObject()->SaveConfig();
 
 	unguard;
@@ -1077,159 +1207,171 @@ void FObjectManager::GlobalSetProperty( const char* Value, UClass* Class, UPrope
 
 //
 // Preregister an object.
-//warning: Called at program startup time.
+//warning: Sometimes called at startup time.
 //
-void FObjectManager::PreRegister( UObject* InObject, FName InPackageName )
+void UObject::Register()
 {
-	if( Initialized )
-	{
-		// Add to the global object table.
-		Register( InObject, InPackageName );
-	}
-	else
-	{
-		// Add to the autoregistry chain. Until the object manager starts, the chain waits in Linker (a
-		// pointer) and the package name in LinkerIndex (4 bytes, an FName's size); StaticInit gives both back
-		// their real meaning.
-		static_assert( sizeof(FName)<=sizeof(DWORD), "the package name waits in the 4-byte LinkerIndex" );
-		*(UObject**)&InObject->Linker    = AutoRegister;
-		*(FName*   )&InObject->LinkerIndex = InPackageName;
-		AutoRegister = InObject;
-	}
-}
+	guard(UObject::Register);
+	check(GObjInitialized);
 
-//
-// Register an object.
-//
-void FObjectManager::Register( UObject* InObject, FName InPackageName )
-{
-	guard(FObjectManager::Register);
-	check(Initialized);
-	check(InObject);
+	// Get stashed registration info (see the native constructor).
+	const TCHAR* InOuter = *(const TCHAR**)&Outer;
+	const TCHAR* InName  = *(const TCHAR**)&StateFrame;
 
-	// Figure out package.
-	InObject->Parent = InPackageName!=NAME_None ? CreatePackage(NULL,*InPackageName) : NULL;
+	// Set object properties, and give the parking fields back their real meaning.
+	Outer        = CreatePackage(NULL,InOuter);
+	Name         = InName;
+	StateFrame   = NULL;
+	_Linker      = NULL;
+	_LinkerIndex = INDEX_NONE;
 
 	// Validate the object.
-	if( InObject->GetFName()==NAME_None )
-		appErrorf( "Autoregistered object %s is invalid", InObject->GetFullName() );
-	if( FindObject( NULL, InObject->GetParent(), InObject->GetName() ) )
-		return;
-
-	// Bind.
-	if( InObject->IsA(UPackage::StaticClass) )
-		((UPackage*)InObject)->Bind();
+	if( Outer==NULL )
+		appErrorf( TEXT("Autoregistered object %s is unpackaged"), GetFullName() );
+	if( GetFName()==NAME_None )
+		appErrorf( TEXT("Autoregistered object %s has invalid name"), GetFullName() );
+	if( StaticFindObject( NULL, GetOuter(), GetName() ) )
+		appErrorf( TEXT("Autoregistered object %s already exists"), GetFullName() );
 
 	// Add to the global object table.
-	AddObject( InObject, INDEX_NONE );
-	InObject->SetFlags( RF_Intrinsic );
+	AddObject( INDEX_NONE );
 
 	unguard;
 }
 
+//
+// Handle language change.
+//
+void UObject::LanguageChange()
+{
+	guard(UObject::LanguageChange);
+	LoadLocalized();
+	unguard;
+}
+
 /*-----------------------------------------------------------------------------
-	FObjectManager Init & Exit.
+	StaticInit & StaticExit.
 -----------------------------------------------------------------------------*/
+
+void SerTest( FArchive& Ar, DWORD& Value, DWORD Max )
+{
+	DWORD NewValue=0;
+	for( DWORD Mask=1; NewValue+Mask<Max && Mask; Mask*=2 )
+	{
+		BYTE B = ((Value&Mask)!=0);
+		Ar.SerializeBits( &B, 1 );
+		if( B )
+			NewValue |= Mask;
+	}
+	Value = NewValue;
+}
 
 //
 // Init the object manager and allocate tables.
 //
-void FObjectManager::Init()
+void UObject::StaticInit()
 {
-	guard(FObjectManager::Init);
+	guard(UObject::StaticInit);
+	GObjNoRegister = 1;
 
-	// Verify sizes.
+	// Checks.
 	check(sizeof(BYTE)==1);
+	check(sizeof(SBYTE)==1);
 	check(sizeof(_WORD)==2);
 	check(sizeof(DWORD)==4);
 	check(sizeof(QWORD)==8);
-	check(sizeof(CHAR)==1);
+	check(sizeof(ANSICHAR)==1);
+	check(sizeof(UNICHAR)==2);
 	check(sizeof(SWORD)==2);
 	check(sizeof(INT)==4);
 	check(sizeof(SQWORD)==8);
 	check(sizeof(UBOOL)==4);
 	check(sizeof(FLOAT)==4);
 	check(sizeof(DOUBLE)==8);
+	check(ENGINE_MIN_NET_VERSION<=ENGINE_VERSION);
 
 	// Development.
-	if( ParseParam(appCmdLine(),"CONFLICTS") )
-		GCheckConflicts=1;
-	if( ParseParam(appCmdLine(),"NOREPLACE") )
-		GNoAutoReplace=1;
-	if( ParseParam(appCmdLine(),"NOGC") )
-		GNoGC=1;
-	
-
-	// Init names.
-	FName::InitSubsystem();
+	GCheckConflicts = ParseParam(appCmdLine(),TEXT("CONFLICTS"));
+	GNoGC           = ParseParam(appCmdLine(),TEXT("NOGC"));
 
 	// Init hash.
-	for( INT i=0; i<ARRAY_COUNT(ObjHash); i++ )
-		ObjHash[i] = NULL;
+	for( INT i=0; i<ARRAY_COUNT(GObjHash); i++ )
+		GObjHash[i] = NULL;
 
 	// Note initialized.
-	Initialized = 1;
-
-	// Allocate special packages.
-	TransientPackage = new( NULL, "Transient" )UPackage;
-	AddToRoot( TransientPackage );
+	GObjInitialized = 1;
 
 	// Add all autoregistered classes.
-	UObject* Next;
-	for( UObject* Object=AutoRegister; Object!=NULL; Object=Next )
+	ProcessRegistrants();
+
+	// Allocate special packages.
+	GObjTransientPkg = new( NULL, TEXT("Transient") )UPackage;
+	GObjTransientPkg->AddToRoot();
+
+	// Load package remap.
+	GObjPackageRemap = new TMultiMap<FName,FName>;
+	GObjPackageRemap->Add( TEXT("UnrealI"), TEXT("UnrealShare") );
+
+	debugf( NAME_Init, TEXT("Object subsystem initialized") );
+	unguard;
+}
+
+//
+// Process all objects that have registered.
+//
+void UObject::ProcessRegistrants()
+{
+	guard(UObject::ProcessRegistrants);
+	if( ++GObjRegisterCount==1 )
 	{
-		Next = *(UObject**)&Object->Linker;
-		Register( Object, *(FName*)&Object->LinkerIndex );
-		Object->Linker      = NULL;
-		Object->LinkerIndex = INDEX_NONE;
-		if( Object->GetClass()==UClass::StaticClass )
-		{
-			((UClass*)Object)->ClassInitializer( (UClass*)Object );
-			((UClass*)Object)->GetDefaultObject()->LoadConfig(NAME_Config);
-			((UClass*)Object)->GetDefaultObject()->LoadConfig(NAME_Localized);
-		}
+		// Make list of all objects to be registered.
+		for( ; GAutoRegister; GAutoRegister=*(UObject **)&GAutoRegister->_Linker )
+			GObjRegistrants.AddItem( GAutoRegister );
+		for( INT i=0; i<GObjRegistrants.Num(); i++ )
+			GObjRegistrants(i)->ConditionalRegister();
+		GObjRegistrants.Empty();
+		check(!GAutoRegister);
 	}
-
-	// Allocate hardcoded objects.
-	AddToRoot( new UTextBufferFactory );
-
-	debugf( NAME_Init, "Object subsystem initialized" );
+	GObjRegisterCount--;
 	unguard;
 }
 
 //
 // Profile comparator.
 //
-#if DO_SLOW_GUARD
-static INT Compare( const UFunction*& A, const UFunction*& B )
+#if DO_GUARD_SLOW
+static QSORT_RETURN CDECL CompareFunctions( const UFunction** A, const UFunction** B )
 {
-	return B->Cycles - A->Cycles;
+	return (*B)->Cycles - (*A)->Cycles;
 }
 #endif
 
 //
 // Shut down the object manager.
 //
-void FObjectManager::Exit()
+void UObject::StaticExit()
 {
-	guard(FObjectManager::Exit);
+	guard(UObject::StaticExit);
+	check(GObjLoaded.Num()==0);
+	check(GObjRegistrants.Num()==0);
+	check(!GAutoRegister);
 
 	// Dump all profile results.
-#if DO_SLOW_GUARD
-	if( ParseParam(appCmdLine(),"PROFILE") )
+#if DO_GUARD_SLOW
+	if( ParseParam(appCmdLine(),TEXT("PROFILE")) )
 	{
-		debugf( "Profile of %i ticks:", (INT)GTicks );
-		debugf( "                                                    Function  nsec/tick  cyc/call        calls/tick" );
-		debugf( "------------------------------------------------------------  ---------  --------------- ----------" );
+		debugf( TEXT("Profile of %i ticks:"), (INT)GTicks );
+		debugf( TEXT("                                                    Function  usec/tick  cyc/call        calls/tick") );
+		debugf( TEXT("------------------------------------------------------------  ---------  --------------- ----------") );
 		TArray<UFunction*> List;
 		for( TObjectIterator<UFunction> ItF; ItF; ++ItF )
 			if( ItF->Calls!=0 )
 				List.AddItem( *ItF );
-		appSort( &List(0), List.Num() );
+		appQsort( &List(0), List.Num(), sizeof(List(0)), (QSORT_COMPARE)CompareFunctions );
 		for( INT i=0; i<List.Num(); i++ )
 			debugf
 			(
-				"%60s  %8.4f  %12.4f  %8.4f",
+				TEXT("%60s  %8.4f  %12.4f  %8.4f"),
 				List(i)->GetPathName(),
 				1000.0*1000.0*GSecondsPerCycle*(DOUBLE)List(i)->Cycles/(DOUBLE)GTicks,
 				(DOUBLE)List(i)->Cycles/(DOUBLE)List(i)->Calls,
@@ -1239,7 +1381,7 @@ void FObjectManager::Exit()
 #endif
 
 	// Cleanup root.
-	RemoveFromRoot( TransientPackage );
+	GObjTransientPkg->RemoveFromRoot();
 
 	// Tag all objects as unreachable.
 	for( FObjectIterator It; It; ++It )
@@ -1251,19 +1393,28 @@ void FObjectManager::Exit()
 			FName::GetEntry(i)->Flags |= RF_Unreachable;
 
 	// Purge all objects.
-	PurgeGarbage( GSystem );
-	Objects.Empty();
+	GExitPurge = 1;
+	PurgeGarbage();
+	GObjObjects.Empty();
 
-	// Shut down names.
-	FName::ExitSubsystem();
+	// Empty arrays to prevent falsely-reported memory leaks.
+	GObjLoaded			.Empty();
+	GObjObjects			.Empty();
+	GObjAvailable		.Empty();
+	GObjLoaders			.Empty();
+	GObjRoot			.Empty();
+	GObjRegistrants		.Empty();
+	GObjPreferences		.Empty();
+	GObjDrivers			.Empty();
+	delete GObjPackageRemap;
 
-	Initialized = 0;
-	debugf( NAME_Exit, "Object subsystem successfully closed." );
+	GObjInitialized = 0;
+	debugf( NAME_Exit, TEXT("Object subsystem successfully closed.") );
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	FObjectManager Tick.
+	UObject Tick.
 -----------------------------------------------------------------------------*/
 
 //
@@ -1272,23 +1423,26 @@ void FObjectManager::Exit()
 // in a clean state (outside of all code which retains pointers to
 // object data that was gotten).
 //
-void FObjectManager::Tick()
+void UObject::StaticTick()
 {
-	guard(FObjectManager::Tick);
-	check(BeginLoadCount==0);
+	guard(UObject::StaticTick);
+	check(GObjBeginLoadCount==0);
 
-	// Check intrinsics.
-	CORE_API extern int GIntrinsicDuplicate;
-	if( GIntrinsicDuplicate )
-		appErrorf( "Duplicate intrinsic registered: %i", GIntrinsicDuplicate );
+	// Check natives.
+	CORE_API extern int GNativeDuplicate;
+	if( GNativeDuplicate )
+		appErrorf( TEXT("Duplicate native registered: %i"), GNativeDuplicate );
 
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-   FObjectManager shutdown.
+   Shutdown.
 -----------------------------------------------------------------------------*/
 
+//
+// Make sure this object has been shut down.
+//
 void UObject::ConditionalShutdownAfterError()
 {
 	if( !(GetFlags() & RF_ErrorShutdown) )
@@ -1300,41 +1454,75 @@ void UObject::ConditionalShutdownAfterError()
 		}
 		catch( ... )
 		{
-			debugf( NAME_Exit, "Double fault in object ShutdownAfterError" );
+			debugf( NAME_Exit, TEXT("Double fault in object ShutdownAfterError") );
 		}
 	}
 }
 
-void FObjectManager::ShutdownAfterError()
+//
+// After a critical error, shutdown all objects which require
+// mission-critical cleanup, such as restoring the video mode,
+// releasing hardware resources.
+//
+void UObject::StaticShutdownAfterError()
 {
-	guard(FObjectManager::ShutdownAfterError);
-	static UBOOL Shutdown=0;
-	if( Shutdown )
-		return;
-	Shutdown=1;
-	debugf( NAME_Exit, "Executing FObjectManager::ShutdownAfterError" );
-	try
+	guard(UObject::StaticShutdownAfterError);
+	if( GObjInitialized )
 	{
-		for( INT i=0; i<Objects.Num(); i++ )
-			if( Objects(i) )
-				Objects(i)->ConditionalShutdownAfterError();
+		static UBOOL Shutdown=0;
+		if( Shutdown )
+			return;
+		Shutdown = 1;
+		debugf( NAME_Exit, TEXT("Executing UObject::StaticShutdownAfterError") );
+		try
+		{
+			for( INT i=0; i<GObjObjects.Num(); i++ )
+				if( GObjObjects(i) )
+					GObjObjects(i)->ConditionalShutdownAfterError();
+		}
+		catch( ... )
+		{
+			debugf( NAME_Exit, TEXT("Double fault in object manager ShutdownAfterError") );
+		}
 	}
-	catch( ... )
+	unguard;
+}
+
+//
+// Bind package to DLL.
+//warning: Must only find packages in the \Unreal\System directory!
+//
+void UObject::BindPackage( UPackage* Pkg )
+{
+	guard(UPackage::BindPackage);
+	if( !Pkg->DllHandle && !Pkg->GetOuter() && !Pkg->AttemptedBind )
 	{
-		debugf( NAME_Exit, "Double fault in object manager ShutdownAfterError" );
+		FString PathName = FString(appBaseDir()) + Pkg->GetName();	// a path of any length
+		Pkg->AttemptedBind  = 1;
+		GObjNoRegister      = 0;
+		Pkg->DllHandle      = appGetDllHandle( *PathName );
+		GObjNoRegister      = 1;
+		if( Pkg->DllHandle )
+		{
+			debugf( NAME_Log, TEXT("Bound to %s%s"), Pkg->GetName(), DLLEXT );
+			ProcessRegistrants();
+		}
 	}
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-   FObjectManager command line.
+   Command line.
 -----------------------------------------------------------------------------*/
 
+//
+// Archive for enumerating other objects referencing a given object.
+//
 class FArchiveShowReferences : public FArchive
 {
 public:
-	FArchiveShowReferences( FOutputDevice* InOut, UObject* InParent, UObject* InObj, TArray<UObject*>& InExclude )
-	: DidRef( 0 ), Out( InOut ), Parent( InParent ), Obj( InObj ), Exclude( InExclude )
+	FArchiveShowReferences( FOutputDevice& InAr, UObject* InOuter, UObject* InObj, TArray<UObject*>& InExclude )
+	: DidRef( 0 ), Ar( InAr ), Parent( InOuter ), Obj( InObj ), Exclude( InExclude )
 	{
 		Obj->Serialize( *this );
 	}
@@ -1343,24 +1531,24 @@ private:
 	FArchive& operator<<( UObject*& Obj )
 	{
 		guard(FArchiveShowReferences<<Obj);
-		if( Obj && Obj->GetParent()!=Parent )
+		if( Obj && Obj->GetOuter()!=Parent )
 		{
 			INT i;
 			for( i=0; i<Exclude.Num(); i++ )
-				if( Exclude(i) == Obj->GetParent() )
+				if( Exclude(i) == Obj->GetOuter() )
 					break;
 			if( i==Exclude.Num() )
 			{
 				if( !DidRef )
-					Out->Logf( "   %s references:", Obj->GetFullName() );
-				Out->Logf( "      %s", Obj->GetFullName() );
+					Ar.Logf( TEXT("   %s references:"), Obj->GetFullName() );
+				Ar.Logf( TEXT("      %s"), Obj->GetFullName() );
 				DidRef=1;
 			}
 		}
 		return *this;
 		unguard;
 	}
-	FOutputDevice* Out;
+	FOutputDevice& Ar;
 	UObject* Parent;
 	UObject* Obj;
 	TArray<UObject*>& Exclude;
@@ -1392,63 +1580,180 @@ protected:
 	INT Count;
 };
 
-static void ShowClasses( UClass* Class, FOutputDevice* Out, int Indent )
+//
+// Archive for finding shortest path from root to a particular object.
+// Depth-first search.
+//
+struct FTraceRouteRecord
 {
-	Out->Logf( "%s%s", appSpc(Indent), Class->GetName() );
+	INT Depth;
+	UObject* Referencer;
+	FTraceRouteRecord( INT InDepth, UObject* InReferencer )
+	: Depth(InDepth), Referencer(InReferencer)
+	{}
+};
+class FArchiveTraceRoute : public FArchive
+{
+public:
+	static TArray<UObject*> FindShortestRootPath( UObject* Obj )
+	{
+		guard(FArchiveTraceRoute::FindShortestRootPath);
+		TMap<UObject*,FTraceRouteRecord> Routes;
+		FArchiveTraceRoute Rt( Routes );
+		TArray<UObject*> Result;
+		if( Routes.Find(Obj) )
+		{
+			Result.AddItem( Obj );
+			for( ; ; )
+			{
+				FTraceRouteRecord* Rec = Routes.Find(Obj);
+				if( Rec->Depth==0 )
+					break;
+				Obj = Rec->Referencer;
+				Result.Insert(0);
+				Result(0) = Obj;
+			}
+		}
+		return Result;
+		unguard;
+	}
+private:
+	FArchiveTraceRoute( TMap<UObject*,FTraceRouteRecord>& InRoutes )
+	: Routes(InRoutes), Depth(0), Prev(NULL)
+	{
+		{for( FObjectIterator It; It; ++It )
+			It->SetFlags( RF_TagExp );}
+		UObject::SerializeRootSet( *this, RF_Native, 0 );
+		{for( FObjectIterator It; It; ++It )
+			It->ClearFlags( RF_TagExp );}
+	}
+	FArchive& operator<<( class UObject*& Obj )
+	{
+		if( Obj )
+		{
+			FTraceRouteRecord* Rec = Routes.Find(Obj);
+			if( !Rec || Depth<Rec->Depth )
+				Routes.Set( Obj, FTraceRouteRecord(Depth,Prev) );
+		}
+		if( Obj && (Obj->GetFlags() & RF_TagExp) )
+		{
+			Obj->ClearFlags( RF_TagExp );
+			UObject* SavedPrev = Prev;
+			Prev = Obj;
+			Depth++;
+			Obj->Serialize( *this );
+			Depth--;
+			Prev = SavedPrev;
+		}
+		return *this;
+	}
+	TMap<UObject*,FTraceRouteRecord>& Routes;
+	INT Depth;
+	UObject* Prev;
+};
+
+//
+// Show the inheretance graph of all loaded classes.
+//
+static void ShowClasses( UClass* Class, FOutputDevice& Ar, int Indent )
+{
+	Ar.Logf( TEXT("%s%s"), appSpc(Indent), Class->GetName() );
 	for( TObjectIterator<UClass> It; It; ++It )
 		if( It->GetSuperClass() == Class )
-			ShowClasses( *It, Out, Indent+2 );
+			ShowClasses( *It, Ar, Indent+2 );
 }
 
-UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
+struct FItem
 {
-	guard(FObjectManager::Exec);
-	const char *Str = Cmd;
-	if( ParseCommand(&Str,"MEM") )
+	UClass*	Class;
+	INT		Count;
+	SIZE_T	Num, Max;
+	FItem( UClass* InClass=NULL )
+	: Class(InClass), Count(0), Num(0), Max(0)
+	{}
+	void Add( FArchiveCountMem& Ar )
+	{Count++; Num+=Ar.GetNum(); Max+=Ar.GetMax();}
+};
+struct FSubItem
+{
+	UObject* Object;
+	SIZE_T Num, Max;
+	FSubItem( UObject* InObject, SIZE_T InNum, SIZE_T InMax )
+	: Object( InObject ), Num( InNum ), Max( InMax )
+	{}
+};
+static QSORT_RETURN CDECL CompareSubItems( const FSubItem* A, const FSubItem* B )
+{
+	return B->Max - A->Max;
+}
+static QSORT_RETURN CDECL CompareItems( const FItem* A, const FItem* B )
+{
+	return B->Max - A->Max;
+}
+
+UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
+{
+	guard(UObject::StaticExec);
+	const TCHAR *Str = Cmd;
+	if( ParseCommand(&Str,TEXT("MEM")) )
 	{
-		appDumpAllocs( Out );
+		GMalloc->DumpAllocs();
 		return 1;
 	}
-	else if( ParseCommand(&Str,"DUMPINTRINSICS") )
+#if DO_GUARD_SLOW
+	else if( ParseCommand(&Str,TEXT("RESETPROFILE")) )
 	{
+		for( TObjectIterator<UFunction> It; It; ++It )
+			It->Calls = It->Cycles=0;
+		GTicks=1;
+		return 1;
+	}
+#endif
+	else if( ParseCommand(&Str,TEXT("DUMPNATIVES")) )
+	{
+		// Linux: Defined out because of error: "taking
+		// the address of a bound member function to form
+		// a pointer to member function, say '&Object::execUndefined'
+		#if _MSC_VER
 		for( INT i=0; i<EX_Max; i++ )
-			if( GIntrinsics[i] == &UObject::execUndefined )
-				debugf( "Intrinsic %i is available", i );
+			if( GNatives[i] == &execUndefined )
+				debugf( TEXT("Native index %i is available"), i );
+		#endif
 		return 1;
 	}
-	else if( ParseCommand(&Str,"GET") )
+	else if( ParseCommand(&Str,TEXT("GET")) )
 	{
 		// Get a class default variable.
-		char ClassName[256], PropertyName[256];
+		TCHAR ClassName[256], PropertyName[256];
 		UClass* Class;
 		UProperty* Property;
 		if
 		(	ParseToken( Str, ClassName, ARRAY_COUNT(ClassName), 1 )
-		&&	(Class=::FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
+		&&	(Class=FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
 		{
 			if
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )
 			&&	(Property=FindField<UProperty>( Class, PropertyName))!=NULL )
 			{
-				char Temp[256]="";
+				TCHAR Temp[256]=TEXT("");
 				if( Class->Defaults.Num() )
-					Property->ExportText( 0, Temp, &Class->Defaults(0), &Class->Defaults(0), 1 );
-				Out->Log( Temp );
+					Property->ExportText( 0, Temp, &Class->Defaults(0), &Class->Defaults(0), PPF_Localized );
+				Ar.Log( Temp );
 			}
-			else Out->Logf( NAME_ExecWarning, "Unrecognized property %s", PropertyName );
+			else Ar.Logf( NAME_ExecWarning, TEXT("Unrecognized property %s"), PropertyName );
 		}
-		else Out->Logf( NAME_ExecWarning, "Unrecognized class %s", ClassName );
+		else Ar.Logf( NAME_ExecWarning, TEXT("Unrecognized class %s"), ClassName );
 		return 1;
 	}
-	else if( ParseCommand(&Str,"SET") )
+	else if( ParseCommand(&Str,TEXT("SET")) )
 	{
 		// Set a class default variable.
-		char ClassName[256], PropertyName[256];
+		TCHAR ClassName[256], PropertyName[256];
 		UClass* Class;
 		UProperty* Property;
 		if
 		(	ParseToken( Str, ClassName, ARRAY_COUNT(ClassName), 1 )
-		&&	(Class=::FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
+		&&	(Class=FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
 		{
 			if
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )
@@ -1456,148 +1761,213 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 			{
 				while( *Str==' ' )
 					Str++;
-				GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
+				GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
 			}
-			else Out->Logf( NAME_ExecWarning, "Unrecognized property %s", PropertyName );
+			else Ar.Logf( NAME_ExecWarning, TEXT("Unrecognized property %s"), PropertyName );
 		}
-		else Out->Logf( NAME_ExecWarning, "Unrecognized class %s", ClassName );
+		else Ar.Logf( NAME_ExecWarning, TEXT("Unrecognized class %s"), ClassName );
 		return 1;
 	}
-	else if( ParseCommand(&Str,"OBJ") )
+	else if( ParseCommand(&Str,TEXT("OBJ")) )
 	{
-		if( ParseCommand(&Str,"GARBAGE") )
+		if( ParseCommand(&Str,TEXT("GARBAGE")) )
 		{
 			// Purge unclaimed objects.
 			UBOOL GSavedNoGC=GNoGC;
 			GNoGC = 0;
-			CollectGarbage( Out, RF_Intrinsic | (GIsEditor ? RF_Standalone : 0) );
+			CollectGarbage( RF_Native | (GIsEditor ? RF_Standalone : 0) );
 			GNoGC = GSavedNoGC;
 			return 1;
 		}
-		else if( ParseCommand(&Str,"MARK") )
+		else if( ParseCommand(&Str,TEXT("MARK")) )
 		{
-			debugf( "Marking objects" );
+			debugf( TEXT("Marking objects") );
 			for( FObjectIterator It; It; ++It )
 				It->SetFlags( RF_Marked );
 			return 1;
 		}
-		else if( ParseCommand(&Str,"MARKCHECK") )
+		else if( ParseCommand(&Str,TEXT("MARKCHECK")) )
 		{
-			debugf( "Unmarked objects:" );
+			debugf( TEXT("Unmarked objects:") );
 			for( FObjectIterator It; It; ++It )
 				if( !(It->GetFlags() & RF_Marked) )
-					debugf( "%s", It->GetFullName() );
+					debugf( TEXT("%s"), It->GetFullName() );
 			return 1;
 		}
-		else if( ParseCommand(&Str,"REFS") )
+		else if( ParseCommand(&Str,TEXT("REFS")) )
 		{
 			UClass* Class;
 			UObject* Object;
 			if
-			(	ParseObject<UClass>( Str, "CLASS=", Class, ANY_PACKAGE )
-			&&	ParseObject(Str,"NAME=", Class, Object, ANY_PACKAGE ) )
+			(	ParseObject<UClass>( Str, TEXT("CLASS="), Class, ANY_PACKAGE )
+			&&	ParseObject(Str,TEXT("NAME="), Class, Object, ANY_PACKAGE ) )
 			{
-				Out->Logf("Referencers of %s", Object->GetFullName());
+				Ar.Logf( TEXT("") );
+				Ar.Logf( TEXT("Referencers of %s:"), Object->GetFullName() );
 				for( FObjectIterator It; It; ++It )
 				{
-					FArchiveFindCulprit Ar(Object,*It);
-					if( Ar.GetCount() )
-						Out->Logf( "%s", It->GetFullName() );
+					FArchiveFindCulprit ArFind(Object,*It);
+					if( ArFind.GetCount() )
+						Ar.Logf( TEXT("   %s"), It->GetFullName() );
 				}
+				Ar.Logf(TEXT("") );
+				Ar.Logf(TEXT("Shortest reachability from root to %s:"), Object->GetFullName() );
+				TArray<UObject*> Rt = FArchiveTraceRoute::FindShortestRootPath(Object);
+				for( INT i=0; i<Rt.Num(); i++ )
+					Ar.Logf(TEXT("   %s%s"), Rt(i)->GetFullName(), i!=0 ? TEXT("") : (Rt(i)->GetFlags()&RF_Native)?TEXT(" (native)"):TEXT(" (root)") );
+				if( !Rt.Num() )
+					Ar.Logf(TEXT("   (Object is not currently rooted)"));
+				Ar.Logf(TEXT("") );
 			}
 			return 1;
 		}
-		else if( ParseCommand(&Str,"HASH") )
+		else if( ParseCommand(&Str,TEXT("HASH")) )
 		{
 			// Hash info.
-			FName::DisplayHash(Out);
+			FName::DisplayHash( Ar );
 			INT ObjCount=0, HashCount=0;
 			for( FObjectIterator It; It; ++It )
 				ObjCount++;
-			for( int i=0; i<ARRAY_COUNT(ObjHash); i++ )
-				if( ObjHash[i] )
+			for( INT i=0; i<ARRAY_COUNT(GObjHash); i++ )
+			{
+				INT c=0;
+				for( UObject* Hash=GObjHash[i]; Hash; Hash=Hash->HashNext )
+					c++;
+				if( c )
 					HashCount++;
+				//debugf( "%i: %i", i, c );
+			}
 			return 1;
 		}
-		else if( ParseCommand(&Str,"CLASSES") )
+		else if( ParseCommand(&Str,TEXT("CLASSES")) )
 		{
-			ShowClasses( UObject::StaticClass, Out, 0 );
+			ShowClasses( StaticClass(), Ar, 0 );
 			return 1;
 		}
-		else if( ParseCommand(&Str,"DEPENDENCIES") )
+		else if( ParseCommand(&Str,TEXT("DEPENDENCIES")) )
 		{
 			UPackage* Pkg;
-			if( ParseObject<UPackage>(Str,"PACKAGE=",Pkg,NULL) )
+			if( ParseObject<UPackage>(Str,TEXT("PACKAGE="),Pkg,NULL) )
 			{
 				TArray<UObject*> Exclude;
 				for( int i=0; i<16; i++ )
 				{
-					char Temp[32];
-					appSprintf( Temp, "EXCLUDE%i=", i );
+					TCHAR Temp[32];
+					appSprintf( Temp, TEXT("EXCLUDE%i="), i );
 					FName F;
 					if( Parse(Str,Temp,F) )
-						Exclude.AddItem( GObj.CreatePackage(NULL,*F) );
+						Exclude.AddItem( CreatePackage(NULL,*F) );
 				}
-				Out->Logf( "Dependencies of %s:", Pkg->GetName() );
+				Ar.Logf( TEXT("Dependencies of %s:"), Pkg->GetPathName() );
 				for( FObjectIterator It; It; ++It )
-					if( It->GetParent()==Pkg )
-						FArchiveShowReferences ArShowReferences( Out, Pkg, *It, Exclude );
+					if( It->GetOuter()==Pkg )
+						FArchiveShowReferences ArShowReferences( Ar, Pkg, *It, Exclude );
 			}
 			return 1;
 		}
-		else if( ParseCommand(&Str,"LIST") )
+		else if( ParseCommand(&Str,TEXT("LIST")) )
 		{
-			UClass* CheckType = NULL;
-			ParseObject<UClass>( Str, "CLASS=", CheckType, ANY_PACKAGE );
-
-			UPackage* CheckPackage;
-			UBOOL GotPackage = ParseObject<UPackage>( Str, "PACKAGE=", CheckPackage, NULL );
-
-			enum{MAX=256};
-			int Num=0, TotalCount=0, TotalSize=0, Count[MAX], Size[MAX];
-			UClass* TypeList[MAX];
-
-			Out->Log( "Objects:" );
+			Ar.Log( TEXT("Objects:") );
+			Ar.Log( TEXT("") );
+			UClass*   CheckType     = NULL;
+			UPackage* CheckPackage  = NULL;
+			UPackage* InsidePackage = NULL;
+			ParseObject<UClass>  ( Str, TEXT("CLASS="  ), CheckType,     ANY_PACKAGE );
+			ParseObject<UPackage>( Str, TEXT("PACKAGE="), CheckPackage,  NULL );
+			ParseObject<UPackage>( Str, TEXT("INSIDE=" ), InsidePackage, NULL );
+			TArray<FItem> List;
+			TArray<FSubItem> Objects;
+			FItem Total;
 			for( FObjectIterator It; It; ++It )
 			{
-				INT ThisSize = It->MemUsage();
-				TotalCount++;
-
-				int i;
-				for( i=0; i<Num; i++ )
-					if( TypeList[i] == It->GetClass() )
-						break;
-				if( i==Num && Num<MAX )
-				{
-					Count[i] = Size[i] = 0;
-					TypeList[i] = It->GetClass();
-					Num++;
-				}
-				Size[i] += ThisSize;
-				Count[i]++;
-
 				if
-				(	(CheckType  && It->IsA(CheckType))
-				||	(GotPackage && It->GetParent()==CheckPackage) )
+				(	(CheckType     && It->IsA(CheckType))
+				||	(CheckPackage  && It->GetOuter()==CheckPackage)
+				||	(InsidePackage && It->IsIn(InsidePackage))
+				||	(!CheckType && !CheckPackage && !InsidePackage) )
 				{
-					Out->Logf( "%s - %i", It->GetFullName(), ThisSize );
-					TotalSize += ThisSize;
-				}
-				else if( !CheckType )
-				{
-					TotalSize += ThisSize;
+					FArchiveCountMem Count( *It );
+					INT i;
+					for( i=0; i<List.Num(); i++ )
+						if( List(i).Class == It->GetClass() )
+							break;
+					if( i==List.Num() )
+						i = List.AddItem(FItem( It->GetClass() ));
+					if( CheckType || CheckPackage || InsidePackage )
+						new(Objects)FSubItem( *It, Count.GetNum(), Count.GetMax() );
+					List(i).Add( Count );
+					Total.Add( Count );
 				}
 			}
-			for( INT i=0; i<Num; i++ )
+			if( Objects.Num() )
 			{
-				UClass* Type = TypeList[i];
-				if( Type && (CheckType==NULL || CheckType==Type) )
-					Out->Logf(" %s...%i (%iK)", Type->GetName(), Count[i], Size[i]/1000 );
+				appQsort( &Objects(0), Objects.Num(), sizeof(Objects(0)), (QSORT_COMPARE)CompareSubItems );
+				Ar.Logf( TEXT("%60s % 10s % 10s"), TEXT("Object"), TEXT("NumBytes"), TEXT("MaxBytes") );
+				for( INT i=0; i<Objects.Num(); i++ )
+					Ar.Logf( TEXT("%60s % 10i % 10i"), Objects(i).Object->GetFullName(), Objects(i).Num, Objects(i).Max );
+				Ar.Log( TEXT("") );
 			}
-			Out->Logf( "%i Objects (%.3fM)",TotalCount,(FLOAT)TotalSize/1000000.0 );
+			if( List.Num() )
+			{
+				appQsort( &List(0), List.Num(), sizeof(List(0)), (QSORT_COMPARE)CompareItems );
+				Ar.Logf(TEXT(" %30s % 6s % 10s  % 10s "), TEXT("Class"), TEXT("Count"), TEXT("NumBytes"), TEXT("MaxBytes") );
+				for( INT i=0; i<List.Num(); i++ )
+					Ar.Logf(TEXT(" %30s % 6i % 10iK % 10iK"), List(i).Class->GetName(), List(i).Count, List(i).Num/1024, List(i).Max/1024 );
+				Ar.Log( TEXT("") );
+			}
+			Ar.Logf( TEXT("%i Objects (%.3fM / %.3fM)"), Total.Count, (FLOAT)Total.Num/1024.0/1024.0, (FLOAT)Total.Max/1024.0/1024.0 );
+			return 1;
+		}
+		else if( ParseCommand(&Str,TEXT("VFHASH")) )
+		{
+			Ar.Logf( TEXT("Class VfHashes:") );
+			for( TObjectIterator<UState> It; It; ++It )
+			{
+				Ar.Logf( TEXT("%s:"), It->GetName() );
+				for( INT i=0; i<UField::HASH_COUNT; i++ )
+				{
+					INT c=0;
+					for( UField* F=It->VfHash[i]; F; F=F->HashNext )
+						c++;
+					Ar.Logf( TEXT("   %i: %i"), i, c );
+				}
+			}
+			return 1;
+		}
+		else if( ParseCommand(&Str,TEXT("LINKERS")) )
+		{
+			Ar.Logf( TEXT("Linkers:") );
+			for( INT i=0; i<GObjLoaders.Num(); i++ )
+			{
+				ULinkerLoad* Linker = CastChecked<ULinkerLoad>( GObjLoaders(i) );
+				INT NameSize = 0;
+				for( INT i=0; i<Linker->NameMap.Num(); i++ )
+					if( Linker->NameMap(i) != NAME_None )
+						NameSize += sizeof(FNameEntry) - (NAME_SIZE - appStrlen(*Linker->NameMap(i)) - 1) * sizeof(TCHAR);
+				Ar.Logf
+				(
+					TEXT("%s (%s): Names=%i (%iK/%iK) Imports=%i (%iK) Exports=%i (%iK) Gen=%i Lazy=%i"),
+					*Linker->Filename,
+					Linker->LinkerRoot->GetFullName(),
+					Linker->NameMap.Num(),
+					Linker->NameMap.Num() * sizeof(FName) / 1024,
+					NameSize / 1024,
+					Linker->ImportMap.Num(),
+					Linker->ImportMap.Num() * sizeof(FObjectImport) / 1024,
+					Linker->ExportMap.Num(),
+					Linker->ExportMap.Num() * sizeof(FObjectExport) / 1024,
+					Linker->Summary.Generations.Num(),
+					Linker->LazyLoaders.Num()
+				);
+			}
 			return 1;
 		}
 		else return 0;
+	}
+	else if( ParseCommand(&Str,TEXT("GTIME")) )
+	{
+		debugf( TEXT("GTime = %f"), GTempDouble );
+		return 1;
 	}
 	else return 0; // Not executed
 
@@ -1605,98 +1975,102 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 }
 
 /*-----------------------------------------------------------------------------
-   FObjectManager file loading.
+   File loading.
 -----------------------------------------------------------------------------*/
 
 //
 // Safe load error-handling.
 //
-void FObjectManager::SafeLoadError( DWORD LoadFlags, const char* Error, const char* Fmt, ... )
+void UObject::SafeLoadError( DWORD LoadFlags, const TCHAR* Error, const TCHAR* Fmt, ... )
 {
 	// Variable arguments setup.
-	char TempStr[4096];
-	GET_VARARGS( TempStr, Fmt );
+	TCHAR TempStr[4096];
+	GET_VARARGS( TempStr, ARRAY_COUNT(TempStr), Fmt );
 
-	guard(FObjectManager::SafeLoadError);
-	debugf( NAME_Warning, TempStr );
+	guard(UObject::SafeLoadError);
+	if( !(LoadFlags & LOAD_Quiet)  ) debugf( NAME_Warning, TempStr );
 #ifndef __EMSCRIPTEN__
-	if( LoadFlags & LOAD_Throw     ) appThrowf( "%s", Error   );
+	if(   LoadFlags & LOAD_Throw   ) appThrowf( TEXT("%s"), Error   );
 #else
-	// No re-throw on LOAD_Throw: the web build's engine code cannot catch exceptions, so a re-thrown load
-	// error would abort the module. The error is reported above, and the load resolves to NULL, which callers
-	// handle as a failure.
+	// No re-throw on LOAD_Throw: the web build catches no exceptions, so a re-thrown load error would abort the
+	// module. Callers turn the NULL result into a failure, so a lazy load (a bot skin, say) fails soft.
 	(void)Error;
 #endif
-	if( LoadFlags & LOAD_NoFail    ) appErrorf( "%s", TempStr );
-	if( !(LoadFlags & LOAD_NoWarn) ) GSystem->Warnf ( "%s", TempStr );
+	if(   LoadFlags & LOAD_NoFail  ) appErrorf( TEXT("%s"), TempStr );
+	if( !(LoadFlags & LOAD_NoWarn) ) GWarn->Logf( TEXT("%s"), TempStr );
 	unguard;
 }
 
 //
 // Find or create the linker for a package.
 //
-ULinkerLoad* FObjectManager::GetPackageLinker
+ULinkerLoad* UObject::GetPackageLinker
 (
-	UObject*		InParent,
-	const char*		InFilename,
+	UObject*		InOuter,
+	const TCHAR*	InFilename,
 	DWORD			LoadFlags,
-	FPackageMap*	Sandbox,
+	UPackageMap*	Sandbox,
 	FGuid*			CompatibleGuid
 )
 {
-	guard(FObjectManager::GetPackageLinker);
+	guard(UObject::GetPackageLinker);
+	check(GObjBeginLoadCount);
+
+	// See if there is already a linker for this package.
 	ULinkerLoad* Result = NULL;
-	if( InParent )
-		for( INT i=0; i<GObj.Loaders.Num() && !Result; i++ )
-			if( GObj.GetLoader(i)->LinkerRoot == InParent )
-				Result = GObj.GetLoader(i);
+	if( InOuter )
+		for( INT i=0; i<GObjLoaders.Num() && !Result; i++ )
+			if( GetLoader(i)->LinkerRoot == InOuter )
+				Result = GetLoader( i );
+
+	// Try to load the linker.
 	try
 	{
 		// See if the linker is already loaded.
-		char NewFilename[256]="";
+		TCHAR NewFilename[256]=TEXT("");
 		if( Result )
 		{
 			// Linker already found.
-			appStrcpy( NewFilename, "" );
+			appStrcpy( NewFilename, TEXT("") );
 		}
 		else if( !InFilename )
 		{
 			// Resolve filename from package name.
-			if( !InParent )
+			if( !InOuter )
 #ifdef __EMSCRIPTEN__
-				return NULL; // fail soft: with no exception catching a throw would abort
+				return NULL; // fail soft: the web build catches no exceptions
 #else
 				appThrowf( LocalizeError("PackageResolveFailed") );
 #endif
-			if( !appFindPackageFile( InParent->GetName(), CompatibleGuid, NewFilename ) )
+			if( !appFindPackageFile( InOuter->GetName(), CompatibleGuid, NewFilename ) )
 			{
 				// See about looking in the dll.
-				if( (LoadFlags & LOAD_AllowDll) && InParent->IsA(UPackage::StaticClass) && ((UPackage*)InParent)->DllHandle )
+				if( (LoadFlags & LOAD_AllowDll) && InOuter->IsA(UPackage::StaticClass()) && ((UPackage*)InOuter)->DllHandle )
 					return NULL;
 #ifdef __EMSCRIPTEN__
-				return NULL; // package not found: NULL (callers handle it), not an abort
+				return NULL; // package not found: NULL, which callers handle
 #else
-				appThrowf( LocalizeError("PackageNotFound"), InParent->GetName() );
+				appThrowf( LocalizeError("PackageNotFound"), InOuter->GetName() );
 #endif
 			}
 		}
 		else
 		{
-			// Verify that file exists.
+			// Verify that the file exists.
 			if( !appFindPackageFile( InFilename, CompatibleGuid, NewFilename ) )
 #ifdef __EMSCRIPTEN__
-				return NULL; // missing map/package file: NULL (callers handle it), not an abort
+				return NULL; // missing package or map file: NULL, which callers handle
 #else
 				appThrowf( LocalizeError("FileNotFound"), InFilename );
 #endif
 
 			// Resolve package name from filename.
-			char Tmp[256], *T=Tmp;
+			TCHAR Tmp[256], *T=Tmp;
 			appStrcpy( Tmp, InFilename );
 			while( 1 )
 			{
-				if( appStrchr(T,'\\') )
-					T = appStrchr(T,'\\')+1;
+				if( appStrchr(T,PATH_SEPARATOR[0]) )
+					T = appStrchr(T,PATH_SEPARATOR[0])+1;
 				else if( appStrchr(T,'/') )
 					T = appStrchr(T,'/')+1;
 				else if( appStrchr(T,':') )
@@ -1709,52 +2083,52 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 			UPackage* FilenamePkg = CreatePackage( NULL, T );
 
 			// If no package specified, use package from file.
-			if( InParent==NULL )
+			if( InOuter==NULL )
 			{
 				if( !FilenamePkg )
 					appThrowf( LocalizeError("FilenameToPackage"), InFilename );
-				InParent = FilenamePkg;
-				for( INT i=0; i<GObj.Loaders.Num() && !Result; i++ )
-					if( GObj.GetLoader(i)->LinkerRoot == InParent )
-						Result = GObj.GetLoader(i);
+				InOuter = FilenamePkg;
+				for( INT i=0; i<GObjLoaders.Num() && !Result; i++ )
+					if( GetLoader(i)->LinkerRoot == InOuter )
+						Result = GetLoader(i);
 			}
-			else if( InParent != FilenamePkg )
+			else if( InOuter != FilenamePkg )//!!should be tested and validated in new UnrealEd
 			{
 				// Loading a new file into an existing package, so reset the loader.
-				debugf( "New File, Existing Package (%s, %s)", InParent->GetFullName(), FilenamePkg->GetFullName() );
-				ResetLoaders( InParent );
+				debugf( TEXT("New File, Existing Package (%s, %s)"), InOuter->GetFullName(), FilenamePkg->GetFullName() );
+				ResetLoaders( InOuter, 0, 1 );
 			}
 		}
 
 		// Make sure the package is accessible in the sandbox.
-		for( INT i=0; Sandbox && i<Sandbox->Num(); i++ )
-			if( (*Sandbox)(i).Parent == InParent )
-				Sandbox = NULL;
-		if( Sandbox )
-			appThrowf( LocalizeError("Sandbox"), InParent->GetName() );
+		if( Sandbox && !Sandbox->SupportsPackage(InOuter) )
+			appThrowf( LocalizeError("Sandbox"), InOuter->GetName() );
 
 		// Create new linker.
 		if( !Result )
-			Result = new( GetTransientPackage() )ULinkerLoad( InParent, NewFilename, LoadFlags );
+			Result = new ULinkerLoad( InOuter, NewFilename, LoadFlags );
 
 		// Verify compatibility.
-		if( CompatibleGuid )
+		if( CompatibleGuid && Result->Summary.Guid!=*CompatibleGuid )
+#ifdef __EMSCRIPTEN__
 		{
-			INT i;
-			for( i=0; i<Result->Heritage.Num(); i++ )
-				if( Result->Heritage(i)==*CompatibleGuid )
-					break;
-			if( i==Result->Heritage.Num() )
-				appThrowf( LocalizeError("PackageVersion"), InParent->GetName() );
+			// The package exists (or is loaded) in another version than the one asked for, e.g. a server running
+			// another version of a mod: say why and return NULL, which UGameEngine::LoadMap turns into the failed
+			// join the native throw gives. (One Localize call per statement: it answers in a shared static buffer.)
+			FString Why = FString::Printf( LocalizeError("PackageVersion"), InOuter->GetName() );
+			SafeLoadError( LoadFlags, *Why, LocalizeError("FailedLoad"), InOuter->GetName(), *Why );
+			return NULL;
 		}
+#else
+			appThrowf( LocalizeError("PackageVersion"), InOuter->GetName() );
+#endif
 	}
-	catch( char* Error )
+	catch( const TCHAR* Error )
 	{
-		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoad"), InFilename ? InFilename : InParent ? InParent->GetName() : "NULL", Error );
+		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoad"), InFilename ? InFilename : InOuter ? InOuter->GetName() : TEXT("NULL"), Error );
 	}
 
 	// Success.
-	check(Result);
 	return Result;
 	unguard;
 }
@@ -1762,14 +2136,14 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 //
 // Find or optionally create a package.
 //
-UPackage* FObjectManager::CreatePackage( UObject* InParent, const char* InName )
+UPackage* UObject::CreatePackage( UObject* InOuter, const TCHAR* InName )
 {
-	guard(FObjectManager::FindPackage);
+	guard(UObject::CreatePackage);
 
-	ResolveName( InParent, InName, 1, 0 );
-	UPackage* Result = ::FindObject<UPackage>( InParent, InName );
+	ResolveName( InOuter, InName, 1, 0 );
+	UPackage* Result = FindObject<UPackage>( InOuter, InName );
 	if( !Result )
-		Result = new( InParent, InName, RF_Public )UPackage;
+		Result = new( InOuter, InName, RF_Public )UPackage;
 	return Result;
 
 	unguard;
@@ -1778,37 +2152,40 @@ UPackage* FObjectManager::CreatePackage( UObject* InParent, const char* InName )
 //
 // Resolve a package and name.
 //
-UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBOOL Create, UBOOL Throw )
+UBOOL UObject::ResolveName( UObject*& InPackage, const TCHAR*& InName, UBOOL Create, UBOOL Throw )
 {
-	guard(FObjectManager::ResolveName);
+	guard(UObject::ResolveName);
 	check(InName);
-	static char Results[8][256];
-	static int i=0;
 
 	// See if the name is specified in the .ini file.
-	if( appStrnicmp( InName, "ini:", 4 )==0 && appStrlen(InName)<ARRAY_COUNT(Results[0]) && appStrchr(InName,'.') )
+	UBOOL SystemIni = (appStrnicmp( InName, TEXT("ini:"), 4 )==0);
+	UBOOL UserIni   = (appStrnicmp( InName, TEXT("usr:"), 4 )==0);
+	if( (SystemIni||UserIni) && appStrlen(InName)<1024 && appStrchr(InName,'.') )
 	{
 		// Get .ini key and section.
-		char Section[256];
+		TCHAR Section[256];
 		appStrcpy( Section, InName+4 );
-		char* Key = Section;
+		TCHAR* Key = Section;
 		while( appStrchr(Key,'.') )
 			Key = appStrchr(Key,'.')+1;
 		check(Key!=Section);
 		Key[-1] = 0;
 
 		// Look up name.
-		char* Temp = Results[i++%ARRAY_COUNT(Results)];
-		if( !GetConfigString( Section, Key, Temp, ARRAY_COUNT(Results[0]) ) )
+		TCHAR* Temp = appStaticString1024();
+		if( !GConfig->GetString( Section, Key, Temp, 1024, SystemIni?TEXT("System"):TEXT("User") ) )
+		{
 			if( Throw )
 				appThrowf( LocalizeError("ConfigNotFound"), InName );
+			return 0;
+		}
 		InName = Temp;
 	}
 
 	// Handle specified packages.
 	while( appStrchr(InName,'.') )
 	{
-		char PartialName[256];
+		TCHAR PartialName[256];
 		appStrcpy( PartialName, InName );
 		*appStrchr( PartialName, '.' ) = 0;
 		if( Create )
@@ -1817,9 +2194,14 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 		}
 		else
 		{
-			InPackage = ::FindObject<UPackage>( InPackage, PartialName );
-			if( !InPackage )
-				return 0;
+			UObject* NewPackage = FindObject<UPackage>( InPackage, PartialName );
+			if( !NewPackage )
+			{
+				NewPackage = FindObject<UObject>( InPackage, PartialName );
+				if( !NewPackage )
+					return 0;
+			}
+			InPackage = NewPackage;
 		}
 		InName = appStrchr(InName,'.')+1;
 	}
@@ -1830,9 +2212,9 @@ UBOOL FObjectManager::ResolveName( UObject*& InPackage, const char*& InName, UBO
 //
 // Load an object.
 //
-UObject* FObjectManager::LoadObject( UClass* ObjectClass, UObject* InParent, const char* InName, const char* Filename, DWORD LoadFlags, FPackageMap* Sandbox )
+UObject* UObject::StaticLoadObject( UClass* ObjectClass, UObject* InOuter, const TCHAR* InName, const TCHAR* Filename, DWORD LoadFlags, UPackageMap* Sandbox )
 {
-	guard(FObjectManager::LoadObject);
+	guard(UObject::StaticLoadObject);
 	check(ObjectClass);
 	check(InName);
 
@@ -1843,52 +2225,68 @@ UObject* FObjectManager::LoadObject( UClass* ObjectClass, UObject* InParent, con
 	{
 		// Create a new linker object which goes off and tries load the file.
 		ULinkerLoad* Linker = NULL;
-		ResolveName( InParent, InName, 1, 1 );
+		ResolveName( InOuter, InName, 1, 1 );
+		while( InOuter && InOuter->GetOuter() )//!!can only load top-level packages from files
+			InOuter = InOuter->GetOuter();
 		if( !(LoadFlags & LOAD_DisallowFiles) )
-			Linker = GetPackageLinker( InParent, Filename, LoadFlags | LOAD_Throw | LOAD_AllowDll, Sandbox, NULL );
+			Linker = GetPackageLinker( InOuter, Filename, LoadFlags | LOAD_Throw | LOAD_AllowDll, Sandbox, NULL );
+		//!!this sucks because it supports wildcard sub-package matching of InName, which requires a long search.
+		//!!also because linker classes require exact match
 		if( Linker )
 			Result = Linker->Create( ObjectClass, InName, LoadFlags, 0 );
 		if( !Result )
-			Result = FindObject( ObjectClass, InParent, InName );
-#ifdef __EMSCRIPTEN__
+			Result = StaticFindObject( ObjectClass, InOuter, InName );
 		if( !Result )
+#ifdef __EMSCRIPTEN__
 		{
-			// No throw: with exception catching off it would escape the catch below and abort the module.
-			// Return NULL, which is what the native catch path yields here; callers handle a NULL load (e.g.
-			// an absent skin texture on a bot mesh).
+			// Object not found: return NULL, what the native catch path yields, since the web build catches no
+			// exceptions. The package-remap retry below is skipped.
 			EndLoad();
 			return NULL;
 		}
 #else
-		if( !Result )
-			appThrowf( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), InParent ? InParent->GetPathName() : "None", InName );
+			appThrowf( LocalizeError("ObjectNotFound"), ObjectClass->GetName(), InOuter ? InOuter->GetPathName() : TEXT("None"), InName );
 #endif
 		EndLoad();
 	}
-	catch( char* Error )
+	catch( const TCHAR* Error )
 	{
 		EndLoad();
-		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoadObject"), ObjectClass->GetName(), InParent ? InParent->GetName() : "None", InName, Error );
+		if( InOuter && !(LoadFlags & LOAD_NoRemap) && !Filename )
+		{
+			// Try loading a remapped package.
+			TArray<FName> Remaps;
+			GObjPackageRemap->MultiFind( InOuter->GetFName(), Remaps );
+			for( INT i=0; i<Remaps.Num(); i++ )
+			{
+				InOuter = CreatePackage( NULL, *Remaps(i) );
+				Result  = StaticLoadObject( ObjectClass, InOuter, InName, Filename, LoadFlags|LOAD_NoRemap, Sandbox );
+				if( Result )
+					return Result;
+			}
+		}
+		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoadObject"), ObjectClass->GetName(), InOuter ? InOuter->GetName() : TEXT("None"), InName, Error );
 	}
+
 	return Result;
-	unguardf(( "(%s %s.%s %s)", ObjectClass->GetPathName(), InParent ? InParent->GetPathName() : "None", InName, Filename ? Filename : "null" ));
+	unguardf(( TEXT("(%s %s.%s %s)"), ObjectClass->GetPathName(), InOuter ? InOuter->GetPathName() : TEXT("None"), InName, Filename ? Filename : TEXT("NULL") ));
 }
 
 //
 // Load a class.
 //
-UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const char* InName, const char* Filename, DWORD LoadFlags, FPackageMap* Sandbox )
+UClass* UObject::StaticLoadClass( UClass* BaseClass, UObject* InOuter, const TCHAR* InName, const TCHAR* Filename, DWORD LoadFlags, UPackageMap* Sandbox )
 {
-	guard(FObjectManager::LoadClass);
+	guard(UObject::StaticLoadClass);
 	check(BaseClass);
 	try
 	{
-		UClass* Class = (UClass*)GObj.LoadObject( UClass::StaticClass, InParent, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
+		UClass* Class = LoadObject<UClass>( InOuter, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
 		if( Class && !Class->IsChildOf(BaseClass) )
 			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetFullName() );
 		return Class;
 	}
-	catch( char* Error )
+	catch( const TCHAR* Error )
 	{
 		// Failed.
 		SafeLoadError( LoadFlags, Error, Error );
@@ -1900,10 +2298,9 @@ UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const c
 //
 // Load all objects in a package.
 //
-UObject* FObjectManager::LoadPackage( UObject* InParent, const char* Filename, DWORD LoadFlags )
+UObject* UObject::LoadPackage( UObject* InOuter, const TCHAR* Filename, DWORD LoadFlags )
 {
-	guard(FObjectManager::LoadPackage);
-	//DWORD Time=0; uclock(Time);
+	guard(UObject::LoadPackage);
 	UObject* Result;
 
 	// Try to load.
@@ -1911,20 +2308,31 @@ UObject* FObjectManager::LoadPackage( UObject* InParent, const char* Filename, D
 	try
 	{
 		// Create a new linker object which goes off and tries load the file.
-		ULinkerLoad* Linker = GetPackageLinker( InParent, Filename ? Filename : InParent->GetName(), LoadFlags | LOAD_Throw, NULL, NULL );
+		ULinkerLoad* Linker = GetPackageLinker( InOuter, Filename ? Filename : InOuter->GetName(), LoadFlags | LOAD_Throw, NULL, NULL );
 		if( !(LoadFlags & LOAD_Verify) )
+#ifndef PLATFORM_DREAMCAST
 			Linker->LoadAllObjects();
+#endif
 		Result = Linker->LinkerRoot;
 		EndLoad();
 	}
-	catch( char* Error )
+	catch( const TCHAR* Error )
 	{
 		EndLoad();
 		SafeLoadError( LoadFlags, Error, LocalizeError("FailedLoadPackage"), Error );
 		Result = NULL;
 	}
-	//uunclock(Time); debugf(NAME_Log,"LoadPackage=%f",GSecondsPerCycle*1000*Time);
 	return Result;
+	unguard;
+}
+
+//
+// Verify a linker.
+//
+void UObject::VerifyLinker( ULinkerLoad* Linker )
+{
+	guard(UObject::VerifyLinker);
+	Linker->Verify();
 	unguard;
 }
 
@@ -1932,13 +2340,15 @@ UObject* FObjectManager::LoadPackage( UObject* InParent, const char* Filename, D
 // Begin loading packages.
 //warning: Objects may not be destroyed between BeginLoad/EndLoad calls.
 //
-void FObjectManager::BeginLoad()
+void UObject::BeginLoad()
 {
-	guard(FObjectManager::BeginLoad);
-	if( ++BeginLoadCount == 1 )
+	guard(UObject::BeginLoad);
+	if( ++GObjBeginLoadCount == 1 )
 	{
-		// Initiate load.
-		for( INT i=0; i<Loaders.Num(); i++ )
+		// Validate clean load state.
+		check(GObjLoaded.Num()==0);
+		check(!GAutoRegister);
+		for( INT i=0; i<GObjLoaders.Num(); i++ )
 			check(GetLoader(i)->Success);
 	}
 	unguard;
@@ -1947,56 +2357,62 @@ void FObjectManager::BeginLoad()
 //
 // End loading packages.
 //
-void FObjectManager::EndLoad()
+void UObject::EndLoad()
 {
-	guard(FObjectManager::EndLoad);
-	check(BeginLoadCount>0);
-	if( --BeginLoadCount == 0 )
+	guard(UObject::EndLoad);
+	check(GObjBeginLoadCount>0);
+	if( --GObjBeginLoadCount == 0 )
 	{
 		try
 		{
 			// Finish loading everything.
-			guard(LoadObjects);
-			debugfSlow( NAME_DevLoad, "Loading objects..." );
-			UBOOL Preloaded;
-			do
+			//warning: Array may expand during iteration.
+			guard(PreLoadObjects);
+			debugfSlow( NAME_DevLoad, TEXT("Loading objects...") );
+			for( INT i=0; i<GObjLoaded.Num(); i++ )
 			{
-				Preloaded=0;
-				for( FObjectIterator It; It; ++It )
+				// Preload.
+				UObject* Obj = GObjLoaded(i);
 				{
-					if( It->GetFlags() & RF_NeedLoad )
+					if( Obj->GetFlags() & RF_NeedLoad )
 					{
-						check(It->GetLinker());
-						Preloaded = 1;
-						It->GetLinker()->Preload( *It );
+						check(Obj->GetLinker());
+						Obj->GetLinker()->Preload( Obj );
 					}
-				}
-			} while( Preloaded );
-			unguard;
-
-			// Postload the objects.
-			guard(PostloadObjects);
-			debugfSlow( NAME_DevLoad, "Linking all objects..." );
-			for( FObjectIterator It; It; ++It )
-				It->ConditionalPostLoad();
-			unguard;
-
-			// Dissociate all linker object imports, since they may be destroyed,
-			// causing their pointers to become invalid.
-			guard(DissociateImports);
-			for( INT i=0; i<Loaders.Num(); i++ )
-			{
-				for( INT j=0; j<GetLoader(i)->ImportMap.Num(); j++ )
-				{
-					FObjectImport& Import = GetLoader(i)->ImportMap(j);
-					if( Import.Object && !(Import.Object->GetFlags() & RF_Intrinsic) )
-						Import.Object = NULL;
 				}
 			}
 			unguard;
+
+			// Postload objects.
+			guard(PostLoadObjects);
+			INT OriginalNum = GObjLoaded.Num();
+			for( INT i=0; i<GObjLoaded.Num(); i++ )
+				GObjLoaded(i)->ConditionalPostLoad();
+			check(GObjLoaded.Num()==OriginalNum);
+			GObjLoaded.Empty();
+			unguard;
+
+			// Dissociate all linker import object references, since they 
+			// may be destroyed, causing their pointers to become invalid.
+			guard(DissociateImports);
+			if( GImportCount )
+			{
+				for( INT i=0; i<GObjLoaders.Num(); i++ )
+				{
+					for( INT j=0; j<GetLoader(i)->ImportMap.Num(); j++ )
+					{
+						FObjectImport& Import = GetLoader(i)->ImportMap(j);
+						if( Import.XObject && !(Import.XObject->GetFlags() & RF_Native) )
+							Import.XObject = NULL;
+					}
+				}
+			}
+			GImportCount=0;
+			unguard;
 		}
-		catch( const char* Error )
+		catch( const TCHAR* Error )
 		{
+			// Any errors here are fatal.
 			appErrorf( Error );
 		}
 	}
@@ -2006,19 +2422,38 @@ void FObjectManager::EndLoad()
 //
 // Empty the loaders.
 //
-void FObjectManager::ResetLoaders( UObject* Pkg )
+void UObject::ResetLoaders( UObject* Pkg, UBOOL DynamicOnly, UBOOL ForceLazyLoad )
 {
-	guard(FObjectManager::ResetLoaders);
-
-	for( INT i=Loaders.Num()-1; i>=0; i-- )
-		if( Pkg==NULL || GetLoader(i)->LinkerRoot==Pkg )
-			delete GetLoader(i);
-
+	guard(UObject::ResetLoaders);
+	for( INT i=GObjLoaders.Num()-1; i>=0; i-- )
+	{
+		ULinkerLoad* Linker = CastChecked<ULinkerLoad>( GetLoader(i) );
+		if( Pkg==NULL || Linker->LinkerRoot==Pkg )
+		{
+			if( DynamicOnly )
+			{
+				// Reset runtime-dynamic objects.
+				for( INT i=0; i<Linker->ExportMap.Num(); i++ )
+				{
+					UObject*& Object = Linker->ExportMap(i)._Object;
+					if( Object && !(Object->GetClass()->ClassFlags & CLASS_RuntimeStatic))
+						Linker->DetachExport( i );
+				}
+			}
+			else
+			{
+				// Fully reset the loader.
+				if( ForceLazyLoad )
+					Linker->DetachAllLazyLoaders( 1 );
+				delete Linker;
+			}
+		}
+	}
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	FObjectManager file saving.
+	File saving.
 -----------------------------------------------------------------------------*/
 
 // Reverses the entries one step of an explicit-stack walk pushed, so the first of them is visited first, as a
@@ -2037,17 +2472,17 @@ template< class T > static void ReversePushed( TArray<T>& Stack, INT First )
 class FArchiveSaveTagExports : public FArchive
 {
 public:
-	FArchiveSaveTagExports( UObject* InParent )
-	: Parent(InParent)
+	FArchiveSaveTagExports( UObject* InOuter )
+	: Parent(InOuter)
 	, Walking(0)
 	{
-		ArIsSaving = 1;
+		ArIsSaving = ArIsPersistent = 1;
 	}
 	FArchive& operator<<( UObject*& Obj )
 	{
 		guard(FArchiveSaveTagExports<<Obj);
 		// The visit is deferred to Walk, which keeps the stack flat however long the reference chains are.
-		if( Obj && Obj->IsIn(Parent) && !(Obj->GetFlags() & (RF_Transient|RF_TagExp)) )
+		if( Obj && Obj->IsIn(Parent) && !(Obj->GetFlags() & (RF_Transient|RF_TagExp)) )//&& !Obj->IsPendingKill() )
 		{
 			FPendingVisit& Visit = Pending(Pending.Add());
 			Visit.Obj       = Obj;
@@ -2098,8 +2533,8 @@ private:
 				First = Pending.Num();
 
 				// Recurse with this object's class and package.
-				UClass* Class = Obj->GetClass();
-				UObject* Parent = Obj->GetParent();
+				UClass*  Class  = Obj->GetClass();
+				UObject* Parent = Obj->GetOuter();
 				*this << Class << Parent;
 				ReversePushed( Pending, First );
 			}
@@ -2121,7 +2556,7 @@ INT CDECL LinkerNameSort( const void* A, const void* B )
 }
 INT CDECL LinkerImportSort( const void* A, const void* B )
 {
-	return GTempSave->MapObject(((FObjectImport*)B)->Object) - GTempSave->MapObject(((FObjectImport*)A)->Object);
+	return GTempSave->MapObject(((FObjectImport*)B)->XObject) - GTempSave->MapObject(((FObjectImport*)A)->XObject);
 }
 INT CDECL LinkerExportSort( const void* A, const void* B )
 {
@@ -2129,8 +2564,8 @@ INT CDECL LinkerExportSort( const void* A, const void* B )
 }
 
 // SavePackage's three sorts by usage count must not depend on the C library: appQsort is qsort, which leaves the
-// order of equal keys to the library. A stable merge sort gives every platform the same tables (glibc's order).
-static void UfrontStableSort( void* Base, INT Num, INT Width, int(CDECL *Compare)(const void* A, const void* B) )
+// order of equal keys to the library. A stable merge sort gives every platform glibc's order.
+static void UfrontStableSort( void* Base, INT Num, INT Width, QSORT_COMPARE Compare )
 {
 	if( Num < 2 )
 		return;
@@ -2161,29 +2596,6 @@ static void UfrontStableSort( void* Base, INT Num, INT Width, int(CDECL *Compare
 		appMemcpy( Base, Src, Num*Width );
 }
 
-// Sorts file names in the order Windows lists them (NTFS: names compared after upper-casing). readdir() order is
-// the file system's, and CacheDrivers' reading order fixes the FName indices of the localization keys, which decide
-// the order of equal-usage names a save appends.
-static void UfrontSortLikeNTFS( TArray<FString>& Files )
-{
-	for( INT i=1; i<Files.Num(); i++ )
-		for( INT j=i; j>0; j-- )
-		{
-			const char* a = *Files(j-1);
-			const char* b = *Files(j);
-			INT Cmp = 0;
-			for( ; ; a++, b++ )
-			{
-				BYTE ca = (BYTE)appToUpper(*a), cb = (BYTE)appToUpper(*b);
-				if( ca!=cb ) { Cmp = ca<cb ? -1 : 1; break; }
-				if( !ca ) break;
-			}
-			if( Cmp <= 0 )
-				break;
-			Exchange( Files(j-1), Files(j) );
-		}
-}
-
 //
 // Archive for tagging objects and names that must be listed in the
 // file's imports table.
@@ -2195,7 +2607,7 @@ public:
 	FArchiveSaveTagImports( ULinkerSave* InLinker, DWORD InContextFlags )
 	: ContextFlags( InContextFlags ), Linker( InLinker )
 	{
-		ArIsSaving = 1;
+		ArIsSaving = ArIsPersistent = 1;
 	}
 	FArchive& operator<<( UObject*& Obj )
 	{
@@ -2211,7 +2623,7 @@ public:
 					if( !(Obj->GetFlags() & RF_NotForEdit  ) ) Obj->SetFlags(RF_LoadForEdit);
 					if( !(Obj->GetFlags() & RF_NotForClient) ) Obj->SetFlags(RF_LoadForClient);
 					if( !(Obj->GetFlags() & RF_NotForServer) ) Obj->SetFlags(RF_LoadForServer);
-					UObject* Parent = Obj->GetParent();
+					UObject* Parent = Obj->GetOuter();
 					if( Parent )
 						*this << Parent;
 				}
@@ -2234,41 +2646,33 @@ public:
 //
 // Save one specific object into an Unrealfile.
 //
-UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLevelFlags, const char* Filename, UBOOL NoWarn )
+UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags, const TCHAR* Filename, FOutputDevice* Error, ULinkerLoad* Conform )
 {
-	guard(FObjectManager::SavePackage);
-	check(InParent);
+	guard(UObject::SavePackage);
+	check(InOuter);
 	check(Filename);
-	DWORD Time=0; uclock(Time);
+	DWORD Time=0; clock(Time);
 
 	// Tag parent flags.
-	if( Cast<UPackage>( InParent ) )
-		Cast<UPackage>( InParent )->PackageFlags |= PKG_AllowDownload;
+	//!!should be user-controllable in UnrealEd.
+	if( Cast<UPackage>( InOuter ) )
+		Cast<UPackage>( InOuter )->PackageFlags |= PKG_AllowDownload;
 
 	// Make temp file.
-	char TempFilename[256];
+	TCHAR TempFilename[256];
 	appStrcpy( TempFilename, Filename );
-	int c = appStrlen(TempFilename);
-	while( c>0 && TempFilename[c-1]!='\\' && TempFilename[c-1]!='/' && TempFilename[c-1]!=':' )
+	INT c = appStrlen(TempFilename);
+	while( c>0 && TempFilename[c-1]!=PATH_SEPARATOR[0] && TempFilename[c-1]!='/' && TempFilename[c-1]!=':' )
 		c--;
 	TempFilename[c]=0;
-	appStrcat( TempFilename, "Save.tmp" );
+	appStrcat( TempFilename, TEXT("Save.tmp") );
 
 	// Init.
-	GSystem->StatusUpdatef( 0, 0, LocalizeProgress("Saving"), Filename );
+	GWarn->StatusUpdatef( 0, 0, LocalizeProgress("Saving"), Filename );
 	UBOOL Success = 0;
 
-	// If we have a load-linker for the package, unload it.
-	guard(UncacheLoader);
-	for( INT i=0; i<Loaders.Num(); i++ )
-	{
-		if( GetLoader(i)->LinkerRoot==InParent )
-		{
-			debugf( NAME_Log, "Uncaching loader for: %s", GetLoader(i)->Filename );
-			delete Loaders(i);
-		}
-	}
-	unguard;
+	// If we have a loader for the package, unload it to prevent conflicts.
+	ResetLoaders( InOuter, 0, 1 );
 
 	// Untag all objects and names.
 	guard(Untag);
@@ -2281,12 +2685,12 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 
 	// Export objects.
 	guard(TagExports);
-	FArchiveSaveTagExports Ar( InParent );
+	FArchiveSaveTagExports Ar( InOuter );
 	if( Base )
 		Ar << Base;
 	for( FObjectIterator It; It; ++It )
 	{
-		if( (It->GetFlags() & TopLevelFlags) && It->IsIn(InParent) )
+		if( (It->GetFlags() & TopLevelFlags) && It->IsIn(InOuter) )
 		{
 			UObject* Obj = *It;
 			Ar << Obj;
@@ -2298,7 +2702,7 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 	try
 	{
 		// Allocate the linker.
-		Linker = new ULinkerSave( InParent, TempFilename );
+		Linker = new ULinkerSave( InOuter, TempFilename );
 
 		// Import objects and names.
 		guard(TagImports);
@@ -2311,7 +2715,7 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 				It->Serialize( Ar );
 				UClass* Class = It->GetClass();
 				Ar << Class;
-				if( It->GetParent()==GetTransientPackage() )
+				if( It->IsIn(GetTransientPackage()) )
 					appErrorf( LocalizeError("TransientImport"), It->GetFullName() );
 			}
 		}
@@ -2324,39 +2728,44 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 			if( It->GetFlags() & (RF_TagExp|RF_TagImp) )
 			{
 				It->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
-				if( It->GetParent() )
-					It->GetParent()->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
+				if( It->GetOuter() )
+					It->GetOuter()->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
 				if( It->GetFlags() & RF_TagImp )
 				{
 					It->Class->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
-					check(It->Class->GetParent());
-					It->Class->GetParent()->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
+					check(It->Class->GetOuter());
+					It->Class->GetOuter()->GetFName().SetFlags( RF_TagExp | RF_LoadForEdit | RF_LoadForClient | RF_LoadForServer );
 					if( !(It->GetFlags() & RF_Public) )
 						appThrowf( LocalizeError("FailedSavePrivate"), Filename, It->GetFullName() );
 				}
-				else debugfSlow( NAME_DevSave, "Saving %s", It->GetFullName() );
+				else debugfSlow( NAME_DevSave, TEXT("Saving %s"), It->GetFullName() );
 			}
 		}
 		unguard;
 
 		// Write fixed-length file summary to overwrite later.
 		guard(SaveSummary);
+		if( Conform )
+		{
+			// Conform to previous generation of file.
+			debugf( TEXT("Conformal save, relative to: %s, Generation %i"), *Conform->Filename, Conform->Summary.Generations.Num()+1 );
+			Linker->Summary.Guid        = Conform->Summary.Guid;
+			Linker->Summary.Generations = Conform->Summary.Generations;
+		}
+		else
+		{
+			// First generation file.
+			Linker->Summary.Guid        = appCreateGuid();
+			Linker->Summary.Generations = TArray<FGenerationInfo>();
+		}
+		new(Linker->Summary.Generations)FGenerationInfo( 0, 0 );
 		*Linker << Linker->Summary;
-		unguard;
-
-		// Save heritage.
-		guard(SaveHeritage);
-		Linker->Heritage.AddItem( appCreateGuid() );
-		Linker->Summary.HeritageCount = Linker->Heritage.Num();
-		Linker->Summary.HeritageOffset = Linker->Tell();
-		for( INT i=0; i<Linker->Heritage.Num(); i++ )
-			*Linker << Linker->Heritage(i);
 		unguard;
 
 		// Build NameMap.
 		guard(BuildNameMap);
 		Linker->Summary.NameOffset = Linker->Tell();
-		for( int i=0; i<FName::GetMaxNames(); i++ )
+		for( INT i=0; i<FName::GetMaxNames(); i++ )
 		{
 			if( FName::GetEntry(i) )
 			{
@@ -2365,17 +2774,42 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 					Linker->NameMap.AddItem( Name );
 			}
 		}
-		Linker->Summary.NameCount = Linker->NameMap.Num();
 		unguard;
 
 		// Sort names by usage count in order to maximize compression.
 		guard(SortNames);
 		GTempSave = Linker;
-		UfrontStableSort( &Linker->NameMap(0), Linker->NameMap.Num(), sizeof(Linker->NameMap(0)), LinkerNameSort );
+		INT FirstSort = 0;
+		if( Conform )
+		{
+#if DO_GUARD_SLOW
+			TArray<FName> Orig = Linker->NameMap;
+#endif
+			for( INT i=0; i<Conform->NameMap.Num(); i++ )
+			{
+				INT Index = Linker->NameMap.FindItemIndex(Conform->NameMap(i));
+				if( Conform->NameMap(i)==NAME_None || Index==INDEX_NONE )
+				{
+					Linker->NameMap.Add();
+					Linker->NameMap.Last() = Linker->NameMap(i);
+				}
+				else Exchange( Linker->NameMap(i), Linker->NameMap(Index) );
+				Linker->NameMap(i) = Conform->NameMap(i);
+			}
+#if DO_GUARD_SLOW
+			for( i=0; i<Conform->NameMap.Num(); i++ )
+				check(Linker->NameMap(i)==Conform->NameMap(i));
+			for( i=0; i<Orig.Num(); i++ )
+				check(Linker->NameMap.FindItemIndex(Orig(i))!=INDEX_NONE);
+#endif
+			FirstSort = Conform->NameMap.Num();
+		}
+		UfrontStableSort( &Linker->NameMap(FirstSort), Linker->NameMap.Num()-FirstSort, sizeof(Linker->NameMap(0)), LinkerNameSort );
 		unguard;
 
 		// Save names.
 		guard(SaveNames);
+		Linker->Summary.NameCount = Linker->NameMap.Num();
 		for( INT i=0; i<Linker->NameMap.Num(); i++ )
 		{
 			*Linker << *FName::GetEntry( Linker->NameMap(i).GetIndex() );
@@ -2402,57 +2836,93 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 		for( FObjectIterator It; It; ++It )
 			if( It->GetFlags() & RF_TagExp )
 				new( Linker->ExportMap )FObjectExport( *It );
-		Linker->Summary.ExportCount = Linker->ExportMap.Num();
 		unguard;
 
 		// Sort exports by usage count.
 		guard(SortExports);
-		UfrontStableSort( &Linker->ExportMap(0), Linker->ExportMap.Num(), sizeof(Linker->ExportMap(0)), LinkerExportSort );
+		INT FirstSort = 0;
+		if( Conform )
+		{
+			TArray<FObjectExport> Orig = Linker->ExportMap;
+			Linker->ExportMap.Empty( Linker->ExportMap.Num() );
+			TArray<BYTE> Used; Used.AddZeroed( Orig.Num() );
+			TMap<FString,INT> Map;
+			{for( INT i=0; i<Orig.Num(); i++ )
+				Map.Set( Orig(i)._Object->GetFullName(), i );}
+			{for( INT i=0; i<Conform->ExportMap.Num(); i++ )
+			{
+				INT* Find = Map.Find( Conform->GetExportFullName(i,Linker->LinkerRoot->GetPathName()) );
+				if( Find )
+				{
+					new(Linker->ExportMap)FObjectExport( Orig(*Find) );
+					check(Linker->ExportMap.Last()._Object == Orig(*Find)._Object);
+					Used( *Find ) = 1;
+				}
+				else new(Linker->ExportMap)FObjectExport( NULL );
+			}}
+			FirstSort = Conform->ExportMap.Num();
+			{for( INT i=0; i<Used.Num(); i++ )
+				if( !Used(i) )
+					new(Linker->ExportMap)FObjectExport( Orig(i) );}
+#if DO_GUARD_SLOW
+			{for( INT i=0; i<Orig.Num(); i++ )
+			{
+				for( INT j=0; j<Linker->ExportMap.Num(); j++ )
+					if( Linker->ExportMap(j)._Object == Orig(i)._Object )
+						break;
+				check(j<Linker->ExportMap.Num());
+			}}
+#endif
+		}
+		UfrontStableSort( &Linker->ExportMap(FirstSort), Linker->ExportMap.Num()-FirstSort, sizeof(Linker->ExportMap(0)), LinkerExportSort );
+		Linker->Summary.ExportCount = Linker->ExportMap.Num();
 		unguard;
 
 		// Set linker reverse mappings.
 		guard(SetLinkerMappings);
-		INT i;
-		for( i=0; i<Linker->ExportMap.Num(); i++ )
-			Linker->ObjectIndices(Linker->ExportMap(i)._Object->GetIndex()) = i+1;
-		for( i=0; i<Linker->ImportMap.Num(); i++ )
-			Linker->ObjectIndices(Linker->ImportMap(i).Object->GetIndex()) = -i-1;
+		{for( INT i=0; i<Linker->ExportMap.Num(); i++ )
+			if( Linker->ExportMap(i)._Object )
+				Linker->ObjectIndices(Linker->ExportMap(i)._Object->GetIndex()) = i+1;}
+		{for( INT i=0; i<Linker->ImportMap.Num(); i++ )
+			Linker->ObjectIndices(Linker->ImportMap(i).XObject->GetIndex()) = -i-1;}
 		unguard;
 
 		// Save exports.
-		guard(SetExportIndices);
+		guard(SaveExports);
 		for( INT i=0; i<Linker->ExportMap.Num(); i++ )
 		{
 			FObjectExport& Export = Linker->ExportMap(i);
-
-			// Set class index.
-			if( !Export._Object->IsA(UClass::StaticClass) )
+			if( Export._Object )
 			{
-				Export.ClassIndex = Linker->ObjectIndices(Export._Object->GetClass()->GetIndex());
-				check(Export.ClassIndex!=0);
-			}
-			if( Export._Object->IsA(UStruct::StaticClass) )
-			{
-				UStruct* Struct = (UStruct*)Export._Object;
-				if( Struct->SuperField )
+				// Set class index.
+				if( !Export._Object->IsA(UClass::StaticClass()) )
 				{
-					Export.ParentIndex = Linker->ObjectIndices(Struct->SuperField->GetIndex());
-					check(Export.ParentIndex!=0);
+					Export.ClassIndex = Linker->ObjectIndices(Export._Object->GetClass()->GetIndex());
+					check(Export.ClassIndex!=0);
 				}
-			}
+				if( Export._Object->IsA(UStruct::StaticClass()) )
+				{
+					UStruct* Struct = (UStruct*)Export._Object;
+					if( Struct->SuperField )
+					{
+						Export.SuperIndex = Linker->ObjectIndices(Struct->SuperField->GetIndex());
+						check(Export.SuperIndex!=0);
+					}
+				}
 
-			// Set package index.
-			if( Export._Object->GetParent() != InParent )
-			{
-				check(Export._Object->GetParent()->IsIn(InParent));
-				Export.PackageIndex = Linker->ObjectIndices(Export._Object->GetParent()->GetIndex());
-				check(Export.PackageIndex>0);
-			}
+				// Set package index.
+				if( Export._Object->GetOuter() != InOuter )
+				{
+					check(Export._Object->GetOuter()->IsIn(InOuter));
+					Export.PackageIndex = Linker->ObjectIndices(Export._Object->GetOuter()->GetIndex());
+					check(Export.PackageIndex>0);
+				}
 
-			// Save it.
-			Export.SerialOffset = Linker->Tell();
-			Export._Object->Serialize( *Linker );
-			Export.SerialSize = Linker->Tell() - Linker->ExportMap(i).SerialOffset;
+				// Save it.
+				Export.SerialOffset = Linker->Tell();
+				Export._Object->Serialize( *Linker );
+				Export.SerialSize = Linker->Tell() - Linker->ExportMap(i).SerialOffset;
+			}
 		}
 		unguard;
 
@@ -2464,10 +2934,10 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 			FObjectImport& Import = Linker->ImportMap( i );
 
 			// Set the package index.
-			if( Import.Object->GetParent() )
+			if( Import.XObject->GetOuter() )
 			{
-				check(!Import.Object->GetParent()->IsIn(InParent));
-				Import.PackageIndex = Linker->ObjectIndices(Import.Object->GetParent()->GetIndex());
+				check(!Import.XObject->GetOuter()->IsIn(InOuter));
+				Import.PackageIndex = Linker->ObjectIndices(Import.XObject->GetOuter()->GetIndex());
 				check(Import.PackageIndex<0);
 			}
 
@@ -2485,39 +2955,35 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 
 		// Rewrite updated file summary.
 		guard(RewriteSummary);
-		GSystem->StatusUpdatef( 0, 0, "%s", LocalizeProgress("Closing") );
+		GWarn->StatusUpdatef( 0, 0, TEXT("%s"), LocalizeProgress("Closing") );
+		Linker->Summary.Generations.Last().ExportCount = Linker->Summary.ExportCount;
+		Linker->Summary.Generations.Last().NameCount   = Linker->Summary.NameCount;
 		Linker->Seek(0);
 		*Linker << Linker->Summary;
 		unguard;
 
 		Success = 1;
 	}
-	catch( char* Error )
+	catch( const TCHAR* Msg )
 	{
-		// Close and delete the temporary file.
-		if( Linker )
-			Linker->Close();
-		appUnlink( TempFilename );
-		if( NoWarn )
-			debugf( NAME_Warning, LocalizeError("FailedSaveFile"), Filename, Error );
-		else
-			GSystem->Warnf( "%s", Error );
+		// Delete the temporary file.
+		GFileManager->Delete( TempFilename );
+		Error->Logf( NAME_Warning, TEXT("%s"), Msg );
 	}
 	if( Linker )
 	{
-		// Explicit close just in case.
-		Linker->Close();
 		delete Linker;
 	}
-	uunclock(Time); debugf(NAME_Log,"Save=%f",GSecondsPerCycle*1000*Time);
+	unclock(Time);
+	debugf( NAME_Log, TEXT("Save=%f"), GSecondsPerCycle*1000*Time );
 	if( Success )
 	{
 		// Move the temporary file.
-		debugf( NAME_Log, "Moving '%s' to '%s'", TempFilename, Filename );
-		if( !appMoveFile( TempFilename, Filename ) )
+		debugf( NAME_Log, TEXT("Moving '%s' to '%s'"), TempFilename, Filename );
+		if( !GFileManager->Move( Filename, TempFilename ) )
 		{
-			appUnlink( TempFilename );
-			GSystem->Warnf( LocalizeError("SaveWarning"), Filename );
+			GFileManager->Delete( TempFilename );
+			GWarn->Logf( LocalizeError("SaveWarning"), Filename );
 			Success = 0;
 		}
 	}
@@ -2526,27 +2992,51 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 }
 
 /*-----------------------------------------------------------------------------
-	FObjectManager misc.
+	Misc.
 -----------------------------------------------------------------------------*/
+
+//
+// Return whether statics are initialized.
+//
+UBOOL UObject::GetInitialized()
+{
+	return UObject::GObjInitialized;
+}
+
+//
+// Return the static transient package.
+//
+UPackage* UObject::GetTransientPackage()
+{
+	return UObject::GObjTransientPkg;
+}
+
+//
+// Return the ith loader.
+//
+ULinkerLoad* UObject::GetLoader( INT i )
+{
+	return (ULinkerLoad*)GObjLoaders(i);
+}
 
 //
 // Add an object to the root array. This prevents the object and all
 // its descendents from being deleted during garbage collection.
 //
-void FObjectManager::AddToRoot( UObject* Obj )
+void UObject::AddToRoot()
 {
-	guard(FObjectManager::AddToRoot);
-	Root.AddItem( Obj );
+	guard(UObject::AddToRoot);
+	GObjRoot.AddItem( this );
 	unguard;
 }
 
 //
 // Remove an object from the root array.
 //
-void FObjectManager::RemoveFromRoot( UObject* Obj )
+void UObject::RemoveFromRoot()
 {
-	guard(FObjectManager::RemoveFromRoot);
-	Root.RemoveItem( Obj );
+	guard(UObject::RemoveFromRoot);
+	GObjRoot.RemoveItem( this );
 	unguard;
 }
 
@@ -2558,19 +3048,17 @@ void FObjectManager::RemoveFromRoot( UObject* Obj )
 // Create a unique name by combining a base name and an arbitrary number string.  
 // The object name returned is guaranteed not to exist.
 //
-FName FObjectManager::MakeUniqueObjectName( UObject* Parent, UClass* Class )
+FName UObject::MakeUniqueObjectName( UObject* Parent, UClass* Class )
 {
-	guard(FObjectManager::MakeUniqueObjectName);
-	//DWORD Time=0; uclock(Time);
+	guard(UObject::MakeUniqueObjectName);
 	check(Class);
 
-	char NewBase[NAME_SIZE], Result[NAME_SIZE];
-	char TempIntStr[NAME_SIZE];
-	FName ResultName;
+	TCHAR NewBase[NAME_SIZE], Result[NAME_SIZE];
+	TCHAR TempIntStr[NAME_SIZE];
 
 	// Make base name sans appended numbers.
 	appStrcpy( NewBase, Class->GetName() );
-	char* End = NewBase + appStrlen(NewBase);
+	TCHAR* End = NewBase + appStrlen(NewBase);
 	while( End>NewBase && appIsDigit(End[-1]) )
 		End--;
 	*End = 0;
@@ -2578,12 +3066,11 @@ FName FObjectManager::MakeUniqueObjectName( UObject* Parent, UClass* Class )
 	// Append numbers to base name.
 	do
 	{
-		appSprintf( TempIntStr, "%i", Class->ClassUnique++ );
+		appSprintf( TempIntStr, TEXT("%i"), Class->ClassUnique++ );
 		appStrncpy( Result, NewBase, NAME_SIZE-appStrlen(TempIntStr)-1 );
 		appStrcat( Result, TempIntStr );
-	} while( FindObject( NULL, Parent, Result ) );
+	} while( StaticFindObject( NULL, Parent, Result ) );
 
-	//uunclock(Time); debugf(NAME_Log,"MakeUniqueObjectName=%f",GSecondsPerCycle*1000*Time);
 	return Result;
 	unguard;
 }
@@ -2595,13 +3082,13 @@ FName FObjectManager::MakeUniqueObjectName( UObject* Parent, UClass* Class )
 //
 // Add an object to the hash table.
 //
-void FObjectManager::HashObject( UObject* Obj )
+void UObject::HashObject()
 {
-	guard(FObjectManager::HashObject);
+	guard(UObject::HashObject);
 
-	INT iHash      = Obj->GetHash();
-	Obj->HashNext  = ObjHash[iHash];
-	ObjHash[iHash] = Obj;
+	INT iHash       = GetObjectHash( Name, Outer ? Outer->GetIndex() : 0 );
+	HashNext        = GObjHash[iHash];
+	GObjHash[iHash] = this;
 
 	unguard;
 }
@@ -2609,16 +3096,15 @@ void FObjectManager::HashObject( UObject* Obj )
 //
 // Remove an object from the hash table.
 //
-void FObjectManager::UnhashObject( UObject* Obj )
+void UObject::UnhashObject( INT OuterIndex )
 {
-	guard(FObjectManager::UnhashObject);
-
-	INT       iHash   = Obj->GetHash();
-	UObject** Hash    = &ObjHash[iHash];
+	guard(UObject::UnhashObject);
+	INT       iHash   = GetObjectHash( Name, OuterIndex );
+	UObject** Hash    = &GObjHash[iHash];
 	INT       Removed = 0;
 	while( *Hash != NULL )
 	{
-		if( *Hash != Obj )
+		if( *Hash != this )
 		{
 			Hash = &(*Hash)->HashNext;
  		}
@@ -2630,7 +3116,6 @@ void FObjectManager::UnhashObject( UObject* Obj )
 	}
 	check(Removed!=0);
 	check(Removed==1);
-
 	unguard;
 }
 
@@ -2641,26 +3126,25 @@ void FObjectManager::UnhashObject( UObject* Obj )
 //
 // Add an object to the table.
 //
-void FObjectManager::AddObject( UObject* Obj, INT Index )
+void UObject::AddObject( INT InIndex )
 {
-	guard(FObjectManager::AddObject);
+	guard(UObject::AddObject);
 
 	// Find an available index.
-	if( Index==INDEX_NONE )
+	if( InIndex==INDEX_NONE )
 	{
-		if( Available.Num() )
+		if( GObjAvailable.Num() )
 		{
-			Index = Available( Available.Num()-1 );
-			check(Objects(Index)==NULL);
-			Available.Remove( Available.Num()-1 );
+			InIndex = GObjAvailable.Pop();
+			check(GObjObjects(InIndex)==NULL);
 		}
-		else Index = Objects.Add();
+		else InIndex = GObjObjects.Add();
 	}
 
 	// Add to global table.
-	Objects(Index)  = Obj;
-	Obj->Index      = Index;
-	HashObject( Obj );
+	GObjObjects(InIndex) = this;
+	Index = InIndex;
+	HashObject();
 
 	unguard;
 }
@@ -2670,59 +3154,99 @@ void FObjectManager::AddObject( UObject* Obj, INT Index )
 // If Name is NAME_None, tries to create an object with an arbitrary unique name.
 // No failure conditions.
 //
-UObject* FObjectManager::AllocateObject
+UObject* UObject::StaticAllocateObject
 (
 	UClass*			InClass,
-	UObject*		InParent,
+	UObject*		InOuter,
 	FName			InName,
 	DWORD			InFlags,
-	UObject*		InTemplate
+	UObject*		InTemplate,
+	FOutputDevice*	Error,
+	UObject*		Ptr
 )
 {
-	guard(FObjectManager::AllocateObject);
-	//DWORD Time=0; uclock(Time);
+	guard(UObject::StaticAllocateObject);
+	check(Error);
+	check(!InClass || InClass->ClassWithin);
+	check(!InClass || InClass->ClassConstructor);
 
-	check(InClass!=NULL);
-	if( !InParent && InClass!=UPackage::StaticClass )
-		appErrorf( LocalizeError("NotPackaged"), InClass->GetName(), *InName );
-
-	// Validation check.
+	// Validation checks.
+	if( !InClass )
+	{
+		Error->Logf( TEXT("Empty class for object %s"), *InName );
+		return NULL;
+	}
+	if( InClass->GetIndex()==INDEX_NONE && GObjRegisterCount==0 )
+	{
+		Error->Logf( TEXT("Unregistered class for %s"), *InName );
+		return NULL;
+	}
 	if( InClass->ClassFlags & CLASS_Abstract )
-		appErrorf( LocalizeError("Abstract"), *InName, InClass->GetName() );
+	{
+		Error->Logf( LocalizeError("Abstract"), *InName, InClass->GetName() );
+		return NULL;
+	}
+	if( !InOuter && InClass!=UPackage::StaticClass() )
+	{
+		Error->Logf( LocalizeError("NotPackaged"), InClass->GetName(), *InName );
+		return NULL;
+	}
+	if( InOuter && !InOuter->IsA(InClass->ClassWithin) )
+	{
+		Error->Logf( LocalizeError("NotWithin"), InClass->GetName(), *InName, InOuter->GetClass()->GetName(), InClass->ClassWithin->GetName() );
+		return NULL;
+	}
 
-	// Compose name.
-	if( InName==NAME_None )
-		InName = GObj.MakeUniqueObjectName( InParent, InClass );
+	// Compose name, if public and unnamed.
+	//if( InName==NAME_None && (InFlags&RF_Public) )
+	if( InName==NAME_None )//oldver?? what about compatibility matching of unnamed objects?
+		InName = MakeUniqueObjectName( InOuter, InClass );
+
+	// Check for name conflicts.
+	if( GCheckConflicts && InName!=NAME_None )
+		for( UObject* Hash=GObjHash[GetObjectHash(InName,InOuter?InOuter->GetIndex():0)]; Hash!=NULL; Hash=Hash->HashNext )
+			if
+			(	Hash->GetFName()==InName
+			&&	Hash->Outer==InOuter
+			&&	Hash->GetClass()!=InClass )
+				debugf( NAME_Log, TEXT("CONFLICT: %s - %s"), Hash->GetFullName(), InClass->GetName() );
 
 	// See if object already exists.
-	UObject* Obj  = FindObject( InClass, InParent, *InName );
-	INT Index     = INDEX_NONE;
-	INT ClassSize = 0;
-	void (*Constructor)(void*) = NULL;
-	DWORD ClassFlags = 0;
+	UObject* Obj                        = StaticFindObject( InClass, InOuter, *InName );//oldver: Should use NULL instead of InClass to prevent conflicts by name rather than name-class.
+	UClass*  Cls                        = Cast<UClass>( Obj );
+	INT      Index                      = INDEX_NONE;
+	UClass*  ClassWithin				= NULL;
+	DWORD    ClassFlags                 = 0;
+	void     (*ClassConstructor)(void*) = NULL;
 	if( !Obj )
 	{
 		// Create a new object.
-		Obj = (UObject *)appMalloc( InClass->GetPropertiesSize(), *InName );
+		Obj = Ptr ? Ptr : (UObject*)appMalloc( InClass->GetPropertiesSize(), *InName );
 	}
 	else
 	{
 		// Replace an existing object without affecting the original's address or index.
-		debugf( NAME_DevReplace, "Replacing %s", Obj->GetName() );
+		check(!Ptr || Ptr==Obj);
+		debugfSlow( NAME_DevReplace, TEXT("Replacing %s"), Obj->GetName() );
 
+		// Can only replace if class is identical.
 		if( Obj->GetClass() != InClass )
 			appErrorf( LocalizeError("NoReplace"), Obj->GetFullName(), InClass->GetName() );
 
+		// Remember flags, index, and native class info.
 		InFlags |= (Obj->GetFlags() & RF_Keep);
-		if( Obj->IsA( UClass::StaticClass ) )
+		Index    = Obj->Index;
+		if( Cls )
 		{
-			Constructor = ((UClass*)Obj)->Constructor;
-			ClassFlags  = ((UClass*)Obj)->ClassFlags & CLASS_Abstract;
+			ClassWithin		 = Cls->ClassWithin;
+			ClassFlags       = Cls->ClassFlags & CLASS_Abstract;
+			ClassConstructor = Cls->ClassConstructor;
 		}
-		Index = Obj->Index;
+
+		// Destroy the object.
 		Obj->~UObject();
-		if( Available.Num() && Available(Available.Num()-1)==Index )
-			Available.Remove(Available.Num()-1);
+		check(GObjAvailable.Num() && GObjAvailable.Last()==Index);
+		GObjAvailable.Pop();
 	}
 
 	// If class is transient, objects must be transient.
@@ -2730,95 +3254,107 @@ UObject* FObjectManager::AllocateObject
 		InFlags |= RF_Transient;
 
 	// Set the base properties.
-	guard(InitBase);
-	Obj->Name			 = InName;
-	Obj->Parent			 = InParent;
-	Obj->Class			 = InClass;
-	Obj->ObjectFlags	 = InFlags;
-	Obj->LinkerIndex	 = INDEX_NONE;
-	Obj->Linker			 = NULL;
 	Obj->Index			 = INDEX_NONE;
 	Obj->HashNext		 = NULL;
-	unguard;
+	Obj->StateFrame       = NULL;
+	Obj->_Linker		 = NULL;
+	Obj->_LinkerIndex	 = INDEX_NONE;
+	Obj->Outer			 = InOuter;
+	Obj->ObjectFlags	 = InFlags;
+	Obj->Name			 = InName;
+	Obj->Class			 = InClass;
 
 	// Init the properties.
-	guard(CallInitProperties);
-	GObj.InitProperties
-	(
-		InClass,
-		(BYTE*)Obj,
-		InClass!=UClass::StaticClass ? InClass->GetPropertiesSize() : sizeof(UClass),
-		InClass,
-		(BYTE*)InTemplate,
-		InClass->GetPropertiesSize()
-	);
-	unguard;
+	InitProperties( (BYTE*)Obj, InClass->GetPropertiesSize(), InClass, (BYTE*)InTemplate, InClass->GetPropertiesSize() );
 
 	// Add to global table.
-	AddObject( Obj, Index );
+	Obj->AddObject( Index );
+	check(Obj->IsValid());
 
-	// Restore class information.
-	if( Obj->IsA( UClass::StaticClass ) )
+	// If config is per-object, load it.
+	if( InClass->ClassFlags & CLASS_PerObjectConfig )
 	{
-		((UClass*)Obj)->Constructor  = Constructor;
-		((UClass*)Obj)->ClassFlags  |= ClassFlags;
+		Obj->LoadConfig();
+		Obj->LoadLocalized();
+	}
+
+	// Restore class information if replacing native class.
+	if( Cls )
+	{
+		Cls->ClassWithin	   = ClassWithin;
+		Cls->ClassFlags       |= ClassFlags;
+		Cls->ClassConstructor  = ClassConstructor;
 	}
 
 	// Success.
-	//uunclock(Time); debugf(NAME_Log,"AllocateObject=%f",GSecondsPerCycle*1000*Time);
 	return Obj;
-	unguardf(( "(%s %s)", InClass ? InClass->GetName() : "NULL", *InName ));
+	unguardf(( TEXT("(%s %s)"), InClass ? InClass->GetName() : TEXT("NULL"), *InName ));
 }
 
 //
 // Construct an object.
 //
-UObject* FObjectManager::ConstructObject
+UObject* UObject::StaticConstructObject
 (
 	UClass*			InClass,
-	UObject*		InParent,
+	UObject*		InOuter,
 	FName			InName,
 	DWORD			InFlags,
-	UObject*		InTemplate
+	UObject*		InTemplate,
+	FOutputDevice*	Error
 )
 {
-	guard(FObjectManager::ConstructObject);
-	//DWORD Time=0; uclock(Time);
+	guard(UObject::StaticConstructObject);
+	check(Error);
 
-	if( GCheckConflicts )
-		for( UObject* Hash=ObjHash[InName.GetIndex() & (ARRAY_COUNT(ObjHash)-1)]; Hash!=NULL; Hash=Hash->HashNext )
-			if
-			(	Hash->GetFName()==InName
-			&&	Hash->Parent==InParent
-			&&	Hash->GetClass()!=InClass )
-				debugf(NAME_Log,"CONFLICT: %s - %s",Hash->GetFullName(),InClass->GetName());
-
-	// Allocate the object.
-	UObject* Result = AllocateObject( InClass, InParent, InName, InFlags, InTemplate );
-	
-	// Call the default constructor.
-	guard(InternalConstructor);
-	if( !InClass->Constructor )
-		appErrorf( "Class %s missing C++ constructor", InClass->GetPathName() );
-	(*InClass->Constructor)( Result );
-	unguard;
-
-	// If autoconfigurable but not scripted, load configuration.
-	if( InClass->GetFlags() & RF_Intrinsic )
+	// Allocate the object, then run its C++ constructor, as retail does, for every class.
+	UObject* Result = StaticAllocateObject( InClass, InOuter, InName, InFlags, InTemplate, Error );
+	if( Result )
 	{
-		check(Result->GetClass());
-		Result->LoadConfig( NAME_Config );
-		Result->LoadConfig( NAME_Localized );
+		// Safety net: DECLARE_CLASS default-initialises, but a constructor that wipes the UObject header
+		// (Class went NULL) of a native CLASS_Config class gets the whole header back and re-loads its config.
+		INT      SavedIndex = Result->Index;
+		UClass*  SavedClass = Result->Class;
+		UObject* SavedOuter = Result->Outer;
+		FName    SavedName  = Result->Name;
+		DWORD    SavedFlags = Result->ObjectFlags;
+		(*InClass->ClassConstructor)( Result );
+		if( Result->Class==NULL && (InClass->GetFlags() & RF_Native) && (InClass->ClassFlags & CLASS_Config) )
+		{
+			Result->Index       = SavedIndex;
+			Result->Class       = SavedClass;
+			Result->Outer       = SavedOuter;
+			Result->Name        = SavedName;
+			Result->ObjectFlags = SavedFlags;
+			Result->LoadConfig();
+		}
 	}
-
-	//uunclock(Time); debugf(NAME_Log,"ConstructObject=%f",GSecondsPerCycle*1000);
 	return Result;
 	unguard;
 }
-
 /*-----------------------------------------------------------------------------
    Garbage collection.
 -----------------------------------------------------------------------------*/
+
+//
+// Serialize the global root set to an archive.
+//
+void UObject::SerializeRootSet( FArchive& Ar, DWORD KeepFlags, DWORD RequiredFlags )
+{
+	guard(UObject::SerializeRootSet);
+	Ar << GObjRoot;
+	for( FObjectIterator It; It; ++It )
+	{
+		if
+		(	(It->GetFlags() & KeepFlags)
+		&&	(It->GetFlags()&RequiredFlags)==RequiredFlags )
+		{
+			UObject* Obj = *It;
+			Ar << Obj;
+		}
+	}
+	unguard;
+}
 
 //
 // Archive for finding unused objects.
@@ -2826,11 +3362,17 @@ UObject* FObjectManager::ConstructObject
 class FArchiveTagUsed : public FArchive
 {
 public:
+	// Iterative, not recursive: recursing into `Obj->Serialize( *this )` from `operator<<` makes the C++ stack
+	// as deep as the object graph (a field's `Next` chain becomes recursion), which overflows a web worker's
+	// stack. Claimed objects go to a worklist drained after the root set; reachability is order-independent,
+	// so the same set is marked (only `Context` in the debugSlow "referenced by" line is less precise).
+	TArray<UObject*> Worklist;
+
 	FArchiveTagUsed()
 	: Context( NULL )
-	, Walking( 0 )
 	{
 		guard(FArchiveTagUsed::FArchiveTagUsed);
+		GGarbageRefCount=0;
 
 		// Tag all objects as unreachable.
 		for( FObjectIterator It; It; ++It )
@@ -2843,155 +3385,128 @@ public:
 
 		unguard;
 	}
-	void Tag( DWORD KeepFlags )
-	{
-		guard(FArchiveTagUsed::Tag);
 
-		// Tag all root objects' references.
-		*this << GObj.Root;
-		for( FObjectIterator It; It; ++It )
+	// Process all deferred objects iteratively instead of recursively. Callers must invoke this after
+	// seeding the roots with SerializeRootSet — without it nothing past the root set is ever marked
+	// reachable, and the next PurgeGarbage would delete the live world.
+	void DrainWorklist()
+	{
+		guard(FArchiveTagUsed::DrainWorklist);
+		while( Worklist.Num() )
 		{
-			if( (It->GetFlags()&KeepFlags) && (It->GetFlags()&RF_TagGarbage) )
+			UObject* Obj = Worklist( Worklist.Num()-1 );
+			Worklist.Remove( Worklist.Num()-1 );
+
+			if( Obj->GetFlags() & RF_TagGarbage )
 			{
-				UObject* Obj = *It;
-				*this << Obj;
+				UObject* OriginalContext = Context;
+				Context = Obj;
+				Obj->Serialize( *this );
+				if( !(Obj->GetFlags() & RF_DebugSerialize) )
+					appErrorf( TEXT("%s failed to route Serialize"), Obj->GetFullName() );
+				Context = OriginalContext;
+			}
+			else
+			{
+				// For debugging.
+				debugfSlow( NAME_Log, TEXT("%s is referenced by %s"), Obj->GetFullName(), Context ? Context->GetFullName() : NULL );
 			}
 		}
 		unguard;
 	}
 private:
-	// A reference still to visit, and the object whose Serialize found it.
-	struct FPendingRef
-	{
-		UObject* Obj;
-		UObject* Referencer;
-	};
 	FArchive& operator<<( UObject*& Obj )
 	{
-		guard(FArchiveTagUsed<<Obj);
+		guardSlow(FArchiveTagUsed<<Obj);
+		GGarbageRefCount++;
 
+#if DO_GUARD_SLOW
 		guard(CheckValid);
 		if( Obj )
 			check(Obj->IsValid());
 		unguard;
-
-		// The visit is deferred to Walk, which keeps the stack flat however long the reference chains are.
-		if( Obj && (Obj->GetFlags() & RF_Unreachable) )
+#endif
+		if( Obj && (Obj->GetFlags() & RF_EliminateObject) )
 		{
-			FPendingRef& Ref = Pending(Pending.Add());
-			Ref.Obj        = Obj;
-			Ref.Referencer = Context;
-			if( !Walking )
-				Walk();
+			// Dereference it.
+			Obj = NULL;
 		}
-
-		return *this;
-		unguard;
-	}
-	// Depth-first walk with an explicit stack: the references an object's Serialize finds are visited next, the
-	// first one found first, so objects are claimed, serialized and reported in the order of a recursive walk.
-	void Walk()
-	{
-		guard(FArchiveTagUsed::Walk);
-		Walking = 1;
-		UObject* OriginalContext = Context;
-		while( Pending.Num() )
+		else if( Obj && (Obj->GetFlags() & RF_Unreachable) )
 		{
-			FPendingRef Ref = Pending(Pending.Num()-1);
-			Pending.Remove( Pending.Num()-1 );
-			UObject* Obj = Ref.Obj;
-			if( !(Obj->GetFlags() & RF_Unreachable) )
-				continue;
-
-			// Only recurse the first time object is claimed.
+			// Only claim the object the first time; the traversal itself is deferred.
 			guard(TestReach);
 			Obj->ClearFlags( RF_Unreachable | RF_DebugSerialize );
 
-			// Recurse.
-			if( Obj->GetFlags() & RF_TagGarbage )
-			{
-				// Recurse down the object graph.
-				INT First = Pending.Num();
-				Context = Obj;
-				Obj->Serialize( *this );
-				if( !(Obj->GetFlags() & RF_DebugSerialize) )
-					appErrorf( "%s failed to route Serialize", Obj->GetFullName() );
-				ReversePushed( Pending, First );
-			}
-			else
-			{
-				// For debugging.
-				debugf( NAME_Log, "%s is referenced by %s", Obj->GetFullName(), Ref.Referencer ? Ref.Referencer->GetFullName() : NULL );
-			}
-			unguardf(( "(%s)", Obj->GetFullName() ));
+			// Defer to the worklist instead of recursing down the object graph.
+			Worklist.AddItem( Obj );
+			unguardf(( TEXT("(%s)"), Obj->GetFullName() ));
 		}
-		Context = OriginalContext;
-		Walking = 0;
-		unguard;
+		return *this;
+		unguardSlow;
 	}
 	FArchive& operator<<( FName& Name )
 	{
-		guard(FArchiveTagUsed::Name);
+		guardSlow(FArchiveTagUsed::Name);
 
 		Name.ClearFlags( RF_Unreachable );
 
 		return *this;
-		unguard;
+		unguardSlow;
 	}
 	UObject* Context;
-	TArray<FPendingRef> Pending;
-	UBOOL Walking;
 };
 
 //
 // Purge garbage.
 //
-void FObjectManager::PurgeGarbage( FOutputDevice* Out )
+void UObject::PurgeGarbage()
 {
-	guard(FObjectManager::PurgeGarbage);
+	guard(UObject::PurgeGarbage);
+	INT CountBefore=0, CountPurged=0;
 	if( GNoGC )
 	{
-		debugf( NAME_Log, "Not purging garbage" );
+		debugf( NAME_Log, TEXT("Not purging garbage") );
 		return;
 	}
-	debugf( NAME_Log, "Purging garbage" );
+	debugf( NAME_Log, TEXT("Purging garbage") );
 
 	// Dispatch all Destroy messages.
 	guard(DispatchDestroys);
-	for( INT i=0; i<Objects.Num(); i++ )
+	for( INT i=0; i<GObjObjects.Num(); i++ )
 	{
 		guard(DispatchDestroy);
+		CountBefore += (GObjObjects(i)!=NULL);
 		if
-		(	Objects(i)
-		&&	(Objects(i)->GetFlags() & RF_Unreachable)
-		&& !(Objects(i)->GetFlags() & RF_Intrinsic) )
+		(	GObjObjects(i)
+		&&	(GObjObjects(i)->GetFlags() & RF_Unreachable)
+		&&  (!(GObjObjects(i)->GetFlags() & RF_Native) || GExitPurge) )
 		{
-			if( Out )
-				Out->Logf( NAME_DevGarbage, "Garbage collected object %i: %s", i, Objects(i)->GetFullName() );
-			Objects(i)->ConditionalDestroy();
-			if( !(Objects(i)->GetFlags()&RF_DebugDestroy) )
-				appErrorf( "%s failed to route Destroy", Objects(i)->GetFullName() );
+			debugfSlow( NAME_DevGarbage, TEXT("Garbage collected object %i: %s"), i, GObjObjects(i)->GetFullName() );
+			GObjObjects(i)->ConditionalDestroy();
+			CountPurged++;
 		}
-		unguardf(( "(%i: %s)", i, Objects(i)->GetFullName() ));
+		unguardf(( TEXT("(%i: %s)"), i, GObjObjects(i)->GetFullName() ));
 	}
 	unguard;
 
 	// Purge all unreachable objects.
 	//warning: Can't use FObjectIterator here because classes may be destroyed before objects.
+	FName DeleteName=NAME_None;
 	guard(DeleteGarbage);
-	for( INT i=0; i<Objects.Num(); i++ )
+	for( INT i=0; i<GObjObjects.Num(); i++ )
 	{
 		guard(DeleteObject);
 		if
-		(	Objects(i)
-		&&	(Objects(i)->GetFlags() & RF_Unreachable) 
-		&& !(Objects(i)->GetFlags() & RF_Intrinsic) )
+		(	GObjObjects(i)
+		&&	(GObjObjects(i)->GetFlags() & RF_Unreachable) 
+		&& !(GObjObjects(i)->GetFlags() & RF_Native) )
 		{
-			delete Objects(i);
+			DeleteName = GObjObjects(i)->GetFName();
+			delete GObjObjects(i);
 		}
-		unguardf(( "(%i)", i ));
+		unguardf(( TEXT("(%i)"), i ));
 	}
-	unguard;
+	unguardf(( TEXT("(%s)"), *DeleteName ));
 
 	// Purge all unreachable names.
 	guard(Names);
@@ -3001,32 +3516,33 @@ void FObjectManager::PurgeGarbage( FOutputDevice* Out )
 		if
 		(	(Name)
 		&&	(Name->Flags & RF_Unreachable)
-		&& !(Name->Flags & RF_Intrinsic  ) )
+		&& !(Name->Flags & RF_Native     ) )
 		{
-			if( Out )
-				Out->Logf( NAME_DevGarbage, "Garbage collected name %i: %s", i, Name->Name );
+			debugfSlow( NAME_DevGarbage, TEXT("Garbage collected name %i: %s"), i, Name->Name );
 			FName::DeleteEntry(i);
 		}
 	}
 	unguard;
 
+	debugf(TEXT("Garbage: objects: %i->%i; refs: %i"),CountBefore,CountBefore-CountPurged,GGarbageRefCount);
 	unguard;
 }
 
 //
 // Delete all unreferenced objects.
 //
-void FObjectManager::CollectGarbage( FOutputDevice* Out, DWORD KeepFlags )
+void UObject::CollectGarbage( DWORD KeepFlags )
 {
-	guard(FObjectManager::CollectGarbage);
-	debugf( NAME_Log, "Collecting garbage" );
+	guard(UObject::CollectGarbage);
+	debugf( NAME_Log, TEXT("Collecting garbage") );
 
 	// Tag and purge garbage.
 	FArchiveTagUsed TagUsedAr;
-	TagUsedAr.Tag( KeepFlags );
+	SerializeRootSet( TagUsedAr, KeepFlags, RF_TagGarbage );
+	TagUsedAr.DrainWorklist();
 
 	// Purge it.
-	PurgeGarbage( Out );
+	PurgeGarbage();
 
 	unguard;
 }
@@ -3035,9 +3551,9 @@ void FObjectManager::CollectGarbage( FOutputDevice* Out, DWORD KeepFlags )
 // Returns whether an object is referenced, not counting the
 // one reference at Obj. No side effects.
 //
-UBOOL FObjectManager::IsReferenced( UObject*& Obj, DWORD KeepFlags, UBOOL IgnoreReference )
+UBOOL UObject::IsReferenced( UObject*& Obj, DWORD KeepFlags, UBOOL IgnoreReference )
 {
-	guard(FObjectManager::RefCount);
+	guard(UObject::RefCount);
 
 	// Remember it.
 	UObject* OriginalObj = Obj;
@@ -3047,7 +3563,8 @@ UBOOL FObjectManager::IsReferenced( UObject*& Obj, DWORD KeepFlags, UBOOL Ignore
 	// Tag all garbage.
 	FArchiveTagUsed TagUsedAr;
 	OriginalObj->ClearFlags( RF_TagGarbage );
-	TagUsedAr.Tag( KeepFlags );
+	SerializeRootSet( TagUsedAr, KeepFlags, RF_TagGarbage );
+	TagUsedAr.DrainWorklist();
 
 	// Stick the reference back.
 	Obj = OriginalObj;
@@ -3060,12 +3577,12 @@ UBOOL FObjectManager::IsReferenced( UObject*& Obj, DWORD KeepFlags, UBOOL Ignore
 //
 // Attempt to delete an object. Only succeeds if unreferenced.
 //
-UBOOL FObjectManager::AttemptDelete( UObject*& Obj, DWORD KeepFlags, UBOOL IgnoreReference )
+UBOOL UObject::AttemptDelete( UObject*& Obj, DWORD KeepFlags, UBOOL IgnoreReference )
 {
-	guard(FObjectManager::AttemptDelete);
-	if( !(Obj->GetFlags() & RF_Intrinsic) && !IsReferenced( Obj, KeepFlags, IgnoreReference ) )
+	guard(UObject::AttemptDelete);
+	if( !(Obj->GetFlags() & RF_Native) && !IsReferenced( Obj, KeepFlags, IgnoreReference ) )
 	{
-		PurgeGarbage( GSystem );
+		PurgeGarbage();
 		return 1;
 	}
 	else return 0;
@@ -3079,154 +3596,150 @@ UBOOL FObjectManager::AttemptDelete( UObject*& Obj, DWORD KeepFlags, UBOOL Ignor
 //
 // Import an object from a file.
 //
-UObject* FObjectManager::ImportObjectFromFile
-(
-	UClass*				Class,
-	UObject*			InParent,
-	FName				Name,
-	const char*			Filename,
-	FFeedbackContext*	Warn
-)
+void UObject::ParseParms( const TCHAR* Parms )
 {
-	guard(FObjectManager::ImportObjectFromFile);
-
-	// Open for reading.
-	debugf( NAME_Log, "Importing file: %s", Filename );
-	FILE* File = appFopen( Filename, "rb" );
-	if( File == NULL )
+	guard(ParseObjectParms);
+	if( !Parms )
+		return;
+	for( TFieldIterator<UProperty> It(GetClass()); It; ++It )
 	{
-		Warn->Warnf( LocalizeError("NoFindImport"), Filename );
-		return NULL;
-	}
-
-	// Get size and allocate data.
-	TArray<char> Data;
-	appFseek( File, 0, USEEK_END );
-	Data.Add( appFtell(File) );
-	appFseek( File, 0, USEEK_SET );
-	INT Count = appFread( &Data(0), 1, Data.Num(), File );
-	appFclose( File );
-	if( Count!=Data.Num() )
-	{
-		Warn->Warnf( LocalizeError("ReadFileFailed"), Filename );
-		return NULL;
-	}
-
-	// In case importing text, make sure it's null-terminated.
-	Data.AddItem(0);
-
-	// Find class factory.
-	for( TObjectIterator<UFactory> It; It; ++It )
-	{
-		if( It->SupportedClass==Class )
+		if( It->GetOuter()!=UObject::StaticClass() )
 		{
-			const char* Buffer = &Data(0);
-			UObject* Result = It->Create( Class, InParent, Name, NULL, appFExt(Filename), Buffer, Buffer+Count, GSystem );
-			if( Result )
-			{
-				check(Result->IsA(Class));
-				return Result;
-			}
+			FString Value;
+			if( Parse(Parms,*(FString(It->GetName())+TEXT("=")),Value) )
+				It->ImportText( *Value, (BYTE*)this + It->Offset, PPF_Localized );
 		}
 	}
-
-	// No importer found.
-	return NULL;
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	FObjectManager driver support.
+	Driver support.
 -----------------------------------------------------------------------------*/
 
-static char CachedLanguage[32]="";
-static TArray<FPreferencesInfo> AllPreferences;
-static TArray<FRegistryObjectInfo> AllDrivers;
-void CacheDrivers( UBOOL ForceRefresh )
+// The order Windows' FindFirstFile lists files in (NTFS: names compared code unit by code unit after
+// upper-casing); readdir() order is the file system's. Reading a localization file creates the FNames of its
+// sections and keys, so the order fixes their indices, which decide the order a `ucc make` save appends them.
+static INT UfrontCompareNTFS( const FString& A, const FString& B )
 {
-	guard(CacheDrivers);
-	char Buffer[32767];
-	if( ForceRefresh || appStricmp(CachedLanguage,GetLanguage())!=0 )
+	const TCHAR* a = *A;
+	const TCHAR* b = *B;
+	for( ; ; a++, b++ )
 	{
-		INT i;
-		appStrcpy( CachedLanguage, GetLanguage() );
-		AllPreferences.Empty();
-		AllDrivers.Empty();
-		for( i=0; i<ARRAY_COUNT(GSys->Paths); i++ )
+		BYTE ca = (BYTE)appToUpper(*a), cb = (BYTE)appToUpper(*b);
+		if( ca!=cb )
+			return ca<cb ? -1 : 1;
+		if( !ca )
+			return 0;
+	}
+}
+static void UfrontSortLikeNTFS( TArray<FString>& Files )
+{
+	for( INT i=1; i<Files.Num(); i++ )
+		for( INT j=i; j>0 && UfrontCompareNTFS(Files(j-1),Files(j))>0; j-- )
+			Exchange( Files(j-1), Files(j) );
+}
+
+//
+// Cache a list of globally registered objects into memory.
+//
+void UObject::CacheDrivers( UBOOL ForceRefresh )
+{
+	guard(UObject::CacheDrivers);
+#ifdef PLATFORM_DREAMCAST
+	TCHAR Buffer[8192];
+#else
+	TCHAR Buffer[32767];
+#endif
+	if( ForceRefresh || appStricmp(GObjCachedLanguage,UObject::GetLanguage())!=0 )
+	{
+		appStrcpy( GObjCachedLanguage, UObject::GetLanguage() );
+		GObjPreferences.Empty();
+		GObjDrivers.Empty();
+		{for( INT i=0; i<GSys->Paths.Num(); i++ )
 		{
-			if( GSys->Paths[i] )
+			// The .int files of the path entry's folder, under the base directory (paths as strings, of any length).
+			INT Wildcard = GSys->Paths(i).InStr( TEXT("*.") );
+			if( Wildcard >= 0 )
 			{
-				// The .int files of the path entry's folder, under the base directory (paths as strings, of any length).
-				FString Folder( PATH(GSys->Paths[i]) );
-				const char* Wildcard = appStrstr( *Folder, "*." );
-				if( Wildcard )
+				FString Spec = FString(appBaseDir()) + GSys->Paths(i).Left(Wildcard) + TEXT("*.int");
+				TArray<FString> Files = GFileManager->FindFiles( *Spec, 1, 0 );
+				UfrontSortLikeNTFS( Files );	// Windows' order, on every file system
+				for( INT j=0; j<Files.Num(); j++ )
 				{
-					Folder.GetCharArray().Remove( Wildcard - *Folder, appStrlen(Wildcard) );
-					TArray<FString> Files = appFindFiles( *(FString( appBaseDir() ) + Folder + "*.int") );
-					UfrontSortLikeNTFS( Files );	// Windows' order, on every file system
-					for( INT j=0; j<Files.Num(); j++ )
+					// Each file is read from the base directory, or from its Paths folder when the base
+					// directory lacks it, in the language's localization first.
+					FString Name = Files(j).Left( Files(j).Len() - 4 );
+					const TCHAR* Outside = appLocalizationStem( *Name );
+					FString Stem = FString(appBaseDir()) + (Outside ? Outside : *Name);
+					UBOOL Success = GConfig->GetSection( TEXT("Public"), Buffer, ARRAY_COUNT(Buffer), *(Stem + TEXT(".") + UObject::GetLanguage()) );
+					if( !Success )
+						Success = GConfig->GetSection( TEXT("Public"), Buffer, ARRAY_COUNT(Buffer), *(Stem + TEXT(".int")) );
+					if( Success )
 					{
-						// Each file is read from the base directory.
-						if( GetConfigSection( "Public", Buffer, ARRAY_COUNT(Buffer), *(FString( appBaseDir() ) + Files(j)) ) )
+						TCHAR* Next;
+						for( TCHAR* Key=Buffer; *Key; Key=Next )
 						{
-							char* Next;
-							for( char* Key=Buffer; *Key; Key=Next )
+							Next = Key + appStrlen(Key) + 1;
+							TCHAR* Value = appStrchr(Key,'=');
+							if( Value )
 							{
-								Next = Key + appStrlen(Key) + 1;
-								char* Value = appStrchr(Key,'=');
-								if( Value )
+								*Value++ = 0;
+								if( *Value=='(' )
+									*Value++=0;
+								if( *Value && Value[appStrlen(Value)-1]==')' )
+									Value[appStrlen(Value)-1]=0;
+								if( appStricmp(Key,TEXT("Object"))==0 )
 								{
-									*Value++ = 0;
-									if( *Value=='(' )
-										*Value++=0;
-									if( *Value && Value[appStrlen(Value)-1]==')' )
-										Value[appStrlen(Value)-1]=0;
-									if( appStricmp(Key,"Object")==0 )
-									{
-										FRegistryObjectInfo& Info = *new(AllDrivers)FRegistryObjectInfo;
-										Parse( Value, "Name=",  Info.Object, ARRAY_COUNT(Info.Object) );
-										Parse( Value, "Class=", Info.Class, ARRAY_COUNT(Info.Class) );
-										Parse( Value, "MetaClass=", Info.MetaClass, ARRAY_COUNT(Info.MetaClass) );
-										Parse( Value, "Autodetect=", Info.Autodetect, ARRAY_COUNT(Info.Autodetect) );
-									}
-									else if( appStricmp(Key,"Preferences")==0 )
-									{
-										FPreferencesInfo& Info = *new(AllPreferences)FPreferencesInfo;
-										Parse( Value, "Caption=", Info.Caption, ARRAY_COUNT(Info.Caption) );
-										Parse( Value, "Parent=", Info.ParentCaption, ARRAY_COUNT(Info.ParentCaption) );
-										Parse( Value, "Class=", Info.Class, ARRAY_COUNT(Info.Class) );
-										Parse( Value, "Category=", Info.Category );
-										ParseUBOOL( Value, "Immediate=", Info.Immediate );
-										Info.Category.SetFlags( RF_Intrinsic );
-									}
+									FRegistryObjectInfo& Info = *new(GObjDrivers)FRegistryObjectInfo;
+									Parse( Value, TEXT("Name="), Info.Object );
+									Parse( Value, TEXT("Class="), Info.Class );
+									Parse( Value, TEXT("MetaClass="), Info.MetaClass );
+									Parse( Value, TEXT("Description="), Info.Description );
+									Parse( Value, TEXT("Autodetect="), Info.Autodetect );
+								}
+								else if( appStricmp(Key,TEXT("Preferences"))==0 )
+								{
+									FPreferencesInfo& Info = *new(GObjPreferences)FPreferencesInfo;
+									Parse( Value, TEXT("Caption="), Info.Caption );
+									Parse( Value, TEXT("Parent="), Info.ParentCaption );
+									Parse( Value, TEXT("Class="), Info.Class );
+									Parse( Value, TEXT("Category="), Info.Category );
+									ParseUBOOL( Value, TEXT("Immediate="), Info.Immediate );
+									Info.Category.SetFlags( RF_Native );
 								}
 							}
 						}
 					}
-
 				}
 			}
-		}
-		TArray<FString> CoreLangs = appFindFiles( "Core.*" );
-		UfrontSortLikeNTFS( CoreLangs );	// Windows' order, on every file system
-		for( i=0; i<CoreLangs.Num(); i++ )
+		}}
+		TArray<FString> CoreLangs = GFileManager->FindFiles( TEXT("Core.*"), 1, 0 );
+		UfrontSortLikeNTFS( CoreLangs );
+		{for( INT i=0; i<CoreLangs.Num(); i++ )
 		{
-			if
-			(	!appStrstr(*CoreLangs(i),DLLEXT)
-			&&	!appStrstr(*CoreLangs(i),".u")
-			&&	!appStrstr(*CoreLangs(i),".ilk") )
+			FString Ext;
+			if( CoreLangs(i).Split(FString(TEXT(".")),NULL,&Ext,1) )
 			{
-				FRegistryObjectInfo& Info = *new(AllDrivers)FRegistryObjectInfo;
-				appStrcpy( Info.Object, appStrchr(*CoreLangs(i),'.')+1 );
-				appStrcpy( Info.Class, "Class" );
-				appStrcpy( Info.MetaClass, ULanguage::StaticClass->GetPathName() );
+				Ext = FString(TEXT(".")) + Ext;
+				if( Ext!=DLLEXT && Ext!=TEXT(".u") && Ext!=TEXT(".ilk") )
+				{
+					FRegistryObjectInfo& Info = *new(GObjDrivers)FRegistryObjectInfo;
+					Info.Object		= appStrchr(*CoreLangs(i),'.')+1;
+					Info.Class		= TEXT("Class");
+					Info.MetaClass	= ULanguage::StaticClass()->GetPathName();
+				}
 			}
-		}
+		}}
 	}
 	unguard;
 }
 
-void FObjectManager::GetRegistryObjects
+//
+// Get a list of globally registered objects complying to 
+// the specified class and optional metaclass (base class of UClasses).
+//
+void UObject::GetRegistryObjects
 (
 	TArray<FRegistryObjectInfo>&	Results,
 	UClass*							Class,
@@ -3234,28 +3747,32 @@ void FObjectManager::GetRegistryObjects
 	UBOOL							ForceRefresh
 )
 {
-	guard(FObjectManager::GetDriverClasses);
+	guard(UObject::GetDriverClasses);
 	check(Class);
-	check(Class!=UClass::StaticClass || MetaClass);
+	check(Class!=UClass::StaticClass() || MetaClass);
 	CacheDrivers( ForceRefresh );
-	const char* ClassName = Class->GetName();
-	const char* MetaClassName = MetaClass ? MetaClass->GetPathName() : "";
-	for( INT i=0; i<AllDrivers.Num(); i++ )
+	const TCHAR* ClassName = Class->GetName();
+	const TCHAR* MetaClassName = MetaClass ? MetaClass->GetPathName() : TEXT("");
+	for( INT i=0; i<GObjDrivers.Num(); i++ )
 		if
-		(	appStricmp(AllDrivers(i).Class, ClassName)==0
-		&&	appStricmp(AllDrivers(i).MetaClass, MetaClassName)==0 )
-			new(Results)FRegistryObjectInfo(AllDrivers(i));
+		(	appStricmp(*GObjDrivers(i).Class, ClassName)==0
+		&&	appStricmp(*GObjDrivers(i).MetaClass, MetaClassName)==0 )
+			new(Results)FRegistryObjectInfo(GObjDrivers(i));
 	unguard;
 }
 
-void FObjectManager::GetPreferences( TArray<FPreferencesInfo>& Results, const char* ParentCaption, UBOOL ForceRefresh )
+//
+// Get a list of everything that should show up in the hierarchical
+// preferences window.
+//
+void UObject::GetPreferences( TArray<FPreferencesInfo>& Results, const TCHAR* ParentCaption, UBOOL ForceRefresh )
 {
-	guard(FObjectManager::GetPreferences);
+	guard(UObject::GetPreferences);
 	CacheDrivers( ForceRefresh );
 	Results.Empty();
-	for( INT i=0; i<AllPreferences.Num(); i++ )
-		if( appStricmp(AllPreferences(i).ParentCaption,ParentCaption)==0 )
-			new(Results)FPreferencesInfo(AllPreferences(i));
+	for( INT i=0; i<GObjPreferences.Num(); i++ )
+		if( appStricmp(*GObjPreferences(i).ParentCaption,ParentCaption)==0 )
+			new(Results)FPreferencesInfo(GObjPreferences(i));
 	unguard;
 }
 
@@ -3263,44 +3780,23 @@ void FObjectManager::GetPreferences( TArray<FPreferencesInfo>& Results, const ch
 	UTextBuffer implementation.
 -----------------------------------------------------------------------------*/
 
-//
-// UObject interface.
-//
+UTextBuffer::UTextBuffer( const TCHAR* InText )
+: Text( InText )
+{}
+void UTextBuffer::Serialize( const TCHAR* Data, EName Event )
+{
+	guard(UTextBuffer::Serialize);
+	Text += (TCHAR*)Data;
+	unguardobj;
+}
 void UTextBuffer::Serialize( FArchive& Ar )
 {
 	guard(UTextBuffer::Serialize);
-	UObject::Serialize(Ar);
+	Super::Serialize(Ar);
 	Ar << Pos << Top << Text;
 	unguardobj;
 }
-void UTextBuffer::Export( FOutputDevice& Out, const char* FileType, INT Indent )
-{
-	guard(UTextBuffer::Export);
-
-	const char* Start = *Text;
-	const char* End   = Start + Text.Length();
-	while( Start<End && (Start[0]=='\r' || Start[0]=='\n' || Start[0]==' ') )
-		Start++;
-	while( End>Start && (End [-1]=='\r' || End [-1]=='\n' || End [-1]==' ') )
-		End--;
-
-	Out.WriteBinary( Start, End-Start );
-
-	unguardobj;
-}
 IMPLEMENT_CLASS(UTextBuffer);
-
-//
-// FOutputDevice interface.
-//
-
-// Write a message.
-void UTextBuffer::WriteBinary( const void* Data, int Length, EName MsgType )
-{
-	guard(UTextBuffer::WriteBinary);
-	Text += (char*)Data;
-	unguardobj;
-}
 
 /*-----------------------------------------------------------------------------
 	UEnum implementation.
@@ -3312,31 +3808,8 @@ UEnum::UEnum( UEnum* InSuperEnum )
 void UEnum::Serialize( FArchive& Ar )
 {
 	guard(UEnum::Serialize);
-	UField::Serialize(Ar);
+	Super::Serialize(Ar);
 	Ar << Names;
-	unguardobj;
-}
-void UEnum::Export( FOutputDevice& Out, const char* FileType, int Indent )
-{
-	guard(UEnum::Export);
-	if( appStricmp(FileType,"H")==0 )
-	{
-		// C++ header.
-		Out.Logf("%senum %s\r\n{\r\n",appSpc(Indent),GetName());
-		int i;
-		for( i=0; i<Names.Num(); i++ )
-			Out.Logf( "%s    %-24s=%i,\r\n", appSpc(Indent), *Names(i), i );
-
-		if( appStrchr(*Names(0),'_') )
-		{
-			// Include tag_MAX enumeration.
-			char Temp[256];
-			appStrcpy(Temp,*Names(0));
-			appStrcpy(appStrchr(Temp,'_'),"_MAX");
-			Out.Logf("%s    %-24s=%i,\r\n",appSpc(Indent),Temp,i);
-		}
-		Out.Logf( "};\r\n\r\n" );
-	}
 	unguardobj;
 }
 IMPLEMENT_CLASS(UEnum);
@@ -3351,7 +3824,7 @@ IMPLEMENT_CLASS(UEnum);
 FArchive& operator<<( FArchive& Ar, FCompactIndex& I )
 {
 	guard(FCompactIndex<<);
-	if( (!Ar.IsLoading() && !Ar.IsSaving()) || Ar.Ver()<=31 )
+	if( !Ar.IsLoading() && !Ar.IsSaving() )
 	{
 		Ar << I.Value;
 	}
@@ -3394,214 +3867,47 @@ FArchive& operator<<( FArchive& Ar, FCompactIndex& I )
 		if( B0 & 0x80 )
 			I.Value = -I.Value;
 		if( Ar.IsSaving() && I.Value!=Original )
-			appErrorf("Mismatch: %08X %08X",I.Value,Original);
+			appErrorf( TEXT("Mismatch: %08X %08X"), I.Value, Original );
 	}
 	return Ar;
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	FPackageInfo implementation.
------------------------------------------------------------------------------*/
-
-//
-// FPackageInfo constructor.
-//
-FPackageInfo::FPackageInfo( ULinkerLoad* InLinker )
-:	Linker		( InLinker )
-,	Parent		( InLinker ? InLinker->LinkerRoot : NULL )
-,	Guid		( InLinker && InLinker->Heritage.Num() ? InLinker->Heritage( InLinker->Heritage.Num()-1) : FGuid(0,0,0,0) )
-,	FileSize	( InLinker ? InLinker->FileSize : 0 )
-,	PackageFlags( InLinker ? InLinker->Summary.PackageFlags : 0 )
-,	ObjectBase  ( 0 )
-,	NameBase	( 0 )
-{
-	guard(FPackageInfo::FPackageInfo);
-	*URL = 0;
-	if( InLinker && InLinker->Filename && (InLinker->Summary.PackageFlags & PKG_AllowDownload) )
-		appStrcpy( URL, InLinker->Filename );
-	unguard;
-}
-
-//
-// FPackageInfo serializer.
-//
-CORE_API FArchive& operator<<( FArchive& Ar, FPackageInfo& I )
-{
-	guard(FPackageInfo<<);
-	return Ar << I.Parent << I.Linker;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	FPackageMap implementation.
------------------------------------------------------------------------------*/
-
-//
-// Construct a linker map from a top-level object.
-//
-void FPackageMap::Init( UObject* InRoot )
-{
-	guard(FPackageMap::FPackageMap);
-	Empty();
-	if( InRoot->GetLinker() )
-		AddLinker( InRoot->GetLinker() );
-	unguard;
-}
-
-//
-// Add a linker to this linker map.
-//
-void FPackageMap::AddLinker( ULinkerLoad* Linker )
-{
-	guard(FPackageMap::AddLinker);
-
-	// Skip if already on list.
-	INT i;
-	for( i=0; i<Num(); i++ )
-		if( (*this)(i).Parent == Linker->LinkerRoot )
-			return;
-
-	// Add to list and recurse.
-	FPackageInfo* Info = new(*this)FPackageInfo( Linker );
-	for( i=0; i<Linker->ImportMap.Num(); i++ )
-		if( Linker->ImportMap(i).ClassName==NAME_Package && Linker->ImportMap(i).PackageIndex==0 )
-			for( INT j=0; j<GObj.Loaders.Num(); j++ )
-				if( GObj.GetLoader(j)->LinkerRoot->GetFName()==Linker->ImportMap(i).ObjectName )
-					AddLinker( GObj.GetLoader(j) );
-
-	unguard;
-}
-
-//
-// Compute mapping info.
-//
-void FPackageMap::Compute()
-{
-	guard(FPackageInfo::Compute);
-	INT i;
-	for( i=0; i<Num(); i++ )
-	{
-		if( (*this)(i).Linker==NULL )
-			(*this)(i).Linker = GObj.GetPackageLinker( (*this)(i).Parent, NULL, LOAD_NoFail | LOAD_KeepImports, NULL, &(*this)(i).Guid );
-	}
-	NameIndices.Add( FName::GetMaxNames() );
-	for( i=0; i<NameIndices.Num(); i++ )
-	{
-		NameIndices(i) = -1;
-	}
-	for( i=0; i<Num(); i++ )
-	{
-		(*this)(i).ObjectBase = (*this)(i).NameBase = 0;
-		if( i>0 )
-		{
-			(*this)(i).ObjectBase = (*this)(i-1).ObjectBase + (*this)(i-1).Linker->ExportMap.Num();
-			(*this)(i).NameBase   = (*this)(i-1).NameBase   + (*this)(i-1).Linker->NameMap.Num();
-		}
-		for( INT j=0; j<(*this)(i).Linker->NameMap.Num(); j++ )
-			if( NameIndices((*this)(i).Linker->NameMap(j).GetIndex()) == -1 )
-				NameIndices((*this)(i).Linker->NameMap(j).GetIndex()) = (*this)(i).NameBase + j;
-	}
-	unguard;
-}
-
-//
-// Mapping functions.
-//
-INT FPackageMap::NameToIndex( FName Name )
-{
-	guard(FPackageMap::NameToIndex);
-	DOUBLE d=appSeconds();
-
-	// Intrinsic names.
-	if( Name.GetFlags() & RF_Intrinsic )
-		return -Name.GetIndex()-1;
-
-	// Normal names.
-	if( Name.GetIndex() < NameIndices.Num() )
-		return NameIndices( Name.GetIndex() );
-
-	// Untranslatable.
-	return -1;
-	unguard;
-}
-INT FPackageMap::ObjectToIndex( UObject* Object )
-{
-	guard(FPackageMap::ObjectToIndex);
-	if( Object && Object->GetLinker() && Object->GetLinkerIndex()!=INDEX_NONE )
-		for( INT i=0; i<Num(); i++ )
-			if( (*this)(i).Linker == Object->GetLinker() )
-				return (*this)(i).ObjectBase + Object->GetLinkerIndex();
-	return -1;
-	unguard;
-}
-FName FPackageMap::IndexToName( INT Index )
-{
-	guard(FPackageMap::PairToName);
-	if( Index<0 )
-	{
-		// Intrinsic name.
-		Index = -Index-1;
-		if
-		(	(Index<FName::GetMaxNames())
-		&&	(FName::GetEntry(Index))
-		&&	(FName::GetEntry(Index)->Flags & RF_Intrinsic) )
-			return FName((EName)Index);
-	}
-	else
-	{
-		// Dynamic name.
-		for( INT i=0; i<Num(); i++ )
-		{
-			INT Count = (*this)(i).Linker->NameMap.Num();
-			if( Index < Count )
-				return (*this)(i).Linker->NameMap(Index);
-			Index -= Count;
-			debug(Index>=0);
-		}
-	}
-	return NAME_None;
-	unguard;
-}
-UObject* FPackageMap::IndexToObject( INT Index, UBOOL Load )
-{
-	guard(FPackageMap::PairToObject);
-	if( Index>=0 )
-	{
-		for( INT i=0; i<Num(); i++ )
-		{
-			INT NumExports = (*this)(i).Linker->ExportMap.Num();
-			if( Index < NumExports )
-			{
-				UObject* Result = (*this)(i).Linker->ExportMap(Index)._Object;
-				if( !Result && Load )
-				{
-					GObj.BeginLoad();
-					Result = (*this)(i).Linker->CreateExport( Index );
-					GObj.EndLoad();
-				}
-				return Result;
-			}
-			Index -= NumExports;
-		}
-	}
-	return NULL;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	ULinker related implementations.
+	Implementations.
 -----------------------------------------------------------------------------*/
 
 IMPLEMENT_CLASS(ULinker);
 IMPLEMENT_CLASS(ULinkerLoad);
 IMPLEMENT_CLASS(ULinkerSave);
+IMPLEMENT_CLASS(USubsystem);
 
 /*-----------------------------------------------------------------------------
-	USubsystem.
+	UCommandlet.
 -----------------------------------------------------------------------------*/
 
-IMPLEMENT_CLASS(USubsystem);
+UCommandlet::UCommandlet()
+: HelpCmd(E_NoInit), HelpOneLiner(E_NoInit), HelpUsage(E_NoInit), HelpWebLink(E_NoInit)
+{}
+INT UCommandlet::Main( const TCHAR* Parms )
+{
+	guard(UCommandlet::Main);
+	return eventMain( Parms );
+	unguard;
+}
+void UCommandlet::execMain( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UCommandlet::execMain);
+
+	P_GET_STR(Parms);
+	P_FINISH;
+
+	*(INT*)Result = Main( *Parms );
+
+	unguardexecSlow;
+}
+IMPLEMENT_FUNCTION( UCommandlet, INDEX_NONE, execMain );
+IMPLEMENT_CLASS(UCommandlet);
 
 /*-----------------------------------------------------------------------------
 	UPackage.
@@ -3612,26 +3918,14 @@ UPackage::UPackage()
 	guard(UPackage::UPackage);
 
 	// Bind to a matching DLL, if any.
-	Bind();
+	BindPackage( this );
 
-	unguard;
-}
-void UPackage::Bind()
-{
-	guard(UPackage::Bind);
-	if( !DllHandle )
-	{
-		DllHandle = appGetDllHandle( GetName() );
-		if( DllHandle )
-			debugf( NAME_Log, "Bound to %s.dll", GetName() );
-	}
 	unguard;
 }
 void UPackage::Serialize( FArchive& Ar )
 {
 	guard(UPackage::Serialize);
-	UObject::Serialize( Ar );
-	SetFlags( RF_Public );//oldver
+	Super::Serialize( Ar );
 	unguard;
 }
 void UPackage::Destroy()
@@ -3639,76 +3933,71 @@ void UPackage::Destroy()
 	guard(UPackage::Destroy);
 	if( DllHandle )
 	{
-		debugf( NAME_Log, "Unbound to %s.dll", GetName() );
+		debugf( NAME_Log, TEXT("Unbound to %s%s"), GetName(), DLLEXT );
 		//Danger: If package is garbage collected before its autoregistered classes,
 		//the autoregistered classes will be unmapped from memory.
-		//GSystem->FreeDllHandle( DllHandle );
+		//appFreeDllHandle( DllHandle );
 	}
-	UObject::Destroy();
+	Super::Destroy();
 	unguard;
 }
-void* UPackage::GetDllExport( const char* ExportName, UBOOL Checked )
+void* UPackage::GetDllExport( const TCHAR* ExportName, UBOOL Checked )
 {
 	guard(UPackage::GetDllExport);
 	void* Result;
 	if( !DllHandle )
 	{
-		if( Checked && !ParseParam(appCmdLine(),"nobind") )
+		if( Checked && !ParseParam(appCmdLine(),TEXT("nobind")) )
 			appErrorf( LocalizeError("NotDll"), GetName(), ExportName );
 		Result = NULL;
 	}
 	else
 	{
 		Result = appGetDllExport( DllHandle, ExportName );
-		if( !Result && Checked && !ParseParam(appCmdLine(),"nobind") )
+		if( !Result && Checked && !ParseParam(appCmdLine(),TEXT("nobind")) )
 			appErrorf( LocalizeError("NotInDll"), ExportName, GetName() );
 		if( Result )
-			debugf( NAME_DevBind, "Found %s in %s.dll", ExportName, GetName() );
+			debugfSlow( NAME_DevBind, TEXT("Found %s in %s%s"), ExportName, GetName(), DLLEXT );
 	}
 	return Result;
 	unguard;
 }
 IMPLEMENT_CLASS(UPackage);
 
-/*----------------------------------------------------------------------------
-	UFactory.
-----------------------------------------------------------------------------*/
-
-UFactory::UFactory()
-{}
-IMPLEMENT_CLASS(UFactory);
-
 /*-----------------------------------------------------------------------------
 	UTextBufferFactory.
 -----------------------------------------------------------------------------*/
 
-UTextBufferFactory::UTextBufferFactory()
+void UTextBufferFactory::StaticConstructor()
 {
-	guard(UTextBufferFactory::UTextBufferFactory);
+	guard(UTextBufferFactory::StaticConstructor);
 
-	// Init UFactory properties.
-	SupportedClass = UTextBuffer::StaticClass;
-	new(Formats)FString("txt;Text files");
-	bCreateNew = 0;
+	SupportedClass = UTextBuffer::StaticClass();
+	bCreateNew     = 0;
+	bText          = 1;
+	new(Formats)FString( TEXT("txt;Text files") );
 
 	unguard;
 }
-UObject* UTextBufferFactory::Create
+UTextBufferFactory::UTextBufferFactory()
+{}
+UObject* UTextBufferFactory::FactoryCreateText
 (
 	UClass*				Class,
-	UObject*			InParent,
-	FName				Name,
+	UObject*			InOuter,
+	FName				InName,
+	DWORD				InFlags,
 	UObject*			Context,
-	const char*			Type,
-	const char*&		Buffer,
-	const char*			BufferEnd,
+	const TCHAR*		Type,
+	const TCHAR*&		Buffer,
+	const TCHAR*		BufferEnd,
 	FFeedbackContext*	Warn
 )
 {
-	guard(UTextBufferFactory::Create);
+	guard(UTextBufferFactory::FactoryCreateText);
 
 	// Import.
-	UTextBuffer* Result = new UTextBuffer;
+	UTextBuffer* Result = new(InOuter,InName,InFlags)UTextBuffer;
 	Result->Text = Buffer;
 	return Result;
 
@@ -3717,17 +4006,31 @@ UObject* UTextBufferFactory::Create
 IMPLEMENT_CLASS(UTextBufferFactory);
 
 /*----------------------------------------------------------------------------
-	UExporter.
-----------------------------------------------------------------------------*/
-
-UExporter::UExporter()
-{}
-IMPLEMENT_CLASS(UExporter);
-
-/*----------------------------------------------------------------------------
 	ULanguage.
 ----------------------------------------------------------------------------*/
 
+const TCHAR* UObject::GetLanguage()
+{
+	guard(UObject::GetLanguage);
+	return GLanguage;
+	unguard;
+}
+void UObject::SetLanguage( const TCHAR* LangExt )
+{
+	guard(UObject::SetLanguage);
+	if( appStricmp(LangExt,GLanguage)!=0 )
+	{
+		appStrcpy( GLanguage, LangExt );
+		appStrcpy( GNone,  LocalizeGeneral( TEXT("None"),  TEXT("Core")) );
+		appStrcpy( GTrue,  LocalizeGeneral( TEXT("True"),  TEXT("Core")) );
+		appStrcpy( GFalse, LocalizeGeneral( TEXT("False"), TEXT("Core")) );
+		appStrcpy( GYes,   LocalizeGeneral( TEXT("Yes"),   TEXT("Core")) );
+		appStrcpy( GNo,    LocalizeGeneral( TEXT("No"),    TEXT("Core")) );
+		for( FObjectIterator It; It; ++It )
+			It->LanguageChange();
+	}
+	unguard;
+}
 IMPLEMENT_CLASS(ULanguage);
 
 /*-----------------------------------------------------------------------------

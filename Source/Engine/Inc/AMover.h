@@ -1,6 +1,6 @@
 /*=============================================================================
 	AMover.h: Class functions residing in the AMover class.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 	// Constructors.
@@ -15,6 +15,7 @@
 	void PostEditMove();
 	void PreRaytrace();
 	void PostRaytrace();
+	INT* GetOptimizedRepList( BYTE* InDefault, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map );
 
 	// ABrush interface.
 	virtual void SetWorldRaytraceKey();

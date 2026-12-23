@@ -1,9 +1,9 @@
 //=============================================================================
 // Info, the root of all information holding classes.
 //=============================================================================
-class Info expands Actor
+class Info extends Actor
 	abstract
-	intrinsic;
+	native;
 
 defaultproperties
 {

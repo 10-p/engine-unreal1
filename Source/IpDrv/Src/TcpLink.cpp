@@ -1,78 +1,21 @@
 /*=============================================================================
 	IpDrv.cpp: Unreal TCP/IP driver.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Implemented by M.Michon
 	* Created by Tim Sweeney.
+	* Rewritten by Brandon Reinhart.
+	* Multiple inbound connections added by Jack Porter.
 =============================================================================*/
 
 #include "IpDrvPrivate.h"
 
 /*-----------------------------------------------------------------------------
-	ATcpLink class implementation.
+	ATcpLink functions.
 -----------------------------------------------------------------------------*/
 
 IMPLEMENT_CLASS(ATcpLink);
-
-//
-// Initializes winsock and the main socket
-//
-int InitWSAMain( ATcpLink *ATInst ) 
-{
-	// Attempts to initialize winsock and the main socket, returns 0 on success.
-	LINGER ling;
-	u_long ulCmdArg=1;
-
-#ifdef PLATFORM_WIN32
-	// Initialize Winsock
-	WSADATA wsaData;
-	WORD wVersionRequested = MAKEWORD(1,1);
-	if( ATInst->bWSAInitialized == 0 )
-	{
-		if( WSAStartup( wVersionRequested, &wsaData ) != 0 )
-		{
-			// Error, WSA will not initialize, cannot do anything.  Failed.
-			return 1;
-		}
-		else
-		{
-			ATInst->bWSAInitialized = 1;
-		}
-	}
-#else
-	ATInst->bWSAInitialized = 1;
-#endif
-	
-	// Initialize Main Socket
-	// Use stream sockets, TCP/IP
-	if( ATInst->bSocketInitialized != 1 )
-	{
-		ATInst->MainSocket = socket( AF_INET, SOCK_STREAM, 0 );
-
-		if( ATInst->MainSocket == INVALID_SOCKET ) 
-		{
-			// Error is WSAGetLastError().  Failed.
-			return 1;
-		}
-		else
-		{
-			// Set to non-blocking Berkley mode.
-			ioctlsocket( ATInst->MainSocket, FIONBIO, &ulCmdArg );	// 1 for non-blocking
-			// Set lingering options for a Hard close
-			ling.l_onoff  = 1;	// linger on
-			ling.l_linger = 0;	// timeout in seconds
-			setsockopt( ATInst->MainSocket, SOL_SOCKET, SO_LINGER, (LPSTR)&ling, sizeof(ling) );
-			ATInst->bSocketInitialized = 1;
-		}
-	}
-
-	return 0;
-}
-
-/*-----------------------------------------------------------------------------
-	ATcpLink functions.
------------------------------------------------------------------------------*/
 
 //
 // Constructor.
@@ -80,542 +23,710 @@ int InitWSAMain( ATcpLink *ATInst )
 ATcpLink::ATcpLink()
 {
 	guard(ATcpLink::ATcpLink);
-	bSocketInitialized = bSocketBound = bWSAInitialized = 0;
-
-	MainSocket = ConnectSocket = INVALID_SOCKET;
-	
-	LinkState = TCP_Closed;
-	LinkMode  = TMOD_Binary;
-	
-	if( InitWSAMain( this ) != 0 )
-	{
-		debugf( NAME_Log, "TcpLink: WSAInitialize failed (%i)", WSAGetLastError() );
-	}
-	else
-	{
-		debugf( NAME_Log, "TcpLink: WSAInitialize successful", WSAGetLastError() );
-	}
-
+	LinkState = STATE_Initialized;
 	unguard;
 }
 
 //
-// Destroy function called by the core.
+// Destroy.
 //
 void ATcpLink::Destroy()
 {
 	guard(ATcpLink::Destroy);
-	AInfo::Destroy();
+	if( HasSocket() )
+		closesocket(GetSocket());
+	if( RemoteSocket != INVALID_SOCKET )
+		closesocket(RemoteSocket);
+	Super::Destroy();
+	unguard;
+}
 
-	if( ConnectSocket != INVALID_SOCKET )
-		closesocket( (SOCKET)ConnectSocket );
-	if( MainSocket != INVALID_SOCKET )
-		closesocket( (SOCKET)MainSocket );
+static UBOOL SetNonBlocking( INT Socket )
+{
+	// WinSock has no fcntl; the switch is the socket API, not the compiler.
+	#if __BSD_SOCKETS__
+	INT pd_flags;
+	pd_flags = fcntl( Socket, F_GETFL, 0 );
+	pd_flags |= O_NONBLOCK;
+	return fcntl( Socket, F_SETFL, pd_flags ) == 0;
+	#else
+	DWORD NoBlock = 1;
+	return  ioctlsocket( Socket, FIONBIO, &NoBlock ) == 0;
+	#endif
+}
+
+//
+// BindPort: Binds a free port or optional port specified in argument one.
+//
+void ATcpLink::execBindPort( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATcpLink::execBindPort);
+	P_GET_INT_OPTX(InPort,0);
+	P_GET_UBOOL_OPTX(bUseNextAvailable,0);
+	P_FINISH;
+	LINGER ling;
+
+	if( GInitialized )
+	{
+		if( GetSocket() == INVALID_SOCKET )
+		{
+			Socket = socket( AF_INET, SOCK_STREAM, IPPROTO_TCP );
+			INT optval = 1;
+#ifndef PLATFORM_DREAMCAST
+			// WinSock types optval as `const char*` where POSIX has `const void*`; the cast satisfies both.
+			setsockopt( Socket, SOL_SOCKET, SO_REUSEADDR, (const char*)&optval, sizeof(INT) );
+#endif
+			if( GetSocket() != INVALID_SOCKET )
+			{
+				ling.l_onoff  = 1;	// linger on
+				ling.l_linger = 0;	// timeout in seconds
+				if( setsockopt( GetSocket(), SOL_SOCKET, SO_LINGER, (LPSTR)&ling, sizeof(ling) ) == 0 )
+				{
+					sockaddr_in Addr;
+					Addr.sin_family      = AF_INET;
+					Addr.sin_addr        = getlocalbindaddr( Stack );
+					Addr.sin_port        = htons(InPort);
+					INT boundport = bindnextport( Socket, &Addr, bUseNextAvailable ? 20 : 1, 1 );
+					if( boundport )
+					{
+						if( SetNonBlocking( Socket ) )
+						{
+							// Successfully bound the port.
+							Port = ntohs( Addr.sin_port );
+							LinkState = STATE_Ready;
+							*(INT*)Result = boundport;
+							return;
+						}
+						else Stack.Logf( TEXT("BindPort: ioctlsocket or fcntl failed") );
+					}
+					else Stack.Logf( TEXT("BindPort: bind failed") );
+				}
+				else Stack.Logf( TEXT("BindPort: setsockopt failed") );
+			}
+			else Stack.Logf( TEXT("BindPort: socket failed") );
+			if( HasSocket() )
+				closesocket(GetSocket());
+			Socket=INVALID_SOCKET;
+		}
+		else Stack.Logf( TEXT("BindPort: already bound") );
+	}
+	else Stack.Logf( TEXT("BindPort: winsock failed") );
+	*(INT*)Result = 0;
+	unguardexec;
+}
+
+//
+// IsConnected: Returns true if connected.
+//
+void ATcpLink::execIsConnected( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATcpLink::execIsConnected);
+	P_FINISH;
+
+	INT Error;
+
+	if ( LinkState == STATE_Initialized )
+	{
+		*(DWORD*)Result = 0;
+		return;
+	}
+
+	// RemoteSocket is INVALID_SOCKET until a client is accepted: it is not tested then.
+	if ( (LinkState == STATE_Listening) && HasSocket() && RemoteSocket != INVALID_SOCKET )
+	{
+		Error = SocketReady( RemoteSocket, SOCKET_Writable, 0 );
+		if (( Error != SOCKET_ERROR ) && ( Error != 0 )) {
+			*(DWORD*)Result = 1;
+			return;
+		}
+	}
+
+	if ( HasSocket() )
+	{
+		Error = SocketReady( Socket, SOCKET_Writable, 0 );
+		if (( Error != SOCKET_ERROR ) && ( Error != 0 )) {
+			*(DWORD*)Result = 1;
+			return;
+		}
+	}
+
+	*(DWORD*)Result = 0;
+	unguardexec;
+}
+
+//
+// Listen: Puts this object in a listening state.
+//
+void ATcpLink::execListen( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATcpLink::execListen);
+	P_FINISH;
+
+	INT Error;
+	if ( GInitialized && HasSocket() )
+	{
+		if( LinkState != STATE_ListenClosing )
+		{
+			if ( LinkState != STATE_Ready ) {
+				*(DWORD*)Result = 0;
+				return;
+			}
+			Error = listen(Socket, 1);
+			if (Error == SOCKET_ERROR)
+			{
+				Stack.Logf( TEXT("Listen: listen failed") );
+				*(DWORD*)Result = 0;
+				return;
+			}
+		}
+		LinkState = STATE_Listening;
+		SendFIFO.Empty();
+		*(DWORD*)Result = 1;
+		return;
+	}
+
+	*(DWORD*)Result = 1;
+
+	unguardexec;
+}
+
+//
+// Time passes...
+//
+UBOOL ATcpLink::Tick( FLOAT DeltaTime, enum ELevelTick TickType )
+{
+	guard(ATcpLink::Tick);
+	UBOOL Result = Super::Tick( DeltaTime, TickType );
+
+	if( HasSocket() )
+	{
+		switch( LinkState )
+		{
+			case STATE_Initialized:
+			case STATE_Ready:
+				break;
+			case STATE_Listening:
+				// We are listening, so first we check for connections
+				// that want to be accepted.
+				CheckConnectionQueue();
+				// Then we poll each connection for queued input.
+				PollConnections();
+				FlushSendBuffer();
+				break;
+			case STATE_Connecting:
+				// We are trying to connect, so find out if the connection
+				// attempt completed.
+				CheckConnectionAttempt();
+				PollConnections();
+				break;
+			case STATE_Connected:
+				PollConnections();				
+				FlushSendBuffer();
+				break;
+			case STATE_ConnectClosePending:
+			case STATE_ListenClosePending:
+				PollConnections();
+				if(!FlushSendBuffer())
+					ShutdownConnection();
+				break;				
+		}
+	}
+
+	INT* CheckSocket;
+	switch( LinkState )
+	{
+		case STATE_Connecting:
+			return Result;
+		case STATE_ConnectClosing:
+		case STATE_ConnectClosePending:
+		case STATE_Connected:
+			CheckSocket = &Socket;
+			break;
+		case STATE_ListenClosing:
+		case STATE_ListenClosePending:
+		case STATE_Listening:
+			CheckSocket = &RemoteSocket;
+			break;
+		default:
+			return Result;
+	}
+	if (*CheckSocket != INVALID_SOCKET)
+	{
+		// See if the socket needs to be closed.
+		int numbytes;
+		char TempBuf[256];
+		INT s = SocketReady( *CheckSocket, SOCKET_Readable, 0 );
+		if (( s != SOCKET_ERROR ) && ( s != 0 )) {
+			numbytes = recv( *CheckSocket, TempBuf, 1, MSG_PEEK );
+			if (numbytes == 0)
+			{
+				// Disconnect
+				if (LinkState != STATE_Listening)
+					LinkState = STATE_Initialized;
+				closesocket(*CheckSocket);
+				*CheckSocket = INVALID_SOCKET;
+				eventClosed();
+			}
+			if (numbytes == SOCKET_ERROR)
+				if (WSAGetLastError() != WSAEWOULDBLOCK)
+				{
+					// Socket error, disconnect.
+					if (LinkState != STATE_Listening)
+						LinkState = STATE_Initialized;
+					closesocket(*CheckSocket);
+					*CheckSocket = INVALID_SOCKET;
+					eventClosed();
+				}
+		}
+	}
+
+	return Result;
+	unguard;
+}
+
+//
+// CheckConnectionQueue: Called during Tick() if LinkState
+// is STATE_Listening.  Checks the listen socket's pending
+// connection queue for connection requests.  Creates
+// a new connection if one is available.
+//
+void 
+ATcpLink::CheckConnectionQueue()
+{
+	guard(ATcpLink::CheckConnectionQueue);
+
+	INT Error;
+	INT NewSocket;
+	SOCKADDR_IN ForeignHost;
+
+	// If listening, check for a queued connection to accept.
+	Error = SocketReady( GetSocket(), SOCKET_Readable, 0 );
+	if ( Error == SOCKET_ERROR ) {
+		debugf( NAME_Log, TEXT("CheckConnectionQueue: Error while checking socket status. %i"), WSAGetLastError());
+		return;
+	}
+	if ( Error == 0 ) {
+		// debugf( NAME_Log, "CheckConnectionQueue: No connections waiting." );
+		return;
+	}
+	socklen_t i = sizeof(SOCKADDR_IN);
+	NewSocket = accept( Socket, (SOCKADDR*) &ForeignHost, &i );
+	if ( NewSocket == INVALID_SOCKET ) {
+		debugf( NAME_Log, TEXT("CheckConnectionQueue: Failed to accept queued connection: %i"), WSAGetLastError() );
+		return;
+	}
+
+	if ( !AcceptClass && RemoteSocket != INVALID_SOCKET ) {
+		debugf( NAME_Log, TEXT("Discarding redundant connection attempt.") );
+		debugf( NAME_Log, TEXT("Current socket handle is %i"), RemoteSocket);
+		return;
+	}
+
+	SetNonBlocking(NewSocket);
+	
+	if( AcceptClass )
+	{
+		if( AcceptClass->IsChildOf(ATcpLink::StaticClass()) )
+		{
+			ATcpLink *Child = Cast<ATcpLink>( GetLevel()->SpawnActor( AcceptClass, NAME_None, this, Instigator, Location, Rotation ) );
+			if( !Child )
+				debugf( NAME_Log, TEXT("Could not spawn AcceptClass!") );
+
+			Child->LinkState = STATE_Connected;
+			Child->LinkMode = LinkMode;
+			Child->Socket = NewSocket;
+			IpGetInt( ForeignHost.sin_addr, Child->RemoteAddr.Addr );
+			Child->RemoteAddr.Addr = htonl( Child->RemoteAddr.Addr );
+			Child->RemoteAddr.Port = ForeignHost.sin_port;
+			Child->eventAccepted();
+		}
+		else
+			debugf( NAME_Log, TEXT("AcceptClass is not a TcpLink!") );
+
+		return;
+	}
+
+	RemoteSocket = NewSocket;
+	IpGetInt( ForeignHost.sin_addr, RemoteAddr.Addr );
+	RemoteAddr.Addr = htonl( RemoteAddr.Addr );
+	RemoteAddr.Port = ForeignHost.sin_port;
+	eventAccepted();
 
 	unguard;
 }
 
-/*-----------------------------------------------------------------------------
-	ATcpLink intrinsics.
------------------------------------------------------------------------------*/
-
 //
-// Given a string containing an IP address or Domain name, returns 
-// the corresponding IP address (if successful)
-//
-void ATcpLink::execGetIPByName( FFrame& Stack, BYTE*& Result )
+// PollConnections: Poll a connection for pending data.
+// 
+void
+ATcpLink::PollConnections()
 {
-	guard(ATcpLink::execGetIPByName);
-	P_GET_STRING( Domain );
-	P_GET_STRING( IpAddr );
-	P_FINISH;
+	guard(ATcpLink::PollConnections);
 
-	LPHOSTENT lpstHost;
-	in_addr   inAddrStr;
-	u_long lAddr = INADDR_ANY;
-
-	// In the event the domain is already an ip address
-	appSprintf( IpAddr, "%s", Domain );
-	*(DWORD*)Result = 0;
-
-	if( Domain != NULL )
+	if ( ReceiveMode == RMODE_Manual )
 	{
-		// Check for dotted IP address string
-		lAddr = inet_addr( Domain );
+		INT S;
+		INT Error;
 
-		// If not an address, then try to resolve it as a hostname
-		if( (lAddr == INADDR_NONE) &&
-			(strcmp( Domain, "255.255.255.255" ) != 0) )
-		{
-			lpstHost = gethostbyname( Domain );
-			if( lpstHost )
-			{
-				// success
-				DWORD HostAddr;
-				appMemcpy( &HostAddr, lpstHost->h_addr, sizeof(HostAddr) );	// an IPv4 address is 4 bytes, not a long
-				IpSetInt( inAddrStr, HostAddr );
-				appSprintf( IpAddr, "%u.%u.%u.%u",
-					IPBYTE(inAddrStr, 1), IPBYTE(inAddrStr, 2), IPBYTE(inAddrStr, 3), IPBYTE(inAddrStr, 4));
-				//IpAddr = inet_ntoa( inAddrStr );
-				*(DWORD*)Result = 1;
-			}
+		if ( RemoteSocket == INVALID_SOCKET ) {
+			S = Socket;
+		} else {
+			S = RemoteSocket;
+		}
+
+		Error = SocketReady( S, SOCKET_Readable, 0 );
+
+		if (( Error == 0 ) || ( Error == SOCKET_ERROR )) {
+			DataPending = 0;
+		} else {
+			DataPending = 1;
+		}
+	} else if ( ReceiveMode == RMODE_Event ) {
+		if ( LinkMode == MODE_Text ) {
+			char Str[1000];
+			INT BytesReceived;
+
+			for ( INT i=0; i<1000; i++ )
+				Str[i] = 0;
+
+			if ( RemoteSocket != INVALID_SOCKET )
+				BytesReceived = recv( (SOCKET) RemoteSocket, Str, sizeof(Str) - 1, 0 );
 			else
+				BytesReceived = recv( (SOCKET) Socket, Str, sizeof(Str) - 1, 0 );
+
+			if( BytesReceived != SOCKET_ERROR )
 			{
-				*(DWORD*)Result = 0;
+				Str[BytesReceived]=0;
+				eventReceivedText( appFromAnsi(Str) );
 			}
-		}
+		} else if ( LinkMode == MODE_Line ) {
+			char Str[1000];
+			INT BytesReceived;
 
-	}
+			for ( INT i=0; i<1000; i++ )
+				Str[i] = 0;
 
-	unguardexec;
-}
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execGetIPByName );
+			if ( RemoteSocket != INVALID_SOCKET )
+				BytesReceived = recv( (SOCKET) RemoteSocket, Str, sizeof(Str) - 1, 0 );
+			else
+				BytesReceived = recv( (SOCKET) Socket, Str, sizeof(Str) - 1, 0 );
 
-//
-// Mangles the given integer by a function, for handshaking purposes
-//
-void ATcpLink::execEncrypt( FFrame& Stack, BYTE*& Result )
-{
-	guard(ATcpLink::execEncrypt);
-	P_GET_INT( Key );
-	P_FINISH;
-
-	*(DWORD*)Result = ((Key % (Key*3/4))^2) % (Key/2);
-	unguardexec;
-}
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execEncrypt );
-
-//
-// Listen for an incoming connection.
-//
-void ATcpLink::execListen( FFrame& Stack, BYTE*& Result )
-{
-	guard(ATcpLink::execListen);
-	P_GET_INT( OpenPort );
-	P_FINISH;
-
-	SOCKADDR_IN addr;
-	fd_set		readFDS, exceptFDS;
-	timeval		waitTime={0,0};
-	int         numSockets, i;
-
-	// Check that Winsock and the Main socket are initialized
-
-	// A socket must exist, or be created.
-	// Call winsock listen() function in non-blocking mode
-
-	if( bWSAInitialized && bSocketInitialized )
-	{
-		if( ConnectSocket == INVALID_SOCKET )
-		{
-			if( bSocketBound == 0 )
+			if( BytesReceived != SOCKET_ERROR )
 			{
-				// Bind the main socket to a port
-				addr.sin_family	= AF_INET;
-				addr.sin_port	= htons( OpenPort );
-				addr.sin_addr.s_addr = htonl(INADDR_ANY);
-
-				if( bind( (SOCKET)MainSocket, (LPSOCKADDR)&addr, sizeof(addr) ) == SOCKET_ERROR ) 
-				{ 
-					debugf( NAME_Log, "TcpLink: Cannot bind socket to port (%i)", WSAGetLastError() );
-					*(DWORD*)Result = 0;
-					return; 
-				}
-
-				// Up to 5 connections may be queued up before
-				// the server application processes them.
-				if( listen( (SOCKET)MainSocket, 5 ) == SOCKET_ERROR ) 
-				{ 
-					debugf( NAME_Log, "TcpLink: Cannot set up listen parameters (%i)", WSAGetLastError() );
-					*(DWORD*)Result = 0;
-					return;
-				}
-				bSocketBound = 1;
+				Str[BytesReceived]=0;
+				eventReceivedLine( appFromAnsi(Str) );
 			}
-			
-			for(i=0; i<200; i++)
-			{
-				// Check for readability using select()
-				FD_ZERO( &readFDS );
-				FD_SET( (SOCKET)MainSocket, &readFDS );
-				FD_ZERO( &exceptFDS );
-				FD_SET( (SOCKET)MainSocket, &exceptFDS );
-	
-				numSockets = select( 0, &readFDS, NULL, &exceptFDS, &waitTime );
-	
-				if( numSockets == SOCKET_ERROR )
-				{
-					// BAD Exception occured.
-					*(DWORD*)Result = 0;
-					return;
-				}
-				else if( FD_ISSET( (SOCKET)MainSocket, &readFDS ) != 0 )
-				{
-					// The socket is readable, meaning that an accept
-					// will be successful in this state.
-	
-					// Try Accepting a connection
-					ConnectSocket = accept( (SOCKET)MainSocket, NULL, NULL );
-	
-					if( ConnectSocket == INVALID_SOCKET )
-					{
-		 				// What the hell???
-						// No response.
-						// error should be WSAEWOULDBLOCK if nothing is trying to reach this
-						if( WSAGetLastError() == WSAEWOULDBLOCK )
-						{
-							//debugf( NAME_Log, "TcpLink: Error, no response");
-							*(DWORD*)Result = 1;
-							return;
-						}
-						else
-						{
-							// Something bad happened.  Perhaps the network subsystem is down.
-							//debugf( NAME_Log, "TcpLink: Error attempting connect (%i)", WSAGetLastError() );
-							*(DWORD*)Result = 0;
-							return;
-						}
-					}
-					else
-					{
-						// Connection established.
-						//debugf( NAME_Log, "TcpLink: Connection established, socket=%i", ConnectSocket);
-						LinkState = TCP_Open;
-						Port = OpenPort;
-						eventAccepted();
-						*(DWORD*)Result = 1;
-						return;
-					}
-				}
-				else if( FD_ISSET( (SOCKET)MainSocket, &exceptFDS ) != 0 )
-				{
-					// Exception occured.
-					*(DWORD*)Result = 0;
-					return;
-				}
-				else
-				{
-					//debugf( NAME_Log, "TcpLink: No response");
-					// Try again through the loop
-					*(DWORD*)Result = 1;
-				}
-			}
-			*(DWORD*)Result = 1;
-			return;
-		}
-		else
-		{
-			// Already connected!! Do nothing.
-			//debugf( NAME_Log, "TcpLink: Error: Already connected.");
-			*(DWORD*)Result = 0;
-			return;
+		} else if ( LinkMode == MODE_Binary ) {
+			BYTE Str[1000];
+			INT BytesReceived;
+
+			for ( INT i=0; i<1000; i++ )
+				Str[i] = 0;
+
+			if ( RemoteSocket != INVALID_SOCKET )
+				BytesReceived = recv( (SOCKET) RemoteSocket, (char*) Str, sizeof(Str) - 1, 0 );
+			else
+				BytesReceived = recv( (SOCKET) Socket, (char*) Str, sizeof(Str) - 1, 0 );
+
+			if( BytesReceived != SOCKET_ERROR )
+				eventReceivedBinary( BytesReceived, Str );
 		}
 	}
-	else
-	{
-		if( InitWSAMain( this ) != 0 )
-		{
-			// Error is WSAGetLastError()
-			debugf( NAME_Log, "TcpLink: WSAInitialize failed (%i)", WSAGetLastError() );			
-			*(DWORD*)Result = 0;
-			return;
-		}
-	}
-
-	*(DWORD*)Result = 0;
-	unguardexec;
+	
+	unguard;
 }
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execListen );
 
 //
-// Try to connect to a remote host.
+// Open: Open a connection to a foreign host.
 //
-void ATcpLink::execOpen( FFrame& Stack, BYTE*& Result )
+void ATcpLink::execOpen( FFrame& Stack, RESULT_DECL )
 {
 	guard(ATcpLink::execOpen);
-	P_GET_STRING( OpenURL );
-	P_GET_INT   ( OpenPort );
+	P_GET_STRUCT( FIpAddr, Addr );
 	P_FINISH;
 
-	SOCKADDR_IN addrServer;
-	fd_set		writeFDS, exceptFDS;
-	timeval		waitTime={0,0};
-	int         numSockets, errNum, i;
+	SOCKADDR_IN RemoteHost;
+	INT Error;
 
-	// Check that winsock and the main socket are initialized
-	if( bWSAInitialized && bSocketInitialized )
+	if ( GInitialized && HasSocket() )
 	{
-		if( ConnectSocket == INVALID_SOCKET )
-		{
-			addrServer.sin_family	   = AF_INET;
-			addrServer.sin_port	 	   = htons( OpenPort );
-			addrServer.sin_addr.s_addr = inet_addr( OpenURL );
-
-			if( connect( (SOCKET)MainSocket, (LPSOCKADDR)&addrServer, sizeof(addrServer)) == SOCKET_ERROR )
-			{
-				errNum = WSAGetLastError();
-				if( errNum == WSAEWOULDBLOCK )
-				{
-					for( i=0; i<200; i++ )
-					{
-						// Check if the socket is writeable, which would indicate
-						// that connection is successful.
-						FD_ZERO( &writeFDS );
-						FD_SET( (SOCKET)MainSocket, &writeFDS );
-						FD_ZERO( &exceptFDS );
-						FD_SET( (SOCKET)MainSocket, &exceptFDS );
-						numSockets = select( 0, NULL, &writeFDS, &exceptFDS, &waitTime );
-						
-						if( numSockets == SOCKET_ERROR )
-						{
-							// BAD Exception
-							*(DWORD*)Result = 0;
-							return;
-						}
-						else if( FD_ISSET( (SOCKET)MainSocket, &writeFDS ) != 0 )
-						{
-							// The socket we passed is writable, meaning connect.
-							//debugf( NAME_Log, "Connected!." );
-							LinkState = TCP_Open;
-							ConnectSocket = MainSocket;		// For consistency
-	
-							if( strlen( OpenURL ) < 80 )
-								memcpy( URL, OpenURL, strlen( OpenURL ) );
-							Port = OpenPort;
-							eventConnected();
-							*(DWORD*)Result = 1;
-							return;
-						}
-						else if( FD_ISSET( (SOCKET)MainSocket, &exceptFDS ) != 0 )
-						{
-							// Exception occured
-							*(DWORD*)Result = 0;
-							return;
-						}
-						else
-						{
-							// The socket wasn't writable, don't understand why
-							// Try again
-							*(DWORD*)Result = 1;
-						}
-					}
-					return;
-				}
-				else if( errNum == WSAEISCONN )
-				{
-					// Connect successful
-					//debugf( NAME_Log, "Connected!." );
-					LinkState = TCP_Open;
-					ConnectSocket = MainSocket;		// For consistency
-
-					if( strlen( OpenURL ) < 80 )
-						memcpy( URL, OpenURL, strlen( OpenURL ) );
-					Port = OpenPort;
-					eventConnected();
-					*(DWORD*)Result = 1;
-					return;
-				}
+		RemoteHost.sin_family      = AF_INET;
+		RemoteHost.sin_port		   = htons(Addr.Port);
+		RemoteHost.sin_addr.s_addr = htonl(Addr.Addr);
+		Error = connect( GetSocket(), (SOCKADDR*) &RemoteHost, sizeof(RemoteHost) );
+		if ( Error == SOCKET_ERROR ) {
+			// A non-blocking connect() still in progress is not an error: WinSock says WSAEWOULDBLOCK, BSD sockets
+			// say EINPROGRESS (UnSocket.h maps WSAEWOULDBLOCK to the recv/recvfrom code), so accept both here.
+			INT ConnectError = WSAGetLastError();
+#if __BSD_SOCKETS__
+			if ( ConnectError != WSAEWOULDBLOCK && ConnectError != EINPROGRESS ) {
+#else
+			if ( ConnectError != WSAEWOULDBLOCK ) {
+#endif
+				debugf(NAME_Log, TEXT("Open: An error occured while attempting to connect: %i"), WSAGetLastError());
+				*(DWORD*) Result = 0;
+				return;
 			}
-			else
-			{
-				// Connect successful
-				//debugf( NAME_Log, "Connected!." );
-				LinkState = TCP_Open;
-				ConnectSocket = MainSocket;		// For consistency
-
-				if( strlen( OpenURL ) < 80 )
-					memcpy( URL, OpenURL, strlen( OpenURL ) );
-				Port = OpenPort;
-				eventConnected();
-				*(DWORD*)Result = 1;
-			}
-			
-			// Unable to connect
-			//debugf( NAME_Log, "TcpLink: Unable to connect.");
-			*(DWORD*)Result = 1;
-			return;
 		}
-		else
-		{
-			// Already connected!! Do nothing.
-			//debugf( NAME_Log, "TcpLink: Error: Already connected.");
-			*(DWORD*)Result = 0;
-			return;
-		}
-	}
-	else
-	{
-		if( InitWSAMain( this ) != 0 )
-		{
-			// Error is WSAGetLastError()
-			debugf( NAME_Log, "TcpLink: WSAInitialize failed (%i)", WSAGetLastError() );			
-			*(DWORD*)Result = 0;
-			return;
-		}
+				
+		LinkState = STATE_Connecting;
+		SendFIFO.Empty();
 	}
 
-	*(DWORD*)Result = 0;
+	*(DWORD*) Result = 1;
+
 	unguardexec;
 }
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execOpen );
 
 //
-// Close the connection.
+// CheckConnectionAttempt: Check and see if Socket is writable during a 
+// connection attempt.  If so, the connect succeeded.
 //
-void ATcpLink::execClose( FFrame& Stack, BYTE*& Result )
+void
+ATcpLink::CheckConnectionAttempt()
+{
+	guard(ATcpLink::CheckConnectionAttempt);
+
+	INT Error;
+
+	if (GetSocket() == INVALID_SOCKET)
+		return;
+
+	// Check for writability.  If the socket is writable, the
+	// connection attempt succeeded.
+	Error = SocketReady( GetSocket(), SOCKET_Writable, 0 );
+
+	if ( Error == SOCKET_ERROR ) {
+		debugf( NAME_Log, TEXT("CheckConnectionAttempt: Error while checking socket status.") );
+		return;
+	} else if ( Error == 0 ) {
+		//debugf( NAME_Log, "CheckConnectionAttempt: Connection attempt has not yet completed." );
+		return;
+	}
+
+	// Socket is writable, so we are connected.
+	LinkState = STATE_Connected;
+	eventOpened();
+
+	unguard;
+}
+
+//
+// Close: Closes the specified connection.  If no connection
+// is specified, closes the "main" connection..
+//
+void ATcpLink::execClose( FFrame& Stack, RESULT_DECL )
 {
 	guard(ATcpLink::execClose);
 	P_FINISH;
 
-	if( LinkState == TCP_Open )
+	if ( GInitialized && HasSocket() )
 	{
-		// Close the connection
-		if( MainSocket == ConnectSocket ) MainSocket = INVALID_SOCKET;
-
-		if( closesocket( (SOCKET)ConnectSocket ) == SOCKET_ERROR )
+		if ( LinkState == STATE_Listening )
 		{
-			// Error is WSAGetLastError
-			debugf( NAME_Log, "TcpLink: Error while attempting to close connection socket (%i)", WSAGetLastError() );
+			// if we're listening and not connected, just go into the ListenClosing state
+			// to stop performing accept()'s.  If we're listening and connected, we stay in
+			// the Listening state to accept further connections.
+			if( RemoteSocket != INVALID_SOCKET )
+				LinkState = STATE_ListenClosePending;
+			else
+				LinkState = STATE_ListenClosing;
 		}
 		else
-		{
-			// Reset variables
-			bSocketBound = 0;
-			if( MainSocket != INVALID_SOCKET )
-			{
-				if( closesocket( (SOCKET)MainSocket ) == SOCKET_ERROR )
-				{
-					// Error is WSAGetLastError
-					debugf( NAME_Log, "TcpLink: Error while attempting to close main socket (%i)", WSAGetLastError() );
-				}
-			}
-			bSocketInitialized = 0;
-			MainSocket = ConnectSocket = INVALID_SOCKET;
-			LinkState = TCP_Closed;
-			URL[0]='\0';
-			Port=0;
-		}
+			LinkState = STATE_ConnectClosePending;
 	}
-
+	*(DWORD*) Result = 1;
 	unguardexec;
 }
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execClose );
 
 //
-// Send text.
+// Gracefully shutdown a connection
 //
-void ATcpLink::execSendText( FFrame& Stack, BYTE*& Result )
+void ATcpLink::ShutdownConnection()
+{
+	guard(ATcpLink::ShutdownConnection);
+	if ( GInitialized && HasSocket() )
+	{
+		INT Error = 0;
+		if( LinkState == STATE_ListenClosePending )
+		{
+			Error = shutdown( (SOCKET) RemoteSocket, 2 );
+			if( Error != SOCKET_ERROR )
+				LinkState = STATE_ListenClosing;
+		}
+		else
+		if( LinkState == STATE_ConnectClosePending )
+		{
+			Error = shutdown( (SOCKET) Socket, 2 );
+			if( Error != SOCKET_ERROR )
+				LinkState = STATE_ConnectClosing;
+		}
+		if( Error == SOCKET_ERROR )
+		{
+			debugf( NAME_Log, TEXT("Close: Error while attempting to close socket.") );
+			if ( WSAGetLastError() == WSAENOTSOCK )
+				debugf( NAME_Log, TEXT("Close: Tried to close an invalid socket.") );
+		}
+	}
+	unguard;
+}
+
+//
+// Read text
+//
+void ATcpLink::execReadText( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATcpLink::execReadText);
+
+	P_GET_STR_REF( Str );
+	P_FINISH;
+
+	INT BytesReceived;
+	if( GInitialized && HasSocket() )
+	{
+		if( LinkState==STATE_Listening || LinkState==STATE_Connected )
+		{
+			BYTE Buffer[MAX_STRING_CONST_SIZE];
+			appMemset( Buffer, 0, sizeof(Buffer) );
+			if( RemoteSocket != INVALID_SOCKET )
+				BytesReceived = recv( (SOCKET)RemoteSocket, (char*)Buffer, sizeof(Buffer) - 1, 0 );
+			else
+				BytesReceived = recv( (SOCKET)Socket, (char*)Buffer, sizeof(Buffer) - 1, 0 );
+			if( BytesReceived == SOCKET_ERROR )
+			{
+				*(DWORD*)Result = 0;
+				if( WSAGetLastError() != WSAEWOULDBLOCK )
+					debugf( NAME_Log, TEXT("ReadText: Error reading text.") );
+				return;
+			}
+			*Str = appFromAnsi((ANSICHAR*)Buffer);
+			*(DWORD*)Result = BytesReceived;
+			return;
+		}
+	}
+	*(DWORD*)Result = 0;
+	unguardexec;
+}
+
+//
+// Send buffered data
+//
+UBOOL ATcpLink::FlushSendBuffer()
+{
+	guard(ATcpLink::FlushSendBuffer);
+	if ( (LinkState == STATE_Listening) || 
+		 (LinkState == STATE_Connected) ||
+		 (LinkState == STATE_ConnectClosePending) ||
+		 (LinkState == STATE_ListenClosePending))
+	{
+		INT Count = Min<INT>(SendFIFO.Num(), 512);
+		INT BytesSent;
+		while(Count > 0)
+		{
+			if ( RemoteSocket != INVALID_SOCKET )
+				BytesSent = send( (SOCKET) RemoteSocket, (char*)&SendFIFO(0), Count, 0 );
+			else
+				BytesSent = send( (SOCKET) Socket, (char*)&SendFIFO(0), Count, 0 );
+			if ( BytesSent == SOCKET_ERROR )
+				return 1;
+			SendFIFO.Remove(0, BytesSent);
+			Count = Min<INT>(SendFIFO.Num(), 512);
+		}
+	}
+	return 0;
+	unguard;
+}
+
+//
+// Send raw binary data.
+//
+void ATcpLink::execSendBinary( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATcpLink::execSendBinary);
+	P_GET_INT(Count);
+	P_GET_ARRAY_REF(BYTE,B);
+	P_FINISH;
+
+	if ( GInitialized && HasSocket() )
+	{
+		INT Index = SendFIFO.Add( Count );
+		for(INT i=0; i < Count; i++)
+			SendFIFO(i+Index) = B[i];	
+
+		*(DWORD*)Result = Count;
+		FlushSendBuffer();
+		return;
+	}
+	*(DWORD*)Result = 0;
+	unguardexec;
+}
+
+//
+// SendText: Sends text string.  
+// Appends a cr/lf if LinkMode=MODE_Line.
+//
+void ATcpLink::execSendText( FFrame& Stack, RESULT_DECL )
 {
 	guard(ATcpLink::execSendText);
-	P_GET_STRING( Str );
-	P_GET_INT( Offset );
+
+	P_GET_STR( Str );
 	P_FINISH;
-	
-	int NumSent, StringLen = strlen((char*)Str)+1;		// add 1, strlen does not include NULL
 
-	if( LinkState == TCP_Open )
+	*(DWORD*)Result = 0;
+	if( GInitialized && HasSocket() )
 	{
-		if( Offset < StringLen )
-		{
-			NumSent = send( (SOCKET)ConnectSocket, (char *)(Str+Offset), StringLen-Offset, 0);
+		if( LinkMode == MODE_Line )
+			Str += TEXT("\r\n");
+	
+		const char* p = appToAnsi(*Str);
+		INT Count = Str.Len();
+		INT Index = SendFIFO.Add( Count );
+		for(INT i=0; i < Count; i++)
+			SendFIFO(i+Index) = p[i];
+	
+		*(DWORD*)Result = Count;
+		FlushSendBuffer();
+		return;
+	}
+	*(DWORD*)Result = 0;
+	unguardexec;
+}
 
-			if( NumSent == SOCKET_ERROR )
-			{
-				NumSent = 0;
-				// Could not send.
+//
+// Read Binary.
+//
+void ATcpLink::execReadBinary( FFrame& Stack, RESULT_DECL )
+{
+	guard(ATcpLink::execReadBinary);
+	P_GET_INT(Count);
+	P_GET_ARRAY_REF(BYTE,B);
+	P_FINISH;
+
+	int BytesReceived;
+
+	if ( GInitialized && HasSocket() )
+	{
+		if ( (LinkState == STATE_Listening) || (LinkState == STATE_Connected) )
+		{
+			if ( RemoteSocket != INVALID_SOCKET )
+				BytesReceived = recv( (SOCKET) RemoteSocket, (char *) B, Count, 0 );
+			else
+				BytesReceived = recv( (SOCKET) Socket, (char *) B, Count, 0 );
+			if ( BytesReceived == SOCKET_ERROR ) {
+				*(DWORD*) Result = 0;
+				if ( WSAGetLastError() != WSAEWOULDBLOCK )
+					debugf( NAME_Log, TEXT("ReadBinary: Error reading bytes.") );
+				return;
 			}
-			//debugf( NAME_Log, "TcpLink: Sent %i characters. Stringlen=%i", NumSent, StringLen );
-			*(DWORD*)Result = NumSent;
+			*(DWORD*) Result = BytesReceived;
 			return;
 		}
 	}
 
 	*(DWORD*)Result = 0;
-	unguardexec;
-}
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execSendText );
-
-//
-// Read text
-//
-void ATcpLink::execReadText( FFrame& Stack, BYTE*& Result )
-{
-	// Returns the number of characters recieved, not including
-	// the terminating NULL.
-	
-	guard(ATcpLink::execReadBinary);
-	P_GET_STRING( Str );
-	P_GET_INT( ReadLen );
-	P_FINISH;
-
-	int numRcvd;
-
-	if( LinkState == TCP_Open )
-	{
-		// Assume that ReadLen is less than the length of the buffer
-		numRcvd = recv( (SOCKET)ConnectSocket, (char *)Str, ReadLen, 0 );
-		if( numRcvd == SOCKET_ERROR ) 
-			numRcvd = 0;
-		// Add a terminating NULL to the end of the string
-		Str[numRcvd] = '\0';
-		*(DWORD*)Result = numRcvd;
-		return;
-	}
-
-	// Make sure it's a valid string before returning it
-	Str[0] = '\0';
-	*(DWORD*)Result = 0;
-	unguardexec;
-}
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execReadText );
-
-//
-// Send raw binary data.
-//
-void ATcpLink::execSendBinary( FFrame& Stack, BYTE*& Result )
-{
-	guard(ATcpLink::execSendBinary);
-	P_GET_INT(Count);
-	//P_GET_STRING_REF(out byte b[240]);
-	P_FINISH;
-
-	// This is currently broken because UnrealScript doesn't
-	// support passing arrays to intrinsics.
 
 	unguardexec;
 }
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execSendBinary );
-
-//
-// Extract.
-//
-void ATcpLink::execReadBinary( FFrame& Stack, BYTE*& Result )
-{
-	guard(ATcpLink::execReadBinary);
-	P_GET_INT(Count);
-	//P_GET_STRING(byte b[240]);
-	P_FINISH;
-
-	// This is currently broken because UnrealScript doesn't
-	// support passing arrays to intrinsics.
-
-	unguardexec;
-}
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execReadBinary );
-
-
-//
-// Return last error which occured with Winsock.
-//
-void ATcpLink::execGetLastError( FFrame& Stack, BYTE*& Result )
-{
-	guard(ATcpLink::execGetLastError);
-	P_FINISH;
-	*(DWORD*)Result = WSAGetLastError();
-	unguardexec;
-}
-AUTOREGISTER_INTRINSIC( ATcpLink, INDEX_NONE, execGetLastError );
-
 
 /*-----------------------------------------------------------------------------
 	The End.

@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnMem.cpp: Unreal memory grabbing functions
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney
@@ -26,9 +26,9 @@ void FMemStack::Init( INT InDefaultChunkSize )
 	guard(FMemStack::Init);
 
 	DefaultChunkSize = InDefaultChunkSize;
-	TopChunk = NULL;
-	End      = NULL;
-	Top		 = NULL;
+	TopChunk         = NULL;
+	End              = NULL;
+	Top		         = NULL;
 
 	unguard;
 }
@@ -60,8 +60,7 @@ void FMemStack::Exit()
 }
 
 //
-// Return the amount of bytes that have been allocated from the
-// cache by this memory stack.
+// Return the amount of bytes that have been allocated by this memory stack.
 //
 INT FMemStack::GetByteCount()
 {
@@ -90,7 +89,6 @@ INT FMemStack::GetByteCount()
 BYTE* FMemStack::AllocateNewChunk( INT MinSize )
 {
 	guard(FMemStack::AllocateNewChunk);
-
 	FTaggedMemory* Chunk=NULL;
 	for( FTaggedMemory** Link=&UnusedChunks; *Link; Link=&(*Link)->Next )
 	{
@@ -105,15 +103,14 @@ BYTE* FMemStack::AllocateNewChunk( INT MinSize )
 	if( !Chunk )
 	{
 		// Create new chunk.
-		INT DataSize    = Max(MinSize,DefaultChunkSize);
-		Chunk           = (FTaggedMemory*)appMalloc( 256/*!!*/ + DataSize + sizeof(FTaggedMemory), "MemChunk" );
+		INT DataSize    = Max( MinSize, DefaultChunkSize-(INT)sizeof(FTaggedMemory) );
+		Chunk           = (FTaggedMemory*)appMalloc( DataSize + sizeof(FTaggedMemory), TEXT("MemChunk") );
 		Chunk->DataSize = DataSize;
 	}
 	Chunk->Next = TopChunk;
 	TopChunk    = Chunk;
 	Top         = Chunk->Data;
 	End         = Top + Chunk->DataSize;
-
 	return Top;
 	unguard;
 }

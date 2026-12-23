@@ -1,7 +1,6 @@
 #=============================================================================
-# NullDrv - null render device (GPU-free). A no-op URenderDevice: no GL context, no rasterization, draws
-# nothing. Selected via -NULLRENDERER for a headless run; the NSDL viewport opens no GL context for it because
-# the device name lacks "OPENGL".
+# NullDrv - a render device that draws nothing and needs no GL context, selected with -NULLRENDERER for a
+# headless run. The SDL viewport gives it a software surface, because the device name lacks "OPENGL".
 #=============================================================================
 
 project(NullDrv CXX)
@@ -13,9 +12,11 @@ set(SRC_FILES
 add_library(${PROJECT_NAME} ${LIB_TYPE} ${SRC_FILES})
 
 target_include_directories(${PROJECT_NAME}
-  PRIVATE
+  PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/Src
-  # RenderPrivate.h (FSceneNode / FSurfaceInfo / FSpanBuffer decls) comes from ../Render/Src, as SoftDrv does.
+  PRIVATE
+  # RenderPrivate.h / UnRender.h (FSceneNode / FSurfaceInfo / FSpanBuffer decls) come from ../Render/Src,
+  # exactly as SoftDrv / NOpenGLESDrv / XOpenGLDrv do.
   ${CMAKE_CURRENT_SOURCE_DIR}/../Render/Src
 )
 

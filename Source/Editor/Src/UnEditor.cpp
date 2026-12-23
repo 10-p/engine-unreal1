@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEditor.cpp: Unreal editor main file
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -26,21 +26,43 @@ IMPLEMENT_CLASS(UEditorEngine);
 -----------------------------------------------------------------------------*/
 
 //
+// Construct the UEditorEngine class.
+//
+void UEditorEngine::StaticConstructor()
+{
+	guard(UEditorEngine::StaticConstructor);
+
+	UArrayProperty* A = new(GetClass(),TEXT("EditPackages"),RF_Public)UArrayProperty( CPP_PROPERTY(EditPackages), TEXT("Advanced"), CPF_Config );
+	A->Inner = new(A,TEXT("StrProperty0"),RF_Public)UStrProperty;
+
+	unguard;
+}
+
+//
 // Construct the editor.
 //
 UEditorEngine::UEditorEngine()
+: EditPackages( E_NoInit )
 {}
 
 //
-// Init the editor.
+// Editor early startup.
 //
-void UEditorEngine::Init()
+void UEditorEngine::InitEditor()
 {
-	guard(UEditorEngine::Init);
-	GEditor = this;
+	guard(UEditorEngine::InitEditor);
+
+	// Init names.
+	#define NAMES_ONLY
+	#define AUTOGENERATE_NAME(name) extern EDITOR_API FName EDITOR_##name; EDITOR_##name=FName(TEXT(#name),FNAME_Intrinsic);
+	#define AUTOGENERATE_FUNCTION(cls,idx,name)
+	#include "EditorClasses.h"
+	#undef DECLARE_NAME
+	#undef NAMES_ONLY
 
 	// Call base.
 	UEngine::Init();
+	InitAudio();
 
 	// Topics.
 	GTopics.Init();
@@ -48,14 +70,6 @@ void UEditorEngine::Init()
 	// Make sure properties match up.
 	VERIFY_CLASS_OFFSET(A,Actor,Owner);
 	VERIFY_CLASS_OFFSET(A,PlayerPawn,Player);
-
-	// Transaction tracking system.
-	Trans = new UTransBuffer
-	(
-		80,       // Max trans.
-		12000,    // Max changes.
-		2048*1024 // Undo data.
-	);
 
 	// Allocate temporary model.
 	TempModel = new UModel( NULL, 1 );
@@ -66,133 +80,64 @@ void UEditorEngine::Init()
 	FastRebuild		= 0;
 	Bootstrapping	= 0;
 
-	// Create importers.
-	Tools.AddItem( new UClassFactory   );
-	Tools.AddItem( new ULevelFactory   );
-	Tools.AddItem( new UPolysFactory   );
-	Tools.AddItem( new UModelFactory   );
-	Tools.AddItem( new UMusicFactory   );
-	Tools.AddItem( new USoundFactory   );
-	Tools.AddItem( new UTextureFactory );
-	Tools.AddItem( new UFontFactory    );
+	unguard;
+}
 
-	// Load the classes.
-	if( ParseParam( appCmdLine(),"MAKE" ) )
-	{
-		// Load classes for editing.
-		for( int i=0; i<32; i++ )
-		{
-			char Key[256], Pkg[NAME_SIZE];
-			appSprintf( Key, "EditPackages[%i]", i );
-			if( GetConfigString( "Editor.EditorEngine", Key, Pkg, ARRAY_COUNT(Pkg) ) )
-			{
-				// Try to load class.
-				char Filename[256];
-				appSprintf( Filename, "%s.u", Pkg );
-				if( !GObj.LoadPackage( NULL, Filename, LOAD_NoWarn|LOAD_KeepImports ) )
-				{
-					// Create package.
-					UPackage* PkgObject = GObj.CreatePackage(NULL,Pkg);
+//
+// Init the editor.
+//
+void UEditorEngine::Init()
+{
+	guard(UEditorEngine::Init);
 
-					// Rebuild the class from its directory.
-					char Spec[256];
-					appSprintf( Spec, "../%s/Classes/*.uc", Pkg );
-					TArray<FString> Files = appFindFiles( Spec );
-					if( Files.Num() == 0 )
-						appErrorf( "Can't find files matching %s", Spec );
-					for( INT i=0; i<Files.Num(); i++ )
-					{
-						// Import class.
-						appSprintf( Filename, "../%s/Classes/%s", Pkg, *Files(i) );
-						char Temp[256];
-						appStrcpy( Temp, *Files(i) );
-						*appStrchr(Temp,'.') = 0;
-						ImportObjectFromFile<UClass>( PkgObject, FName(Temp,FNAME_Add), Filename, GSystem );
-					}
+	// Init editor.
+	GEditor = this;
+	InitEditor();
 
-					// Verify that all script declared superclasses exist.
-					for( TObjectIterator<UClass> ItC; ItC; ++ItC )
-						if( ItC->ScriptText && ItC->GetSuperClass() )
-							if( !ItC->GetSuperClass()->ScriptText )
-								appErrorf( "Superclass %s of class %s not found", ItC->GetSuperClass()->GetName(), ItC->GetName() );
+	// Init transactioning.
+	Trans = CreateTrans();
 
-					// Bootstrap-recompile changed scripts.
-					Bootstrapping = 1;
-					MakeScripts( 0, 1 );
-					Bootstrapping = 0;
+	// Load classes for editing.
+	BeginLoad();
+	for( INT i=0; i<EditPackages.Num(); i++ )
+		if( !LoadPackage( NULL, *EditPackages(i), LOAD_NoWarn ) )
+				appErrorf( TEXT("Can't find edit package '%s'"), *EditPackages(i) );
+	EndLoad();
 
-					// If desired, export C++ header.
-					if( ParseParam( appCmdLine(), "H" ) )
-					{
-						// Tag AActor-derived classes in this package.
-						for( INT i=0; i<FName::GetMaxNames(); i++ )
-							if( FName::GetEntry(i) )
-								FName::GetEntry(i)->Flags &= ~RF_TagExp;
-						for( TObjectIterator<UClass> It; It; ++It )
-							It->ClearFlags( RF_TagImp | RF_TagExp );
-						for( TObjectIterator<UClass> It=TObjectIterator<UClass>(); It; ++It )
-							if( It->GetParent()==PkgObject )
-								It->SetFlags( RF_TagExp );
+	// Init the client.
+	UClass* ClientClass = StaticLoadClass( UClient::StaticClass(), NULL, TEXT("ini:Engine.Engine.ViewportManager"), NULL, LOAD_NoFail, NULL );
+	Client = (UClient*)StaticConstructObject( ClientClass );
+	Client->Init( this );
+	check(Client);
 
-						// Export the header.
-						appSprintf( Filename, "../%s/Inc/%sClasses.h", Pkg, Pkg );
-						debugf( NAME_Log, "Generating C++ header: %s", Filename );
-						if( !AActor::StaticClass->ExportToFile( Filename ) )
-							appErrorf( "Failed to export: %s", Filename );
-					}
+	// Checks.
+	VERIFY_CLASS_OFFSET(U,EditorEngine,ParentContext);
+	//!!if( sizeof(*this) !=GetClass()->GetPropertiesSize() )
+	//	appErrorf( "Editor size mismatch: C++ %i / UnrealScript %i", sizeof(*this), GetClass()->GetPropertiesSize() );
+	//!!check(sizeof(*this)==GetClass()->GetPropertiesSize());
 
-					// Save package.
-					appSprintf( Filename, "%s.u", Pkg );
-					GObj.SavePackage( PkgObject, NULL, RF_Standalone, Filename );
-				}
-			}
-		}
-		GIsRequestingExit=1;
-	}
-	else
-	{
-		// Load classes for editing.
-		GObj.BeginLoad();
-		for( INT i=0; i<ARRAY_COUNT(EditPackages); i++ )
-			if( EditPackages[i][0] )
-				if( !GObj.LoadPackage( NULL, EditPackages[i], LOAD_NoWarn|LOAD_KeepImports ) )
-					appErrorf( "Can't find edit package '%s'", EditPackages[i] );
-		GObj.EndLoad();
+	// Init rendering.
+	UClass* RenderClass = LoadClass<URenderBase>( NULL, TEXT("ini:Engine.Engine.Render"), NULL, LOAD_NoFail, NULL );
+	Render = (URenderBase*)StaticConstructObject( RenderClass );
+	Render->Init( this );
 
-		// Init the client.
-		UClass* ClientClass = GObj.LoadClass( UClient::StaticClass, NULL, "ini:Engine.Engine.ViewportManager", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-		Client = (UClient*)GObj.ConstructObject( ClientClass );
-		Client->Init( this );
-		check(Client);
+	// Set editor mode.
+	edcamSetMode( EM_ViewportMove );
 
-		// Checks.
-		VERIFY_CLASS_OFFSET(U,EditorEngine,ParentContext);
-		if( sizeof(*this) !=GetClass()->GetPropertiesSize() )
-			appErrorf( "Editor size mismatch: C++ %i / UnrealScript %i", sizeof(*this), GetClass()->GetPropertiesSize() );
-		check(sizeof(*this)==GetClass()->GetPropertiesSize());
+	// Info.
+	UPackage* LevelPkg = CreatePackage( NULL, TEXT("MyLevel") );
+	Level = new( LevelPkg, TEXT("MyLevel") )ULevel( this, 0 );
 
-		// Init rendering.
-		UClass* RenderClass = LoadClass<URenderBase>( NULL, "ini:Engine.Engine.Render", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-		Render = (URenderBase*)GObj.ConstructObject( RenderClass );
-		Render->Init( this );
+	// Objects.
+	Cylinder = new UPrimitive;
+	Results  = new( GetTransientPackage(), TEXT("Results") )UTextBuffer;
 
-		// Set editor mode.
-		edcamSetMode( EM_ViewportMove );
+	// Purge garbage.
+	Cleanse( 0, TEXT("startup") );
 
-		// Info.
-		UPackage* LevelPkg = GObj.CreatePackage(NULL,"MyLevel");
-		Level = new( LevelPkg, "MyLevel" )ULevel( this, 0 );
+	// Subsystem init messsage.
+	debugf( NAME_Init, TEXT("Editor engine initialized") );
 
-		// Objects.
-		Cylinder = new UPrimitive;
-		Results  = new( GObj.GetTransientPackage(), "Results" )UTextBuffer;
-
-		// Purge garbage.
-		Cleanse( *GSystem, 0, "startup" );
-
-		// Subsystem init messsage.
-		debugf( NAME_Init, "Editor engine initialized" );
-	}
 	unguard;
 };
 void UEditorEngine::Destroy()
@@ -203,14 +148,8 @@ void UEditorEngine::Destroy()
 	if( Trans )
 	{
 		if( GUndo )
-			debugf( NAME_Warning, "Warning: A transaction is active" );
-
-		// Purge any unused objects held in undo-limbo.
-		Trans->Reset ("shutdown");
-		delete Trans;
-		Trans = NULL;
-
-		debugf( NAME_Exit, "Transaction tracking system closed" );
+			debugf( NAME_Warning, TEXT("Warning: A transaction is active") );
+		Trans->Reset( TEXT("shutdown") );
 	}
 
 	// Topics.
@@ -218,15 +157,15 @@ void UEditorEngine::Destroy()
 	Level = NULL;
 
 	// Remove editor array from root.
-	debugf( NAME_Exit, "Editor closed" );
+	debugf( NAME_Exit, TEXT("Editor shut down") );
 
-	UEngine::Destroy();
+	Super::Destroy();
 	unguard;
 }
 void UEditorEngine::Serialize( FArchive& Ar )
 {
 	guard(UEditorEngine::Serialize);
-	UEngine::Serialize(Ar);
+	Super::Serialize(Ar);
 	Ar << Tools;
 	unguard;
 }
@@ -234,9 +173,9 @@ void UEditorEngine::RedrawLevel( ULevel* Level )
 {
 	guard(UEditorEngine::RedrawLevel);
 	if( Client && !ParentContext )
-		for( int i=0; i<Client->Viewports.Num(); i++ )
-			if( Client->Viewports(i)->Actor->XLevel == Level )
-				Client->Viewports(i)->Repaint();
+		for( INT i=0; i<Client->Viewports.Num(); i++ )
+			if( Client->Viewports(i)->Actor->GetLevel()==Level || Level==NULL )
+				Client->Viewports(i)->Repaint( 1 );
 	unguard;
 }
 void UEditorEngine::ResetSound()
@@ -245,7 +184,7 @@ void UEditorEngine::ResetSound()
 
 	if( Audio )
 		for( int i=0; i<Client->Viewports.Num(); i++ )
-			if( appStricmp(Client->Viewports(i)->GetName(), "Standard3V")==0 )
+			if( appStricmp(Client->Viewports(i)->GetName(), TEXT("Standard3V"))==0 )
 				Audio->SetViewport( Client->Viewports(i) );
 
 	unguard;
@@ -263,7 +202,7 @@ void UEditorEngine::Tick( float DeltaSeconds )
 	guard(UEditorEngine::Tick);
 
 	// Update subsystems.
-	GObj.Tick();				
+	StaticTick();				
 	GCache.Tick();
 
 	// Find active realtime camera.
@@ -282,8 +221,8 @@ void UEditorEngine::Tick( float DeltaSeconds )
 	// Update audio.
 	if( Audio )
 	{
-		uclock(Level->AudioTickCycles);
-		UViewport* AudioViewport = FindObject<UViewport>( GObj.GetTransientPackage(), "Standard3V" );
+		clock(Level->AudioTickCycles);
+		UViewport* AudioViewport = FindObject<UViewport>( ANY_PACKAGE, TEXT("Standard3V") );
 		FCoords C = GMath.ViewCoords;
 		FPointRegion Region(NULL);
 		if( AudioViewport )
@@ -292,7 +231,7 @@ void UEditorEngine::Tick( float DeltaSeconds )
 			Region = AudioViewport->Actor->Region;
 		}
 		Audio->Update( Region, C );
-		uunclock(Level->AudioTickCycles);
+		unclock(Level->AudioTickCycles);
 	}
 
 	// Render everything.
@@ -309,15 +248,14 @@ void UEditorEngine::Tick( float DeltaSeconds )
 //
 // Clean up after a major event like loading a file.
 //
-void UEditorEngine::Cleanse( FOutputDevice& Out, UBOOL Redraw, const char* TransReset )
+void UEditorEngine::Cleanse( UBOOL Redraw, const TCHAR* TransReset )
 {
 	guard(UEditorEngine::Cleanse);
 	check(TransReset);
-
-	// Perform an object purge.
 	if( GIsRunning && !Bootstrapping )
 	{
-		GObj.CollectGarbage( &Out, RF_Intrinsic | RF_Standalone );
+		// Collect garbage.
+		CollectGarbage( RF_Native | RF_Standalone );
 
 		// Reset the transaction tracking system if desired.
 		Trans->Reset( TransReset );
@@ -336,13 +274,13 @@ void UEditorEngine::Cleanse( FOutputDevice& Out, UBOOL Redraw, const char* Trans
 	Topics.
 ---------------------------------------------------------------------------------------*/
 
-void UEditorEngine::Get( const char *Topic, const char *Item, FOutputDevice &Out )
+void UEditorEngine::Get( const TCHAR* Topic, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(UEditorEngine::Get);
-	GTopics.Get( Level, Topic, Item, Out );
+	GTopics.Get( Level, Topic, Item, Ar );
 	unguard;
 }
-void UEditorEngine::Set( const char *Topic, const char *Item, const char *Value )
+void UEditorEngine::Set( const TCHAR* Topic, const TCHAR* Item, const TCHAR* Value )
 {
 	guard(UEditorEngine::Set);
 	GTopics.Set( Level, Topic, Item, Value );
@@ -354,8 +292,8 @@ void UEditorEngine::Set( const char *Topic, const char *Item, const char *Value 
 ---------------------------------------------------------------------------------------*/
 
 // Enum.
-AUTOREGISTER_TOPIC("Enum",EnumTopicHandler);
-void EnumTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Enum"),EnumTopicHandler);
+void EnumTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(EnumTopicHandler::Get);
 
@@ -365,70 +303,70 @@ void EnumTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 		for( int i=0; i<Enum->Names.Num(); i++ )
 		{
 			if( i > 0 )
-				Out.Logf(",");
-			Out.Logf( "%i - %s", i, *Enum->Names(i) );
+				Ar.Logf(TEXT(","));
+			Ar.Logf( TEXT("%i - %s"), i, *Enum->Names(i) );
 		}
 	}
 	unguard;
 }
-void EnumTopicHandler::Set(ULevel *Level, const char *Item, const char *Value)
+void EnumTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Value )
 {}
 
 // Music.
-AUTOREGISTER_TOPIC("Music",MusicTopicHandler);
-void MusicTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Music"),MusicTopicHandler);
+void MusicTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(MusicTopicHandler::Get);
-	if( ParseCommand(&Item,"FILETYPE") )
+	if( ParseCommand(&Item,TEXT("FILETYPE")) )
 	{
-		char Name[NAME_SIZE];
+		TCHAR Name[NAME_SIZE];
 		UPackage* Package=ANY_PACKAGE;
-		ParseObject<UPackage>( Item, "PACKAGE=", Package, NULL );
-		if( Parse( Item, "NAME=", Name, ARRAY_COUNT(Name) ) )
+		ParseObject<UPackage>( Item, TEXT("PACKAGE="), Package, NULL );
+		if( Parse( Item, TEXT("NAME="), Name, ARRAY_COUNT(Name) ) )
 		{
 			UMusic* Music = FindObject<UMusic>( Package, Name );
 			if( Music )
-				Out.Log( *Music->FileType );
+				Ar.Log( *Music->FileType );
 		}
 	}
 	unguard;
 }
-void MusicTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void MusicTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {}
 
 // Sound.
-AUTOREGISTER_TOPIC("Sound",SoundTopicHandler);
-void SoundTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Sound"),SoundTopicHandler);
+void SoundTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(SoundTopicHandler::Get);
-	if( ParseCommand(&Item,"FILETYPE") )
+	if( ParseCommand(&Item,TEXT("FILETYPE")) )
 	{
-		char Name[NAME_SIZE];
+		TCHAR Name[NAME_SIZE];
 		UPackage* Package=ANY_PACKAGE;
-		ParseObject<UPackage>( Item, "PACKAGE=", Package, NULL );
-		if( Parse( Item, "NAME=", Name, ARRAY_COUNT(Name) ) )
+		ParseObject<UPackage>( Item, TEXT("PACKAGE="), Package, NULL );
+		if( Parse( Item, TEXT("NAME="), Name, ARRAY_COUNT(Name) ) )
 		{
 			USound* Sound = FindObject<USound>( Package, Name );
 			if( Sound )
-				Out.Log( *Sound->FileType );
+				Ar.Log( *Sound->FileType );
 		}
 	}
 	unguard;
 }
-void SoundTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void SoundTopicHandler::Set(ULevel *Level, const TCHAR* Item, const TCHAR* Data)
 {}
 
 // Text.
-AUTOREGISTER_TOPIC("Text",TextTopicHandler);
-void TextTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
+AUTOREGISTER_TOPIC(TEXT("Text"),TextTopicHandler);
+void TextTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(TextTopicHandler::Get);
 	UTextBuffer* Text = FindObject<UTextBuffer>( ANY_PACKAGE, Item );
-	if( Text && Text->Text.Length() )
-		Out.Log( *Text->Text );
+	if( Text && Text->Text.Len() )
+		Ar.Log( *Text->Text );
 	unguard;
 }
-void TextTopicHandler::Set( ULevel *Level, const char *Item, const char *Data )
+void TextTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(TextTopicHandler::Set);
 	UTextBuffer* Text = FindObject<UTextBuffer>( ANY_PACKAGE, Item );
@@ -442,17 +380,17 @@ void TextTopicHandler::Set( ULevel *Level, const char *Item, const char *Data )
 }
 
 // Script.
-AUTOREGISTER_TOPIC("Script",ScriptTopicHandler);
-void ScriptTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
+AUTOREGISTER_TOPIC(TEXT("Script"),ScriptTopicHandler);
+void ScriptTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(ScriptTopicHandler::Get);
 	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Item );
 	UTextBuffer* Text = Class ? Class->ScriptText : NULL;
-	if( Text && Text->Text.Length() )
-		Out.Log( *Text->Text );
+	if( Text && Text->Text.Len() )
+		Ar.Log( *Text->Text );
 	unguard;
 }
-void ScriptTopicHandler::Set( ULevel* Level, const char* Item, const char* Data )
+void ScriptTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(ScriptTopicHandler::Set);
 	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Item );
@@ -468,17 +406,17 @@ void ScriptTopicHandler::Set( ULevel* Level, const char* Item, const char* Data 
 }
 
 // ScriptPos.
-AUTOREGISTER_TOPIC("ScriptPos",ScriptPosTopicHandler);
-void ScriptPosTopicHandler::Get( ULevel* Level, const char* Item, FOutputDevice& Out)
+AUTOREGISTER_TOPIC(TEXT("ScriptPos"),ScriptPosTopicHandler);
+void ScriptPosTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(ScriptPosTopicHandler::Get);
 	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Item );
 	UTextBuffer* Text = Class ? Class->ScriptText : NULL;
 	if( Text )
-		Out.Logf( "%i", Text->Pos );
+		Ar.Logf( TEXT("%i"), Text->Pos );
 	unguard;
 }
-void ScriptPosTopicHandler::Set( ULevel* Level, const char* Item, const char* Data )
+void ScriptPosTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(ScriptPosTopicHandler::Set);
 	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Item );
@@ -489,16 +427,16 @@ void ScriptPosTopicHandler::Set( ULevel* Level, const char* Item, const char* Da
 
 
 // ScriptTop.
-AUTOREGISTER_TOPIC("ScriptTop",ScriptTopTopicHandler);
-void ScriptTopTopicHandler::Get( ULevel* Level, const char* Item, FOutputDevice& Out )
+AUTOREGISTER_TOPIC(TEXT("ScriptTop"),ScriptTopTopicHandler);
+void ScriptTopTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(ScriptTopTopicHandler::Get);
 	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Item );
 	UTextBuffer* Text = Class ? Class->ScriptText : NULL;
-	if( Text ) Out.Logf("%i",Text->Top);
+	if( Text ) Ar.Logf(TEXT("%i"),Text->Top);
 	unguard;
 }
-void ScriptTopTopicHandler::Set( ULevel* Level, const char* Item, const char* Data )
+void ScriptTopTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(ScriptTopTopicHandler::Set);
 	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Item );
@@ -512,24 +450,24 @@ int CDECL ClassSortCompare( const void *elem1, const void *elem2 )
 {
 	return appStricmp((*(UClass**)elem1)->GetName(),(*(UClass**)elem2)->GetName());
 }
-AUTOREGISTER_TOPIC( "Class", ClassTopicHandler );
-void ClassTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
+AUTOREGISTER_TOPIC( TEXT("Class"), ClassTopicHandler );
+void ClassTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(ClassTopicHandler::Get);
 	enum	{MAX_RESULTS=1024};
 	int		NumResults = 0;
 	UClass	*Results[MAX_RESULTS];
 
-	if( ParseCommand(&Item,"PACKAGE") )
+	if( ParseCommand(&Item,TEXT("PACKAGE")) )
 	{
 		UClass* Class = NULL;
-		if( ParseObject<UClass>(Item,"CLASS=",Class,ANY_PACKAGE) )
-			Out.Log( Class->GetParent()->GetName() );
+		if( ParseObject<UClass>(Item,TEXT("CLASS="),Class,ANY_PACKAGE) )
+			Ar.Log( Class->GetOuter()->GetName() );
 	}
-	else if( ParseCommand(&Item,"QUERY") )
+	else if( ParseCommand(&Item,TEXT("QUERY")) )
 	{
 		UClass *Parent = NULL;
-		ParseObject<UClass>(Item,"PARENT=",Parent,ANY_PACKAGE);
+		ParseObject<UClass>(Item,TEXT("PARENT="),Parent,ANY_PACKAGE);
 
 		// Make a list of all child classes.
 		for( TObjectIterator<UClass> It; It && NumResults<MAX_RESULTS; ++It )
@@ -549,23 +487,23 @@ void ClassTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out
 					Children++;
 
 			// Add to result string.
-			if( i>0 ) Out.Log(",");
-			Out.Logf
+			if( i>0 ) Ar.Log(TEXT(","));
+			Ar.Logf
 			(
-				"%s%s|%s",
-				(	Results[i]->GetParent()->GetFName()==NAME_Engine
-				||	Results[i]->GetParent()->GetFName()==NAME_UnrealI
-				||	Results[i]->GetParent()->GetFName()==NAME_Core) ? "*" : "",
+				TEXT("%s%s|%s"),
+				(	Results[i]->GetOuter()->GetFName()==NAME_Engine
+				||	Results[i]->GetOuter()->GetFName()==NAME_UnrealI
+				||	Results[i]->GetOuter()->GetFName()==NAME_Core) ? TEXT("*") : TEXT(""),
 				Results[i]->GetName(),
-				Children ? "C" : "X"
+				Children ? TEXT("C") : TEXT("X")
 			);
 		}
 	}
-	if( ParseCommand(&Item,"GETCHILDREN") )
+	if( ParseCommand(&Item,TEXT("GETCHILDREN")) )
 	{
 		UClass *Parent = NULL;
-		ParseObject<UClass>(Item,"CLASS=",Parent,ANY_PACKAGE);
-		UBOOL Concrete=0; ParseUBOOL( Item, "CONCRETE=", Concrete );
+		ParseObject<UClass>(Item,TEXT("CLASS="),Parent,ANY_PACKAGE);
+		UBOOL Concrete=0; ParseUBOOL( Item, TEXT("CONCRETE="), Concrete );
 
 		// Make a list of all child classes.
 		for( TObjectIterator<UClass> It; It && NumResults<MAX_RESULTS; ++It )
@@ -579,30 +517,30 @@ void ClassTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out
 		for( int i=0; i<NumResults; i++ )
 		{
 			if( i>0 )
-				Out.Log( " " );
-			Out.Log( Results[i]->GetName() );
+				Ar.Log( TEXT(" ") );
+			Ar.Log( Results[i]->GetName() );
 		}
 	}
-	else if( ParseCommand(&Item,"EXISTS") )
+	else if( ParseCommand(&Item,TEXT("EXISTS")) )
 	{
 		UClass* Class;
-		if (ParseObject<UClass>(Item,"NAME=",Class,ANY_PACKAGE)) Out.Log("1");
-		else Out.Log("0");
+		if (ParseObject<UClass>(Item,TEXT("NAME="),Class,ANY_PACKAGE)) Ar.Log(TEXT("1"));
+		else Ar.Log(TEXT("0"));
 	}
-	else if( ParseCommand(&Item,"PACKAGE") )
+	else if( ParseCommand(&Item,TEXT("PACKAGE")) )
 	{
 		UClass *Class;
-		if( ParseObject<UClass>( Item, "CLASS=", Class, ANY_PACKAGE ) )
-			Out.Log( Class->GetParent()->GetName() );
+		if( ParseObject<UClass>( Item, TEXT("CLASS="), Class, ANY_PACKAGE ) )
+			Ar.Log( Class->GetOuter()->GetName() );
 	}
 	unguard;
 }
-void ClassTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void ClassTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {}
 
 // Actor.
-AUTOREGISTER_TOPIC("Actor",ActorTopicHandler);
-void ActorTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Actor"),ActorTopicHandler);
+void ActorTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(ActorTopicHandler::Get);
 
@@ -610,7 +548,7 @@ void ActorTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 	int		 n			= 0;
 	INT	    AnyClass	= 0;
 	UClass*	AllClass	= NULL;
-	for( int i=0; i<Level->Num(); i++ )
+	for( int i=0; i<Level->Actors.Num(); i++ )
 	{
 		if( Level->Actors(i) && Level->Actors(i)->bSelected )
 		{
@@ -622,38 +560,38 @@ void ActorTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 			n++;
 		}
 	}
-	if( !appStricmp(Item,"NumSelected") )
+	if( !appStricmp(Item,TEXT("NumSelected")) )
 	{
-		Out.Logf("%i",n);
+		Ar.Logf( TEXT("%i"), n );
 	}
-	else if( !appStricmp(Item,"ClassSelected") )
+	else if( !appStricmp(Item,TEXT("ClassSelected")) )
 	{
 		if( AnyClass && AllClass )
-			Out.Logf( "%s", AllClass->GetName() );
+			Ar.Logf( TEXT("%s"), AllClass->GetName() );
 	}
-	else if( !appStrnicmp(Item,"IsKindOf",8) )
+	else if( !appStrnicmp(Item,TEXT("IsKindOf"),8) )
 	{
 		// Sees if the one selected actor belongs to a class.
 		UClass *Class;
-		Out.Logf( "%i", ParseObject<UClass>(Item,"CLASS=",Class,ANY_PACKAGE) && AllClass && AllClass->IsChildOf(Class) );
+		Ar.Logf( TEXT("%i"), ParseObject<UClass>(Item,TEXT("CLASS="),Class,ANY_PACKAGE) && AllClass && AllClass->IsChildOf(Class) );
 	}
 	unguard;
 }
-void ActorTopicHandler::Set( ULevel *Level, const char *Item, const char *Data )
+void ActorTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {}
 
 // Lev.
-AUTOREGISTER_TOPIC("Lev",LevTopicHandler);
-void LevTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Lev"),LevTopicHandler);
+void LevTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(LevTopicHandler::Get);
 
 	INT ItemNum = appAtoi( Item );
 	if( ItemNum>=0 && ItemNum<ULevel::NUM_LEVEL_TEXT_BLOCKS && Level->TextBlocks[ItemNum] )
-		Out.Log( *Level->TextBlocks[ItemNum]->Text );
+		Ar.Log( *Level->TextBlocks[ItemNum]->Text );
 	unguard;
 }
-void LevTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void LevTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(LevTopicHandler::Set);
 
@@ -664,7 +602,7 @@ void LevTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
 	if ((ItemNum < 0) || (ItemNum >= ULevel::NUM_LEVEL_TEXT_BLOCKS)) return; // Invalid text block number
 
 	if( !Level->TextBlocks[ItemNum] )
-		Level->TextBlocks[ItemNum] = new( Level->GetParent(), NAME_None, RF_NotForClient|RF_NotForServer )UTextBuffer;
+		Level->TextBlocks[ItemNum] = new( Level->GetOuter(), NAME_None, RF_NotForClient|RF_NotForServer )UTextBuffer;
 	
 	Level->TextBlocks[ItemNum]->Text = Data;
 
@@ -672,30 +610,30 @@ void LevTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
 }
 
 // Mesh.
-AUTOREGISTER_TOPIC("Mesh",MeshTopicHandler);
-void MeshTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Mesh"),MeshTopicHandler);
+void MeshTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(MeshTopicHandler::Get);
 
-	if( !appStrnicmp(Item,"NUMANIMSEQS",11) )
+	if( !appStrnicmp(Item,TEXT("NUMANIMSEQS"),11) )
 	{
 		UMesh *Mesh;
-		if( ParseObject<UMesh>(Item,"NAME=",Mesh,ANY_PACKAGE) )
-			Out.Logf( "%i",Mesh->AnimSeqs.Num() );
+		if( ParseObject<UMesh>(Item,TEXT("NAME="),Mesh,ANY_PACKAGE) )
+			Ar.Logf( TEXT("%i"), Mesh->AnimSeqs.Num() );
 	}
-	else if( !appStrnicmp(Item,"ANIMSEQ",7) )
+	else if( !appStrnicmp(Item,TEXT("ANIMSEQ"),7) )
 	{
 		UMesh *Mesh;
 		INT   SeqNum;
-		if( ParseObject<UMesh>(Item,"NAME=",Mesh,ANY_PACKAGE) &&
-			(Parse(Item,"NUM=",SeqNum)) )
+		if( ParseObject<UMesh>(Item,TEXT("NAME="),Mesh,ANY_PACKAGE)
+		&&	(Parse(Item,TEXT("NUM="),SeqNum)) )
 		{
 			FMeshAnimSeq &Seq = Mesh->AnimSeqs(SeqNum);
 			if( Seq.Name!=NAME_None )
 			{
-				Out.Logf
+				Ar.Logf
 				(
-					"%s                                        %03i %03i",
+					TEXT("%s                                        %03i %03i"),
 					*Seq.Name,
 					SeqNum,
 					Seq.NumFrames
@@ -705,37 +643,37 @@ void MeshTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 	}
 	unguard;
 }
-void MeshTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void MeshTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(MeshTopicHandler::Set);
 	unguard;
 }
 
 // Texture.
-AUTOREGISTER_TOPIC("Texture",TextureTopicHandler);
-void TextureTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
+AUTOREGISTER_TOPIC(TEXT("Texture"),TextureTopicHandler);
+void TextureTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(TextureTopicHandler::Get);
 	UTexture* Texture;
-	if( ParseCommand(&Item,"CURRENTTEXTURE") )
+	if( ParseCommand(&Item,TEXT("CURRENTTEXTURE")) )
 	{
 		if( GEditor->CurrentTexture )
-			Out.Log( GEditor->CurrentTexture->GetPathName() );
+			Ar.Log( GEditor->CurrentTexture->GetPathName() );
 	}
-	else if( ParseObject<UTexture>(Item,"TEXTURE=",Texture,ANY_PACKAGE) )
+	else if( ParseObject<UTexture>(Item,TEXT("TEXTURE="),Texture,ANY_PACKAGE) )
 	{
-		if( ParseCommand(&Item,"PALETTE") )
+		if( ParseCommand(&Item,TEXT("PALETTE")) )
 		{
-			Out.Logf( "%s", Texture->Palette->GetPathName() );
+			Ar.Logf( TEXT("%s"), Texture->Palette->GetPathName() );
 		}
-		else if( ParseCommand(&Item,"SIZE") )
+		else if( ParseCommand(&Item,TEXT("SIZE")) )
 		{
-			Out.Logf( "%i,%i", Texture->USize, Texture->VSize );
+			Ar.Logf( TEXT("%i,%i"), Texture->USize, Texture->VSize );
 		}
 	}
 	unguard;
 }
-void TextureTopicHandler::Set(ULevel *Level, const char *Item, const char *Value)
+void TextureTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Value )
 {}
 
 /*-----------------------------------------------------------------------------
@@ -745,37 +683,33 @@ void TextureTopicHandler::Set(ULevel *Level, const char *Item, const char *Value
 //
 // Import text properties.
 //
-EDITOR_API const char* ImportProperties
+EDITOR_API const TCHAR* ImportProperties
 (
-	UClass*			ObjectClass,
-	BYTE*			Object,
-	ULevel*			Level,
-	const char*		Data,
-	UObject*		InParent
+	UClass*				ObjectClass,
+	BYTE*				Object,
+	ULevel*				Level,
+	const TCHAR*		Data,
+	UObject*			InParent,
+	FFeedbackContext*	Warn
 )
 {
 	guard(ImportProperties);
 	check(ObjectClass!=NULL);
 	check(Object!=NULL);
 
-	FMemMark Mark(GMem);
-	char* PropText	   = new(GMem,65536)char;
-	char* Top		   = &PropText[0];
-	UBOOL ImportedBrush = 0;
-
 	// Parse all objects stored in the actor.
 	// Build list of all text properties.
-	*PropText = 0;
-	char StrLine[256];
-	while( ParseLine( &Data, StrLine, 256 ) )
+	TCHAR StrLine[4096];
+	UBOOL ImportedBrush = 0;
+	while( ParseLine( &Data, StrLine, ARRAY_COUNT(StrLine) ) )
 	{
-		const char *Str = &StrLine[0];
-		if( GetBEGIN(&Str,"BRUSH") && ObjectClass->IsChildOf(ABrush::StaticClass) )
+		const TCHAR* Str = &StrLine[0];
+		if( GetBEGIN(&Str,TEXT("Brush")) && ObjectClass->IsChildOf(ABrush::StaticClass()) )
 		{
 			// Parse brush on this line.
 			guard(Brush);
-			char BrushName[NAME_SIZE];
-			if( Parse( Str, "NAME=", BrushName, NAME_SIZE ) )
+			TCHAR BrushName[NAME_SIZE];
+			if( Parse( Str, TEXT("Name="), BrushName, NAME_SIZE ) )
 			{
 				// If a brush with this name already exists in the
 				// level, rename the existing one.  This is necessary
@@ -786,142 +720,67 @@ EDITOR_API const char* ImportProperties
 				if( ExistingBrush )
 					ExistingBrush->Rename();
 
-				// Find model factory.!!
-				UFactory* ModelFactory=NULL;
-				for( TObjectIterator<UFactory> It; It; ++It )
-					if( appStricmp( It->GetClassName(), "ModelFactory" )==0 )
-						ModelFactory = *It;
-				check(ModelFactory);
-
 				// Create model.
-				UModel* Brush = (UModel*)ModelFactory->Create( UModel::StaticClass, InParent, BrushName, NULL, "t3d", Data, Data+appStrlen(Data) );
+				UModelFactory* ModelFactory = new UModelFactory;
+				ModelFactory->FactoryCreateText( UModel::StaticClass(), InParent, BrushName, 0, NULL, TEXT("t3d"), Data, Data+appStrlen(Data), GWarn );
 				ImportedBrush = 1;
 			}
 			unguard;
 		}
-		else if( GetEND(&Str,"ACTOR") || GetEND(&Str,"DEFAULTPROPERTIES") )
+		else if( GetEND(&Str,TEXT("Actor")) || GetEND(&Str,TEXT("DefaultProperties")) )
 		{
 			// End of properties.
 			break;
 		}
 		else
 		{
-			// More properties.
-			appStrcpy( Top, Str );
-			Top += appStrlen( Top );
-		}
-	}
-
-	// Parse all text properties.
-	guard(ImportAll);
-	for( TFieldIterator<UProperty> It(ObjectClass); It; ++It )
-	{
-		UProperty* Property = *It;
-		if( Property->Port() && appStricmp(Property->GetName(),"Zone")!=0 )//oldver
-		{
-			char LookFor[80];
-			for( INT j=0; j<Property->ArrayDim; j++ )
+			// Property.
+			TCHAR Token[4096];
+			while( *Str==' ' || *Str==9 )
+				Str++;
+			const TCHAR* Start=Str;
+			while( *Str && *Str!='=' && *Str!='(' )
+				Str++;
+			if( *Str )
 			{
-				BYTE* Value = (BYTE*)Object + Property->Offset + j*Property->GetElementSize();
-
-				if( Property->ArrayDim == 1 )
-					appSprintf( LookFor, "%s=", Property->GetName() );
-				else
-					appSprintf( LookFor, "%s(%i)=", Property->GetName(), j );
-				UByteProperty*      ByteProperty      = Cast<UByteProperty>( Property );
-				UBoolProperty*      BoolProperty      = Cast<UBoolProperty>( Property );
-				UObjectProperty*    ReferenceProperty = Cast<UObjectProperty>( Property );
-				UStringProperty*    StringProperty    = Cast<UStringProperty>( Property );
-				UStructProperty*    StructProperty    = Cast<UStructProperty>( Property );
-				if( ByteProperty )
+				appStrncpy( Token, Start, Str-Start+1 );
+				INT Index=0;
+				if( *Str=='(' )
 				{
-					if( !Parse( PropText, LookFor, *(BYTE *)Value ) && ByteProperty->Enum )
+					Str++;
+					Index = appAtoi(Str);
+					while( *Str && *Str!=')' )
+						Str++;
+					if( !*Str++ )
 					{
-						// Try to get enum tag.
-						char TempTag[NAME_SIZE];
-						if( Parse( PropText, LookFor, TempTag, NAME_SIZE ) )
-						{
-							// Map tag to enum index.
-							INT iEnum;
-							if( ByteProperty->Enum->Names.FindItem( TempTag, iEnum ) )
-								*(BYTE*)Value = iEnum;
-						}
+						Warn->Logf( NAME_ExecWarning, TEXT("%s: Missing ')' in default properties subscript: %s"), ObjectClass->GetPathName(), StrLine );
+						continue;
 					}
 				}
-				else if( Property->GetClass()==UIntProperty::StaticClass )
+				if( *Str++!='=' )
 				{
-					Parse( PropText, LookFor, *(INT *)Value );
+					Warn->Logf( NAME_ExecWarning, TEXT("%s: Missing '=' in default properties assignment: %s"), ObjectClass->GetPathName(), StrLine );
+					continue;
 				}
-				else if( BoolProperty )
+				UProperty* Property = FindField<UProperty>( ObjectClass, Token );
+				if( !Property )
 				{
-					UBOOL Result;
-					if( ParseUBOOL( PropText, LookFor, Result ) )
-					{
-						if (Result) *(DWORD *)Value |=  BoolProperty->BitMask;
-						else		*(DWORD *)Value &= ~BoolProperty->BitMask;
-					}
+					Warn->Logf( NAME_ExecWarning, TEXT("%s: Unknown property in defaults: %s"), ObjectClass->GetPathName(), StrLine );
+					continue;
 				}
-				else if( Property->GetClass()==UFloatProperty::StaticClass )
+				if( Index>=Property->ArrayDim )
 				{
-					Parse( PropText, LookFor, *(FLOAT *)Value );
+					Warn->Logf( NAME_ExecWarning, TEXT("%s: Out of bound array default property (%i/%i)"), ObjectClass->GetPathName(), Index, Property->ArrayDim );
+					continue;
 				}
-				else if( ReferenceProperty )
-				{
-					char Temp[256];
-					if( Parse( PropText, LookFor, Temp, ARRAY_COUNT(Temp) ) )
-						ReferenceProperty->ImportText( Temp, Value, 0 );
-				}
-				else if( Property->GetClass()==UNameProperty::StaticClass )
-				{
-					if( !Parse(PropText,LookFor,*(FName*)Value) )
-					{
-						if( Property->GetFName()==NAME_Tag )//oldver: Update name to tag.
-							Parse(PropText,"Name=",*(FName*)Value);
-						else if( Property->GetFName()==NAME_InitialState )//oldver: Update State to InitialState
-							Parse(PropText,"State=",*(FName*)Value);							
-					}
-				}
-				else if( StringProperty )
-				{
-					Parse( PropText, LookFor, (char*)Value,StringProperty->StringSize );
-				}
-				else if( StructProperty )
-				{
-					if( StructProperty->Struct->GetFName()==NAME_Vector )
-					{
-						GetFVECTOR( PropText, LookFor, *(FVector*)Value    );
-					}
-					else if( StructProperty->Struct->GetFName()==NAME_Rotator )
-					{
-						GetFROTATOR( PropText, LookFor, *(FRotator *)Value, 1 );
-					}
-					else
-					{
-						const char* Found = appStrfind( PropText, LookFor );
-						if( Found )
-							StructProperty->ImportText( Found + appStrlen(LookFor), Value, 0 );
-					}
-				}
-				else appErrorf
-				(
-					"Bad property type %s in %s of %s (%s)",
-					Property->GetClassName(),
-					Property->GetName(),
-					It.GetStruct()->GetName(),
-					ObjectClass->GetName()
-				);
+				if( appStricmp(Property->GetName(),TEXT("Name"))!=0 )
+					Property->ImportText( Str, Object + Property->Offset + Index*Property->ElementSize, PPF_Delimited );
 			}
 		}
 	}
-	unguard;
-
-	// Upgrade old-version stuff.
-	FVector PostPivot;
-	if( GetFVECTOR( PropText, "POSTPIVOT=", PostPivot ) && ObjectClass->IsChildOf(AActor::StaticClass) )
-		((AActor*)Object)->Location += PostPivot;
 
 	// Prepare brush.
-	if( ImportedBrush && ObjectClass->IsChildOf(ABrush::StaticClass) )
+	if( ImportedBrush && ObjectClass->IsChildOf(ABrush::StaticClass()) )
 	{
 		guard(PrepBrush);
 		check(GIsEditor);
@@ -939,7 +798,6 @@ EDITOR_API const char* ImportProperties
 		}
 		unguard;
 	}
-	Mark.Pop();
 	return Data;
 	unguard;
 }

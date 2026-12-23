@@ -1,9 +1,26 @@
 /*=============================================================================
 	APawn.h: Class functions residing in the APawn class.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
+	// Also defined in UnPath.h
+	enum EReachSpecFlags
+	{
+		R_WALK = 1,	//walking required
+		R_FLY = 2,   //flying required 
+		R_SWIM = 4,  //swimming required
+		R_JUMP = 8,   // jumping required
+		R_DOOR = 16,
+		R_SPECIAL = 32,
+		R_PLAYERONLY = 64
+	}; 
+
 	// Constructors.
+	APawn() {}
+
+	// AActor interface.
+	FLOAT GetNetPriority( AActor* Sent, FLOAT Time, FLOAT Lag );
+	INT* GetOptimizedRepList( BYTE* InDefault, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map );
 
 	// Latent movement
 	void setMoveTimer(FLOAT MoveSize);
@@ -13,11 +30,11 @@
 
 	// Seeing and hearing checks
 	void ShowSelf();
-	int CanHear(FVector NoiseLoc, FLOAT Loudness); 
+	int CanHear(FVector NoiseLoc, FLOAT Loudness, APawn *Other); 
 	DWORD LineOfSightTo(AActor *Other, int bShowSelf = 0);
 	void CheckEnemyVisible();
 
-	inline int walkToward(const FVector &Destination, FLOAT Movesize);
+	int walkToward(const FVector &Destination, FLOAT Movesize);
 
 	// reach tests
 	int pointReachable(FVector aPoint, int bKnowVisible = 0);
@@ -43,11 +60,19 @@
 	int TraverseFrom(AActor *startnode, int moveFlags);
 	int breadthPathFrom(AActor *startnode, AActor *&bestPath, int bSinglePath, int moveFlags);
 	FLOAT breadthPathToInventory(AActor *startnode, AActor *&bestPath, int moveFlags, FLOAT bestInventoryWeight, INT bPredictRespawns);
-	inline int calcMoveFlags();
+	inline int calcMoveFlags()
+	{
+		guard(APawn::calcMoveFlags);
+		return ( bCanWalk * R_WALK + bCanFly * R_FLY + bCanSwim * R_SWIM + bCanJump * R_JUMP 
+				+ bCanOpenDoors * R_DOOR + bCanDoSpecial * R_SPECIAL + bIsPlayer * R_PLAYERONLY); 
+		unguard;
+	}
 	void clearPaths();
 	void clearPath(ANavigationPoint *node);
 	void HandleSpecial(AActor *&bestPath);
 	int CanMoveTo(AActor *Anchor, AActor *Dest);
+	void SetRouteCache(ANavigationPoint *BestPath);
+	void ReverseRouteFor(ANavigationPoint *BestDest);
 
 	// Pawn physics modes
 	void physWalking(FLOAT deltaTime, INT Iterations);
@@ -58,14 +83,14 @@
 	void physicsRotation(FLOAT deltaTime, FVector OldVelocity);
 	void performPhysics(FLOAT DeltaSeconds);
 
-	// Intrinsics.
-	INTRINSIC(execPollWaitForLanding)
-	INTRINSIC(execPollMoveTo)
-	INTRINSIC(execPollMoveToward)
-	INTRINSIC(execPollStrafeTo)
-	INTRINSIC(execPollStrafeFacing)
-	INTRINSIC(execPollTurnToward)
-	INTRINSIC(execPollTurnTo)
+	// Natives.
+	DECLARE_FUNCTION(execPollWaitForLanding)
+	DECLARE_FUNCTION(execPollMoveTo)
+	DECLARE_FUNCTION(execPollMoveToward)
+	DECLARE_FUNCTION(execPollStrafeTo)
+	DECLARE_FUNCTION(execPollStrafeFacing)
+	DECLARE_FUNCTION(execPollTurnToward)
+	DECLARE_FUNCTION(execPollTurnTo)
 
 private:
 	FLOAT Swim(FVector Delta, FCheckResult &Hit); 
@@ -73,7 +98,7 @@ private:
 	void stepUp(FVector GravDir, FVector DesiredDir, FVector Delta, FCheckResult &Hit);
 	void calcVelocity(FVector AccelDir, FLOAT deltaTime, FLOAT maxSpeed, FLOAT friction, INT bFluid, INT bBrake, INT bBuoyant);
 	int findNewFloor(FVector OldLocation, FLOAT deltaTime, FLOAT remainingTime, INT Iterations);
-	inline int checkFloor(FVector Dir, FCheckResult &Hit);
+	int checkFloor(FVector Dir, FCheckResult &Hit);
 
 /*-----------------------------------------------------------------------------
 	The End.

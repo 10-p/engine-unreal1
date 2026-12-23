@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnVisi.cpp: Unreal visibility computation
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Description:
 	Visibility and zoining code.
@@ -24,6 +24,186 @@ FPoly BuildInfiniteFPoly( UModel *Model, INT iNode );
 #define VALID_SIDE         0.1   /* A normal must be at laest this long to be valid */
 #define VALID_CROSS        0.001 /* A cross product can be safely normalized if this big */
 #define EVOLUTE_VISIBILITY 0     /* Whether to perform view evolute visibility precomputation */
+
+/*-----------------------------------------------------------------------------
+	Bit arrays.
+-----------------------------------------------------------------------------*/
+
+//
+// A bit array.
+//
+class EDITOR_API UBitArray : public UObject
+{
+	DECLARE_CLASS(UBitArray,UObject,0)
+	NO_DEFAULT_CONSTRUCTOR(UBitArray)
+
+	// Variables.
+	TArray<DWORD> Data;
+	DWORD NumBits;
+
+	// Constructor.
+	UBitArray( DWORD InNumBits )
+	:	NumBits( InNumBits )
+	{
+		guard(UBitArray::UBitArray);
+		Data.Add( (InNumBits+31)/32 );
+		unguard;
+	}
+
+	// UObject interface.
+	void Serialize( FArchive& Ar );
+
+	// UBitArray interface.
+	UBOOL Get( DWORD i )
+	{
+		check(i<(DWORD)NumBits);
+		return (Data(i/32) & (1 << (i&31))) != 0;
+	}
+	void Set( DWORD i, UBOOL Value )
+	{
+		check(i<(DWORD)NumBits);
+		if( Value ) Data(i/32) |= 1 << (i&31);
+		else        Data(i/32) &= ~(1 << (i&31));
+	}
+};
+
+//
+// An nxn symmetric bit array.
+//
+class EDITOR_API UBitMatrix : public UBitArray
+{
+	DECLARE_CLASS(UBitMatrix,UBitArray,0)
+	NO_DEFAULT_CONSTRUCTOR(UBitMatrix)
+
+	// Variables.
+	DWORD Side;
+
+	// Constructor.
+	UBitMatrix( DWORD InSide )
+	:	UBitArray( InSide * (InSide + 1)/2 )
+	,	Side(InSide)
+	{}
+
+	// UObject interface.
+	void Serialize( FArchive& Ar )
+	{
+		guard(UBitMatrix::Serialize);
+		Super::Serialize( Ar );
+		Ar << AR_INDEX(Side);
+		unguardobj;
+	}
+
+	// UBitMatrix interface.
+	UBOOL Get( DWORD i, DWORD j )
+	{
+		check(i<Side&&j<Side);
+		return UBitArray::Get( (i<=j) ? (i + j*(j+1)/2) : (j + i*(i+1)/2) );
+	}
+	void Set( DWORD i, DWORD j, UBOOL Value )
+	{
+		check(i<Side&&j<Side);
+		UBitArray::Set( (i<=j) ? (i + j*(j+1)/2) : (j + i*(i+1)/2), Value );
+	}
+};
+
+/*-----------------------------------------------------------------------------
+	Bit arrays.
+-----------------------------------------------------------------------------*/
+
+//
+// Serialize helper.
+//
+static void EmitRunlength( FArchive &Ar, BYTE Code, int RunLength )
+{
+	BYTE A,B;
+	if( RunLength <= 63 )	Ar << (A=Code + 0x00 + RunLength);
+	else					Ar << (A=Code + 0x40 + (RunLength>>8)) << (B=RunLength);
+}
+
+//
+// UBitArray serializer.
+//
+void UBitArray::Serialize( FArchive &Ar )
+{
+	guard(UBitArray::Serialize);
+	Super::Serialize( Ar );
+
+	Ar << AR_INDEX(NumBits);
+	if( Ar.IsSaving() )
+	{
+		// Save the bit array compressed.
+		UBOOL Value    = 0;
+		INT  RunLength = 0;
+		for( DWORD i=0; i<NumBits; i++ )
+		{
+			if( Get(i)==Value )
+			{
+				// No change in value.
+				if( ++RunLength == 16383 )
+				{
+					// Overflow, so emit 01 + RunLength[0-16383] + 00+RunLength[0]
+					EmitRunlength(Ar, 0, RunLength);
+					Value     = !Value;
+					RunLength = 0;
+				}
+			}
+			else
+			{
+				// Change in value.
+				if( i+1==NumBits || Get(i+1)!=Value )
+				{
+					// Permanent change in value.					
+					EmitRunlength(Ar, 0, RunLength);
+					Value     = !Value;
+					RunLength = 0;
+				}
+				else
+				{
+					// Temporary 1-bit change in value.
+					EmitRunlength(Ar, 0x80, RunLength);
+					RunLength = 0;
+				}
+			}
+		}
+	}
+	else if( Ar.IsLoading() )
+	{
+		// Load the bit array.
+		DWORD Count = 0, RunLength;
+		UBOOL  Value = 0;
+		BYTE  A, B;
+		while( Count<NumBits )
+		{
+			Ar << A;
+			RunLength = A & 0x3f;
+			if( A & 0x40 )
+			{
+				// Two byte runlength.
+				Ar << B;
+				RunLength = (RunLength << 8) + B;
+			}
+			while( RunLength-->0 && Count<NumBits )
+			{
+				// Fill RunLength.
+				Set(Count++,Value);
+			}
+			if( A & 0x80 && Count<NumBits)
+			{
+				// Write one opposite bit.
+				Set(Count++,!Value);
+			}
+			else
+			{
+				// Flip value.
+				Value = !Value;
+			}
+		}
+	}
+	unguardobj;
+}
+IMPLEMENT_CLASS(UBitArray);
+IMPLEMENT_CLASS(UBitMatrix);
+
 
 /*-----------------------------------------------------------------------------
 	Globals.
@@ -187,12 +367,12 @@ void FEditorVisibility::TagZonePortalFragment
 	guard(FEditorVisibility::TagZonePortalFragment);
 
 	// Add this node to the bsp as a coplanar to its generator.
-	INT iNewNode = GEditor->bspAddNode( Model, iGeneratingNode, NODE_Plane, Model->Nodes->Element(iGeneratingNode).NodeFlags | NF_IsNew, &Poly );
+	INT iNewNode = GEditor->bspAddNode( Model, iGeneratingNode, NODE_Plane, Model->Nodes(iGeneratingNode).NodeFlags | NF_IsNew, &Poly );
 
 	// Set the node's zones.
-	int Backward = (Poly.Normal | Model->Nodes->Element(iGeneratingBase).Plane) < 0.0;
-	Model->Nodes->Element(iNewNode).iZone[Backward^0] = iBackLeaf ==INDEX_NONE ? 0 : Model->Leaves(iBackLeaf ).iZone;
-	Model->Nodes->Element(iNewNode).iZone[Backward^1] = iFrontLeaf==INDEX_NONE ? 0 : Model->Leaves(iFrontLeaf).iZone;
+	int Backward = (Poly.Normal | Model->Nodes(iGeneratingBase).Plane) < 0.0;
+	Model->Nodes(iNewNode).iZone[Backward^0] = iBackLeaf ==INDEX_NONE ? 0 : Model->Leaves(iBackLeaf ).iZone;
+	Model->Nodes(iNewNode).iZone[Backward^1] = iFrontLeaf==INDEX_NONE ? 0 : Model->Leaves(iFrontLeaf).iZone;
 
 	unguard;
 }
@@ -263,7 +443,7 @@ void FEditorVisibility::AddPortal
 #if DEBUG_PORTALS
 		//debugf("AddPortal: %i verts",Poly.NumVertices);
 		Poly.PolyFlags |= PF_NotSolid;
-		DEBUG_Brush->Brush->Polys->AddItem(Poly);
+		new(DEBUG_Brush->Brush->Polys)FPoly(Poly);
 #endif
 	}
 	unguard;
@@ -306,8 +486,8 @@ void FEditorVisibility::FilterThroughSubtree
 				Pass,
 				iGeneratingNode,
 				iGeneratingBase,
-				Model->Nodes->Element(iNode).iLeaf[1],
-				Model->Nodes->Element(iNode).iFront,
+				Model->Nodes(iNode).iLeaf[1],
+				Model->Nodes(iNode).iFront,
 				Split==SP_Front ? Poly : Front,
 				Func,
 				iBackLeaf
@@ -320,8 +500,8 @@ void FEditorVisibility::FilterThroughSubtree
 		// Loop with back.
 		if( Split == SP_Split )
 			Poly = Back;
-		iParentLeaf = Model->Nodes->Element(iNode).iLeaf[0];
-		iNode       = Model->Nodes->Element(iNode).iBack;
+		iParentLeaf = Model->Nodes(iNode).iLeaf[0];
+		iNode       = Model->Nodes(iNode).iBack;
 	}
 
 	// We reached a leaf in this subtree.
@@ -330,8 +510,8 @@ void FEditorVisibility::FilterThroughSubtree
 		1,
 		iGeneratingNode,
 		iGeneratingBase,
-		Model->Nodes->Element(iGeneratingBase).iLeaf[1],
-		Model->Nodes->Element(iGeneratingBase).iFront,
+		Model->Nodes(iGeneratingBase).iLeaf[1],
+		Model->Nodes(iGeneratingBase).iFront,
 		Poly,
 		Func,
 		iParentLeaf
@@ -356,8 +536,7 @@ void FEditorVisibility::MakePortalsClip
 	// Clip by all parents.
 	while( Clip < NumClips )
 	{
-		INT		 iClipNode = Clips[Clip] & ~CLIP_BACK_FLAG;
-		FBspNode &Node     = Model->Nodes->Element(iClipNode);
+		INT iClipNode = Clips[Clip] & ~CLIP_BACK_FLAG;
 
 		// Subdivide if poly vertices overflow.
 		if( Poly.NumVertices >= FPoly::VERTEX_THRESHOLD )
@@ -396,8 +575,8 @@ void FEditorVisibility::MakePortalsClip
 		0,
 		iNode,
 		iNode,
-		Model->Nodes->Element(iNode).iLeaf[0],
-		Model->Nodes->Element(iNode).iBack,
+		Model->Nodes(iNode).iLeaf[0],
+		Model->Nodes(iNode).iBack,
 		Poly,
 		Func,
 		INDEX_NONE
@@ -417,29 +596,29 @@ void FEditorVisibility::MakePortals( INT iNode )
 	FPoly Poly = BuildInfiniteFPoly( Model, iNode );
 
 	// Filter the portal through this subtree.
-	MakePortalsClip( iNode, Poly, 0, &FEditorVisibility::AddPortal);
+	MakePortalsClip( iNode, Poly, 0, &FEditorVisibility::AddPortal );
 
 	// Make portals for front.
-	if( Model->Nodes->Element(iNode).iFront != INDEX_NONE )
+	if( Model->Nodes(iNode).iFront != INDEX_NONE )
 	{
 		Clips[NumClips++] = iNode;
-		MakePortals( Model->Nodes->Element(iNode).iFront );
+		MakePortals( Model->Nodes(iNode).iFront );
 		NumClips--;
 	}
 
 	// Make portals for back.
-	if( Model->Nodes->Element(iNode).iBack != INDEX_NONE )
+	if( Model->Nodes(iNode).iBack != INDEX_NONE )
 	{
 		Clips[NumClips++] = iNode | CLIP_BACK_FLAG;
-		MakePortals( Model->Nodes->Element(iNode).iBack );
+		MakePortals( Model->Nodes(iNode).iBack );
 		NumClips--;
 	}
 
 	// For all zone portals at this node, mark the matching FPortals as blocked.
 	while( iNode != INDEX_NONE )
 	{
-		FBspNode& Node = Model->Nodes->Element( iNode      );
-		FBspSurf& Surf = Model->Surfs->Element( Node.iSurf );
+		FBspNode& Node = Model->Nodes( iNode      );
+		FBspSurf& Surf = Model->Surfs( Node.iSurf );
 		if( (Surf.PolyFlags & PF_Portal) && GEditor->bspNodeToFPoly( Model, iNode, &Poly ) )
 		{
 			NumZonePortals++;
@@ -449,8 +628,8 @@ void FEditorVisibility::MakePortals( INT iNode )
 				0,
 				iNode,
 				iOriginalNode,
-				Model->Nodes->Element(iOriginalNode).iLeaf[0],
-				Model->Nodes->Element(iOriginalNode).iBack,
+				Model->Nodes(iOriginalNode).iLeaf[0],
+				Model->Nodes(iOriginalNode).iBack,
 				Poly,
 				&FEditorVisibility::BlockPortal,
 				INDEX_NONE
@@ -473,7 +652,7 @@ void FEditorVisibility::AssignLeaves( INT iNode, INT Outside )
 {
 	guard(FEditorVisibility::AssignLeaves);
 
-	FBspNode &Node = Model->Nodes->Element(iNode);
+	FBspNode &Node = Model->Nodes(iNode);
 	for( int IsFront=0; IsFront<2; IsFront++ )
 	{
 		if( Node.iChild[IsFront] != INDEX_NONE )
@@ -512,11 +691,11 @@ INT FEditorVisibility::ActorVisibility
 		INT iNode=0, iParent=0, IsFront=0;
 		while( iNode != INDEX_NONE )
 		{
-			IsFront = (Model->Nodes->Element(iNode).Plane.PlaneDot(Actor->Location) > 0.0);
+			IsFront = (Model->Nodes(iNode).Plane.PlaneDot(Actor->Location) > 0.0);
 			iParent = iNode;
-			iNode   = Model->Nodes->Element(iNode).iChild[IsFront];
+			iNode   = Model->Nodes(iNode).iChild[IsFront];
 		}
-		iLeaf = Model->Nodes->Element(iParent).iLeaf[IsFront];
+		iLeaf = Model->Nodes(iParent).iLeaf[IsFront];
 		if( iLeaf == INDEX_NONE )
 			return 0;
 		goto DistanceOk;
@@ -526,12 +705,12 @@ INT FEditorVisibility::ActorVisibility
 	if( Clipper )
 	{
 		Clipper->PolyFlags |= PF_NotSolid;
-		DEBUG_Brush->Polys->AddItem( *Clipper );
+		new(DEBUG_Brush->Polys)FPoly( *Clipper );
 	}
 #endif
 
 	// If all of this leaves' portals' vertices are too far from the lightsource,
-	// the light doesn't permeate this leaf. !!not always correct
+	// the light doesn't permeate this leaf. !!not always correct if nearest line-to-plane falls within polygon
 	for( Portal=LeafPortals[iLeaf]; Portal!=NULL; Portal=Portal->Next(iLeaf) )
 	{
 		FPoly Poly;
@@ -551,7 +730,7 @@ INT FEditorVisibility::ActorVisibility
 			break;
 	if( !Link )
 	{
-		LeafLights[iLeaf] = new FActorLink( Actor, LeafLights[iLeaf] );
+		LeafLights[iLeaf] = new(GMem)FActorLink( Actor, LeafLights[iLeaf] );
 		Count++;
 	}
 
@@ -639,7 +818,7 @@ int FEditorVisibility::ClipToMaximalSheetWrapping
 			RefNormal *= Sign / appSqrt(NormalSquared);
 
 			// Test B split to make sure the logic is ok.
-			//static const char *Sp[4]={"Plane","Front","Back ","Split"};
+			//static const TCHAR *Sp[4]={"Plane","Front","Back ","Split"};
 			FPoly BB=B; int BSplit = BB.SplitWithPlane(A.Vertex[iA0],Phase*RefNormal,NULL,NULL,1);
 			if( BSplit != SP_Back )
 			{
@@ -777,12 +956,12 @@ void FEditorVisibility::BspCrossVisibility
 void FEditorVisibility::BspVisibility( INT iNode )
 {
 	guard(FEditorVisibility::BspVisibility);
-	FBspNode& Node = Model->Nodes->Element(iNode);
+	FBspNode& Node = Model->Nodes(iNode);
 	INT FragmentCount = 0;
 	FPortal* ClipPortal;
 
 	// Mark this node's portals as partitioners.
-	for( ClipPortal = NodePortals[iNode]; ClipPortal; ClipPortal=ClipPortal->NodeNext )
+	for( FPortal* ClipPortal = NodePortals[iNode]; ClipPortal; ClipPortal=ClipPortal->NodeNext )
 		ClipPortal->IsTesting++;
 
 	// Recurse, so that we can use intersubtree visibility to reject intrasubtree
@@ -794,7 +973,7 @@ void FEditorVisibility::BspVisibility( INT iNode )
 	// Test all portals at this node.
 	for( ClipPortal=NodePortals[iNode]; ClipPortal; ClipPortal=ClipPortal->NodeNext )
 	{
-		GSystem->StatusUpdatef( NumBspPortals, NumPortals, "Convolving %i/%i", NumBspPortals, NumPortals );
+		GWarn->StatusUpdatef( NumBspPortals, NumPortals, TEXT("Convolving %i/%i"), NumBspPortals, NumPortals );
 		BspCrossVisibility
 		(
 			ClipPortal->iFrontLeaf,
@@ -873,10 +1052,10 @@ void FEditorVisibility::CheckVolumeVisibility
 				{
 #if DEBUG_WRAPS
 					ClippedSource.PolyFlags |= PF_NotSolid;
-					DEBUG_Brush->Polys->AddItem(ClippedSource);
+					new(DEBUG_Brush->Polys)FPoly(ClippedSource);
 
 					NewClip.PolyFlags |= PF_NotSolid;
-					DEBUG_Brush->Polys->AddItem(NewClip);
+					new(DEBUG_Brush->Polys)FPoly(NewClip);
 #endif
 					if( iNewTestLeaf != iSourceLeaf )
 					{
@@ -903,6 +1082,7 @@ void FEditorVisibility::FormZonesFromLeaves()
 {
 	guard(FEditorVisibility::FormZonesFromLeaves);
 	FMemMark Mark(GMem);
+	INT i;
 
 	// Go through all portals and merge the adjoining zones.
 	for( FPortal* Portal=FirstPortal; Portal; Portal=Portal->GlobalNext )
@@ -919,6 +1099,68 @@ void FEditorVisibility::FormZonesFromLeaves()
 		}
 	}
 	
+#if 0 //LEGEND
+	// By Mark Poesch:
+	// WOT-specific zoning algorithm to help control merged zones
+	// determine which zones are visible to ZoneInfo actors.
+	bool ValidZones[ 32768 ];
+	for( int i = 0; i < ARRAY_COUNT(ValidZones); i++ ) {
+		ValidZones[i] = false;
+	}
+	for( int iActor=0; iActor<Level->Actors.Num(); iActor++ )
+	{
+		AZoneInfo* Actor = Cast<AZoneInfo>( Level->Actors(iActor) );
+		if( Actor && !Actor->IsA(ALevelInfo::StaticClass()) )
+		{
+			FPointRegion Region = Model->PointRegion( Level->GetLevelInfo(), Actor->Location );
+			int iZone = Model->Leaves( Region.iLeaf ).iZone;
+			ValidZones[ iZone ] = true;
+			debugf( NAME_Log, "iActor: %2d (AZoneInfo) marked iZone: %3d valid", iActor, iZone );
+		}
+	}
+
+	// Renumber the leaves, but flag leaves not proximate to ZoneInfo actors for special handling
+	int NumZones=0;
+	for( i=0; i<Model->Leaves.Num(); i++ )
+	{
+		if( Model->Leaves(i).iZone >= NumZones )
+		{
+			// map invalid zones to zone -1 (to indicate that they're handled, but special)
+			// they will be remapped to 62/63 (the bad place) below
+			int iZone;
+			if( ValidZones[ Model->Leaves(i).iZone ] ) {
+				iZone = NumZones;
+				debugf( NAME_Log, "Moving zone %3d to zone %2d", Model->Leaves(i).iZone, iZone + 1 );
+			} else {
+				iZone = -1;
+				debugf( NAME_Log, "Moving zone %3d to the bad place (63)", Model->Leaves(i).iZone );
+			}
+
+			// remap all the zones to the new iZone
+			for( int j=i+1; j<Model->Leaves.Num(); j++ )
+				if( Model->Leaves(j).iZone == Model->Leaves(i).iZone )
+					Model->Leaves(j).iZone = iZone;
+			Model->Leaves(i).iZone = iZone;
+
+			// if the iZone was "the bad place", don't increment the zone count
+			if( iZone != -1 ) {
+				NumZones++;
+				if( NumZones >= 62 )
+				{
+					debugf( NAME_Log, "WARNING: NumZones constrained to 62 -- zones merged!" );
+					NumZones = 0;
+				}
+			}
+		}
+	}
+
+	// remap zones in "the bad place" to 62 (they'll be shifted to 63 below).
+	for( i = 0; i < Model->Leaves.Num(); i++ )
+		if( Model->Leaves(i).iZone == -1 )
+			Model->Leaves(i).iZone = 62;
+
+	debugf( NAME_Log, "WOT ZONING ACTIVE: Found %i zones", NumZones );
+#else
 	// Renumber the leaves.
 	INT NumZones=0;
 	for( INT i=0; i<Model->Leaves.Num(); i++ )
@@ -931,14 +1173,15 @@ void FEditorVisibility::FormZonesFromLeaves()
 			Model->Leaves(i).iZone = NumZones++;
 		}
 	}
-	debugf( NAME_Log, "Found %i zones", NumZones );
+	debugf( NAME_Log, TEXT("Found %i zones"), NumZones );
+#endif
 
 	// Confine the zones to 1-63.
-	for( INT i=0; i<Model->Leaves.Num(); i++ )
+	for( i=0; i<Model->Leaves.Num(); i++ )
 		Model->Leaves(i).iZone = (Model->Leaves(i).iZone % 63) + 1;
 
 	// Set official zone count.
-	Model->Nodes->NumZones = Clamp(NumZones+1,1,64);
+	Model->NumZones = Clamp(NumZones+1,1,64);
 
 	Mark.Pop();
 	unguard;
@@ -957,13 +1200,14 @@ void FEditorVisibility::AssignAllZones( INT iNode, int Outside )
 {
 	guard(FEditorVisibility::AssignAllZones);
 	INT iOriginalNode = iNode;
+	INT i;
 
 	// Recursively assign zone numbers to children.
-	if( Model->Nodes->Element(iOriginalNode).iFront != INDEX_NONE )
-		AssignAllZones( Model->Nodes->Element(iOriginalNode).iFront, Outside || Model->Nodes->Element(iOriginalNode).IsCsg(NF_NotVisBlocking) );
+	if( Model->Nodes(iOriginalNode).iFront != INDEX_NONE )
+		AssignAllZones( Model->Nodes(iOriginalNode).iFront, Outside || Model->Nodes(iOriginalNode).IsCsg(NF_NotVisBlocking) );
 	
-	if( Model->Nodes->Element(iOriginalNode).iBack != INDEX_NONE )
-		AssignAllZones( Model->Nodes->Element(iOriginalNode).iBack, Outside && !Model->Nodes->Element(iOriginalNode).IsCsg(NF_NotVisBlocking) );
+	if( Model->Nodes(iOriginalNode).iBack != INDEX_NONE )
+		AssignAllZones( Model->Nodes(iOriginalNode).iBack, Outside && !Model->Nodes(iOriginalNode).IsCsg(NF_NotVisBlocking) );
 
 	// Make sure this node's polygon resides in a single zone.  In other words,
 	// find all of the zones belonging to outside Bsp leaves and make sure their
@@ -971,53 +1215,53 @@ void FEditorVisibility::AssignAllZones( INT iNode, int Outside )
 	while( iNode != INDEX_NONE )
 	{
 		FPoly Poly;
-		if( !(Model->Nodes->Element(iNode).NodeFlags & NF_IsNew) && GEditor->bspNodeToFPoly( Model, iNode, &Poly ) )
+		if( !(Model->Nodes(iNode).NodeFlags & NF_IsNew) && GEditor->bspNodeToFPoly( Model, iNode, &Poly ) )
 		{
 			// Make sure this node is added to the BSP properly.
-			int OriginalNumNodes = Model->Nodes->Num();
+			int OriginalNumNodes = Model->Nodes.Num();
 			FilterThroughSubtree
 			(
 				0,
 				iNode,
 				iOriginalNode,
-				Model->Nodes->Element(iOriginalNode).iLeaf [0],
-				Model->Nodes->Element(iOriginalNode).iChild[0],
+				Model->Nodes(iOriginalNode).iLeaf [0],
+				Model->Nodes(iOriginalNode).iChild[0],
 				Poly,
 				&FEditorVisibility::TagZonePortalFragment,
 				INDEX_NONE
 			);
 
 			// See if all of all non-interior added fragments are in the same zone.
-			if( Model->Nodes->Num() > OriginalNumNodes )
+			if( Model->Nodes.Num() > OriginalNumNodes )
 			{
 				int CanMerge=1, iZone[2]={0,0};
-				for( int i=OriginalNumNodes; i<Model->Nodes->Num(); i++ )
+				for( int i=OriginalNumNodes; i<Model->Nodes.Num(); i++ )
 					for( int j=0; j<2; j++ )
-						if( Model->Nodes->Element(i).iZone[j] != 0 )
-							iZone[j] = Model->Nodes->Element(i).iZone[j];
-				for( int i=OriginalNumNodes; i<Model->Nodes->Num(); i++ )
+						if( Model->Nodes(i).iZone[j] != 0 )
+							iZone[j] = Model->Nodes(i).iZone[j];
+				for( i=OriginalNumNodes; i<Model->Nodes.Num(); i++ )
 					for( int j=0; j<2; j++ )
-						if( Model->Nodes->Element(i).iZone[j]!=0 && Model->Nodes->Element(i).iZone[j]!=iZone[j] )
+						if( Model->Nodes(i).iZone[j]!=0 && Model->Nodes(i).iZone[j]!=iZone[j] )
 							CanMerge=0;
 				if( CanMerge )
 				{
 					// All fragments were in the same zone, so keep the original and discard the new fragments.
-					for( int i=OriginalNumNodes; i<Model->Nodes->Num(); i++ )
-						Model->Nodes->Element(i).NumVertices = 0;
-					for( int i=0; i<2; i++ )
-						Model->Nodes->Element(iNode).iZone[i] = iZone[i];
+					for( i=OriginalNumNodes; i<Model->Nodes.Num(); i++ )
+						Model->Nodes(i).NumVertices = 0;
+					for( i=0; i<2; i++ )
+						Model->Nodes(iNode).iZone[i] = iZone[i];
 				}
 				else
 				{
 					// Keep the multi-zone fragments and remove the original plus any interior unnecessary polys.
-					Model->Nodes->Element(iNode).NumVertices = 0;
-					for( int i=OriginalNumNodes; i<Model->Nodes->Num(); i++ )
-						if( Model->Nodes->Element(i).iZone[0]==0 && Model->Nodes->Element(i).iZone[1]==0 )
-							Model->Nodes->Element(i).NumVertices = 0;
+					Model->Nodes(iNode).NumVertices = 0;
+					for( i=OriginalNumNodes; i<Model->Nodes.Num(); i++ )
+						if( Model->Nodes(i).iZone[0]==0 && Model->Nodes(i).iZone[1]==0 )
+							Model->Nodes(i).NumVertices = 0;
 				}
 			}
 		}
-		iNode = Model->Nodes->Element(iNode).iPlane;
+		iNode = Model->Nodes(iNode).iPlane;
 	}
 	unguard;
 }
@@ -1036,7 +1280,7 @@ QWORD BuildZoneMasks( UModel* Model, INT iNode )
 {
 	guard(FEditorVisibility::BuildZoneMasks);
 
-	FBspNode& Node = Model->Nodes->Element(iNode);
+	FBspNode& Node = Model->Nodes(iNode);
 	QWORD ZoneMask = 0;
 
 	if( Node.iZone[0]!=0 ) ZoneMask |= ((QWORD)1) << Node.iZone[0];
@@ -1062,22 +1306,23 @@ QWORD BuildZoneMasks( UModel* Model, INT iNode )
 void FEditorVisibility::BuildConnectivity()
 {
 	guard(FEditorVisibility::BuildConnectivity);
+	INT i;
 
-	for( int i=0; i<64; i++ )
+	for( i=0; i<64; i++ )
 	{
 		// Init to identity.
-		Model->Nodes->Zones[i].Connectivity = ((QWORD)1)<<i;
+		Model->Zones[i].Connectivity = ((QWORD)1)<<i;
 	}
-	for( int i=0; i<Model->Nodes->Num(); i++ )
+	for( i=0; i<Model->Nodes.Num(); i++ )
 	{
 		// Process zones connected by portals.
-		FBspNode &Node = Model->Nodes->Element(i);
-		FBspSurf &Surf = Model->Surfs->Element(Node.iSurf);
+		FBspNode &Node = Model->Nodes(i);
+		FBspSurf &Surf = Model->Surfs(Node.iSurf);
 
 		if( Surf.PolyFlags & PF_Portal )
 		{
-			Model->Nodes->Zones[Node.iZone[1]].Connectivity |= ((QWORD)1) << Node.iZone[0];
-			Model->Nodes->Zones[Node.iZone[0]].Connectivity |= ((QWORD)1) << Node.iZone[1];
+			Model->Zones[Node.iZone[1]].Connectivity |= ((QWORD)1) << Node.iZone[0];
+			Model->Zones[Node.iZone[0]].Connectivity |= ((QWORD)1) << Node.iZone[1];
 		}
 	}
 	unguard;
@@ -1097,30 +1342,31 @@ void FEditorVisibility::BuildZoneInfo()
 {
 	guard(FEditorVisibility::BuildZoneInfo);
 	int Infos=0, Duplicates=0, Zoneless=0;
-	GSystem->StatusUpdatef( 0, 0, "Computing zones" );
+	GWarn->StatusUpdatef( 0, 0, TEXT("Computing zones") );
+	INT iActor, i;
 
-	for( int i=0; i<UBspNodes::MAX_ZONES; i++ )
+	for( INT i=0; i<FBspNode::MAX_ZONES; i++ )
 	{
 		// By default, the LevelInfo (actor 0) acts as the ZoneInfo
 		// for all zones which don't have individual ZoneInfo's.
-		Model->Nodes->Zones[i].ZoneActor = NULL;
+		Model->Zones[i].ZoneActor = NULL;
 	}
-	for( INT iActor=0; iActor<Level->Num(); iActor++ )
+	for( INT iActor=0; iActor<Level->Actors.Num(); iActor++ )
 	{
 		if( Level->Actors(iActor) )
 			Level->Actors(iActor)->Region = FPointRegion( Level->GetLevelInfo(), INDEX_NONE, 0 );
 	}
-	for( INT iActor=0; iActor<Level->Num(); iActor++ )
+	for( iActor=0; iActor<Level->Actors.Num(); iActor++ )
 	{
 		AZoneInfo* Actor = Cast<AZoneInfo>( Level->Actors(iActor) );
-		if( Actor && !Actor->IsA(ALevelInfo::StaticClass) )
+		if( Actor && !Actor->IsA(ALevelInfo::StaticClass()) )
 		{
 			Actor->Region = Model->PointRegion( Level->GetLevelInfo(), Actor->Location );
 			if( Actor->Region.ZoneNumber == 0 )
 			{
 				Zoneless++;
 			}
-			else if( Model->Nodes->Zones[Actor->Region.ZoneNumber].ZoneActor )
+			else if( Model->Zones[Actor->Region.ZoneNumber].ZoneActor )
 			{
 				Duplicates++;
 			}
@@ -1128,7 +1374,7 @@ void FEditorVisibility::BuildZoneInfo()
 			{
 				// Associate zone info.
 				Infos++;
-				Model->Nodes->Zones[Actor->Region.ZoneNumber].ZoneActor = (AZoneInfo*)Actor;
+				Model->Zones[Actor->Region.ZoneNumber].ZoneActor = (AZoneInfo*)Actor;
 
 				// Perform aural reverb raytracing.
 				if( Actor->bReverbZone && Actor->bRaytraceReverb )
@@ -1141,7 +1387,7 @@ void FEditorVisibility::BuildZoneInfo()
 					{
 						FCheckResult Hit(1.0);
 						Model->LineCheck( Hit, NULL, Actor->Location + MaxDist*VRand(), Actor->Location, FVector(0,0,0), 0 );
-						debugf( NAME_Log, "   dist=%f",Hit.Time * MaxDist );
+						debugf( NAME_Log, TEXT("   dist=%f"), Hit.Time * MaxDist );
 						new(Samples)FVector(Hit.Time * MaxDist / Actor->SpeedOfSound,1,0);
 					}
 
@@ -1173,13 +1419,13 @@ void FEditorVisibility::BuildZoneInfo()
 					}
 
 					// Sort them.
-					for( int i=0; i<Samples.Num(); i++ )
+					for( i=0; i<Samples.Num(); i++ )
 						for( int j=0; j<i; j++ )
 							if( Samples(i).X < Samples(j).X )
 								Exchange( Samples(i), Samples(j) );
 
 					// Copy reverb times to the zone info.
-					for( int i=0; i<Samples.Num(); i++ )
+					for( i=0; i<Samples.Num(); i++ )
 					{
 						Actor->Delay[i] = Clamp( Samples(i).X*1000.0, 0.0, 255.0 );
 						Actor->Gain [i] = Clamp( Samples(i).Y*255.0/NumTraces, 0.0, 255.0 );
@@ -1188,7 +1434,7 @@ void FEditorVisibility::BuildZoneInfo()
 
 				// Handle warp zones.
 				if
-				(	Actor->IsA(AWarpZoneInfo::StaticClass)
+				(	Actor->IsA(AWarpZoneInfo::StaticClass())
 				&&	Actor->Region.iLeaf!=INDEX_NONE
 				&&	LeafPortals[Actor->Region.iLeaf] 
 				&&	LeafPortals[Actor->Region.iLeaf]->iZonePortalSurf != INDEX_NONE )
@@ -1199,18 +1445,18 @@ void FEditorVisibility::BuildZoneInfo()
 
 					// Find center point of surface for matching up identically-sized portals.
 					FBox Box(0);
-					for( int i=0; i<Model->Nodes->Num(); i++ )
-						if( Model->Nodes->Element(i).iSurf == Portal->iZonePortalSurf )
-							for( int j=0; j<Model->Nodes->Element(i).NumVertices; j++ )
-								Box += Model->Points->Element( Model->Verts->Element( j + Model->Nodes->Element(i).iVertPool ).pVertex );
+					for( INT i=0; i<Model->Nodes.Num(); i++ )
+						if( Model->Nodes(i).iSurf == Portal->iZonePortalSurf )
+							for( INT j=0; j<Model->Nodes(i).NumVertices; j++ )
+								Box += Model->Points( Model->Verts( j + Model->Nodes(i).iVertPool ).pVertex );
 
 					// Establish warp coordinate system.
-					FBspSurf& Surf = Model->Surfs->Element( Portal->iZonePortalSurf );
+					FBspSurf& Surf = Model->Surfs( Portal->iZonePortalSurf );
 
 					Warp->WarpCoords.Origin	= (Box.Min/2 + Box.Max/2) - Portal->Normal * ((Box.Min/2 + Box.Max/2 - Portal->Vertex[0]) | Portal->Normal);
-					Warp->WarpCoords.ZAxis  = Model->Vectors->Element(Surf.vNormal  ).SafeNormal();
-					Warp->WarpCoords.XAxis  = Model->Vectors->Element(Surf.vTextureU).SafeNormal();
-					Warp->WarpCoords.YAxis  = Model->Vectors->Element(Surf.vTextureV).SafeNormal();
+					Warp->WarpCoords.ZAxis  = Model->Vectors(Surf.vNormal  ).SafeNormal();
+					Warp->WarpCoords.XAxis  = Model->Vectors(Surf.vTextureU).SafeNormal();
+					Warp->WarpCoords.YAxis  = Model->Vectors(Surf.vTextureV).SafeNormal();
 
 					// Determine far zone.
 					Warp->iWarpZone	= Model->Leaves(Portal->GetNeighborLeafOf(Actor->Region.iLeaf)).iZone;
@@ -1218,10 +1464,10 @@ void FEditorVisibility::BuildZoneInfo()
 			}
 		}
 	}
-	for( int iActor=0; iActor<Level->Num(); iActor++ )
+	for( iActor=0; iActor<Level->Actors.Num(); iActor++ )
 		if( Level->Actors(iActor) )
 			Level->SetActorZone( Level->Actors(iActor), 1, 1 );
-	debugf( NAME_Log, "BuildZoneInfo: %i ZoneInfo actors, %i duplicates, %i zoneless", Infos, Duplicates, Zoneless );
+	debugf( NAME_Log, TEXT("BuildZoneInfo: %i ZoneInfo actors, %i duplicates, %i zoneless"), Infos, Duplicates, Zoneless );
 	unguard;
 }
 
@@ -1236,15 +1482,15 @@ void FEditorVisibility::FilterVolumetricLight( AActor* Actor, INT iNode, INT iPa
 {
 	if( iNode != INDEX_NONE )
 	{
-		FLOAT Dist = Model->Nodes->Element(iNode).Plane.PlaneDot(Actor->Location);
+		FLOAT Dist = Model->Nodes(iNode).Plane.PlaneDot(Actor->Location);
 		if( Dist > -Actor->WorldVolumetricRadius() )
-			FilterVolumetricLight( Actor, Model->Nodes->Element(iNode).iFront, iNode, 1 );
+			FilterVolumetricLight( Actor, Model->Nodes(iNode).iFront, iNode, 1 );
 		if( Dist < Actor->WorldVolumetricRadius() )
-			FilterVolumetricLight( Actor, Model->Nodes->Element(iNode).iBack,  iNode, 0 );
+			FilterVolumetricLight( Actor, Model->Nodes(iNode).iBack,  iNode, 0 );
 	}
-	else if( Model->Nodes->Element(iParent).iLeaf[IsFront] != INDEX_NONE )
+	else if( Model->Nodes(iParent).iLeaf[IsFront] != INDEX_NONE )
 	{
-		LeafLights[Model->Nodes->Element(iParent).iLeaf[IsFront]] = new(GMem)FActorLink( Actor, LeafLights[Model->Nodes->Element(iParent).iLeaf[IsFront]] );
+		LeafLights[Model->Nodes(iParent).iLeaf[IsFront]] = new(GMem)FActorLink( Actor, LeafLights[Model->Nodes(iParent).iLeaf[IsFront]] );
 	}
 }
 
@@ -1258,22 +1504,21 @@ void FEditorVisibility::FilterVolumetricLight( AActor* Actor, INT iNode, INT iPa
 void FEditorVisibility::TestVisibility()
 {
 	guard(FEditorVisibility::TestVisibility);
-	DOUBLE VisTime = appSeconds();
-	int CountPortals=0;
+	INT i;
 
-	GSystem->BeginSlowTask("Zoning",1,0);
+	GWarn->BeginSlowTask(TEXT("Zoning"),1,0);
 
 	// Init Bsp info.
-	for( int i=0; i<Model->Nodes->Num(); i++ )
+	for( int i=0; i<Model->Nodes.Num(); i++ )
 	{
 		for( int j=0; j<2; j++ )
 		{
-			Model->Nodes->Element(i).iLeaf [j] = INDEX_NONE;
-			Model->Nodes->Element(i).iZone [j] = 0;
+			Model->Nodes(i).iLeaf [j] = INDEX_NONE;
+			Model->Nodes(i).iZone [j] = 0;
 		}
 	}
-	for( int i=0; i<Model->Surfs->Num(); i++ )
-		Model->Surfs->Element(i).iLightMap = INDEX_NONE;
+	for( i=0; i<Model->Surfs.Num(); i++ )
+		Model->Surfs(i).iLightMap = INDEX_NONE;
 
 	// Allocate objects.
 	Model->Leaves.Empty();
@@ -1285,7 +1530,7 @@ void FEditorVisibility::TestVisibility()
 	// Allocate leaf info.
 	LeafPortals  = new( GMem, MEM_Zeroed, Model->Leaves.Num()      )FPortal*;
 	LeafLights   = new( GMem, MEM_Zeroed, Model->Leaves.Num()      )FActorLink*;
-	NodePortals  = new( GMem, MEM_Zeroed, Model->Nodes->Num()*2+256)FPortal*; // Allow for 2X expansion from zone portal fragments!!
+	NodePortals  = new( GMem, MEM_Zeroed, Model->Nodes.Num()*2+256)FPortal*; // Allow for 2X expansion from zone portal fragments!!
 
 	// Build all portals, with references to their front and back leaves.
 	MakePortals( 0 );
@@ -1308,16 +1553,15 @@ void FEditorVisibility::TestVisibility()
 	BuildConnectivity();
 	BuildZoneInfo();
 
-	debugf( NAME_Log, "Portalized: %i portals, %i zone portals (%i fragments), %i leaves, %i nodes", NumPortals, NumZonePortals, NumZoneFragments, Model->Leaves.Num(), Model->Nodes->Num() );
+	debugf( NAME_Log, TEXT("Portalized: %i portals, %i zone portals (%i fragments), %i leaves, %i nodes"), NumPortals, NumZonePortals, NumZoneFragments, Model->Leaves.Num(), Model->Nodes.Num() );
 
 	// Test visibility of lightsources.
 	guard(TestLights);
-	INT* VisibleLeaves = new(GMem,Model->Leaves.Num())INT;
 	INT NumLights[2]={0,0};
 	DOUBLE LightSeconds=appSeconds();
 	for( INT Pass=0; Pass<2; Pass++ )
 	{
-		for( INT i=0; i<Level->Num(); i++ )
+		for( i=0; i<Level->Actors.Num(); i++ )
 		{
 			AActor* Actor = Level->Actors(i);
 			if
@@ -1327,21 +1571,21 @@ void FEditorVisibility::TestVisibility()
 			{
 				if( Pass == 1 )
 				{
-					GSystem->StatusUpdatef( NumLights[1], NumLights[0], "%s", "Illumination occluding" );
+					GWarn->StatusUpdatef( NumLights[1], NumLights[0], TEXT("%s"), TEXT("Illumination occluding") );
 					INT NumVisibleLeaves = ActorVisibility( Actor );
-					debugf( NAME_Log, "Lightsource %s: %i leaves", Actor->GetName(), NumVisibleLeaves );
+					debugf( NAME_Log, TEXT("Lightsource %s: %i leaves"), Actor->GetName(), NumVisibleLeaves );
 				}
 				NumLights[Pass]++;
 			}
 		}
 	}
 	if( NumLights[0] )
-		debugf( NAME_Log, "Time = %f msec per light", 1000.0*(appSeconds()-LightSeconds)/NumLights[0] );
+		debugf( NAME_Log, TEXT("Time = %f msec per light"), 1000.0*(appSeconds()-LightSeconds)/NumLights[0] );
 	unguard;
 
 	// Form list of leaf-permeating lights.
 	guard(FormLights);
-	for( INT i=0; i<Model->Leaves.Num(); i++ )
+	for( i=0; i<Model->Leaves.Num(); i++ )
 	{
 		check(Model->Leaves(i).iPermeating==INDEX_NONE);
 		if( LeafLights[i] )
@@ -1356,9 +1600,9 @@ void FEditorVisibility::TestVisibility()
 
 	// Test permeation of volumetric lights.
 	guard(TestVolumetrics);
-	for( INT i=0; i<Model->Leaves.Num(); i++ )
+	for( i=0; i<Model->Leaves.Num(); i++ )
 		LeafLights[i] = NULL;
-	for( INT i=0; i<Level->Num(); i++ )
+	for( i=0; i<Level->Actors.Num(); i++ )
 	{
 		AActor* Actor = Level->Actors(i);
 		if
@@ -1376,7 +1620,7 @@ void FEditorVisibility::TestVisibility()
 
 	// Form list of leaf volumetrics.
 	guard(FormVolumetrics);
-	for( INT i=0; i<Model->Leaves.Num(); i++ )
+	for( i=0; i<Model->Leaves.Num(); i++ )
 	{
 		check(Model->Leaves(i).iVolumetric==INDEX_NONE);
 		if( LeafLights[i] )
@@ -1399,7 +1643,7 @@ void FEditorVisibility::TestVisibility()
 		Portal->ShouldTest++;
 
 	// Allocate visibility.
-	Visibility = new(Model->GetParent(),NAME_None)UBitMatrix(Model->Leaves.Num());
+	Visibility = new(Model->GetOuter(),NAME_None)UBitMatrix(Model->Leaves.Num());
 	for( i=0; i<Model->Leaves.Num(); i++ )
 		for( int j=0; i<Model->Leaves.Num(); i++ )
 			Visibility->Set(i,j,0);
@@ -1477,7 +1721,7 @@ void FEditorVisibility::TestVisibility()
 #if DEBUG_PORTALS || DEBUG_WRAPS || DEBUG_BADSHEETS || DEBUG_LVS
 	GEditor->bspMergeCoplanars( Level->Brush()->Brush, 0, 1 );
 #endif
-	GSystem->EndSlowTask();
+	GWarn->EndSlowTask();
 	unguard;
 }
 
@@ -1541,7 +1785,7 @@ FEditorVisibility::~FEditorVisibility()
 void UEditorEngine::TestVisibility( ULevel* Level, UModel* Model, int A, int B )
 {
 	guard(UEditorEngine::TestVisibility);
-	if( Model->Nodes->Num() )
+	if( Model->Nodes.Num() )
 	{
 		// Test visibility.
 		FEditorVisibility Visi( Level, Model, A );
@@ -1578,15 +1822,15 @@ void UpdateConvolutionWithPolys( UModel *Model, INT iNode, FPoly **PolyList, int
 {
 	guard(UpdateConvolutionWithPolys);
 	FBox Box(0);
+	INT j;
 
-	FBspNode &Node = Model->Nodes->Element(iNode);
+	FBspNode &Node = Model->Nodes(iNode);
 	Node.iCollisionBound = Model->LeafHulls.Num();
 	for( int i=0; i<nPolys; i++ )
 	{
 		if( PolyList[i]->iBrushPoly != INDEX_NONE )
 		{
-			int j;
-			for( j=0; j<i; j++ )
+			for( int j=0; j<i; j++ )
 				if( PolyList[j]->iBrushPoly == PolyList[i]->iBrushPoly )
 					break;
 			if( j >= i )
@@ -1639,12 +1883,12 @@ void SplitPartitioner
 		{
 			case SP_Coplanar:
 				// May occasionally happen.
-				debugf( NAME_Log, "FilterBound: Got inficoplanar" );
+				debugf( NAME_Log, TEXT("FilterBound: Got inficoplanar") );
 				break;
 
 			case SP_Front:
 				// Shouldn't happen if hull is correct.
-				debugf( NAME_Log, "FilterBound: Got infifront" );
+				debugf( NAME_Log, TEXT("FilterBound: Got infifront") );
 				return;
 
 			case SP_Split:
@@ -1684,11 +1928,11 @@ void FilterBound
 )
 {
 	FMemMark Mark(GMem);
-	FBspNode&		Node	= Model->Nodes->Element(iNode);
-	FBspSurf&		Surf	= Model->Surfs->Element(Node.iSurf);
-	FVector&		Base	= Model->Points->Element(Surf.pBase);
-	FVector&		Normal	= Model->Vectors->Element(Surf.vNormal);
-	FBox			Bound;
+	FBspNode&		Node	= Model->Nodes  (iNode);
+	FBspSurf&		Surf	= Model->Surfs  (Node.iSurf);
+	FVector&		Base	= Model->Points (Surf.pBase);
+	FVector&		Normal	= Model->Vectors(Surf.vNormal);
+	FBox			Bound(0);
 
 	Bound.Min.X = Bound.Min.Y = Bound.Min.Z = +65536.0;
 	Bound.Max.X = Bound.Max.Y = Bound.Max.Z = -65536.0;
@@ -1706,7 +1950,7 @@ void FilterBound
 		switch( Poly->SplitWithPlane( Base, Normal, FrontPoly, BackPoly, 0 ) )
 		{
 			case SP_Coplanar:
-				debugf( NAME_Log, "FilterBound: Got coplanar" );
+				debugf( NAME_Log, TEXT("FilterBound: Got coplanar") );
 				FrontList[nFront++] = Poly;
 				BackList[nBack++] = Poly;
 				break;
@@ -1741,7 +1985,7 @@ void FilterBound
 				break;
 
 			default:
-				appErrorf( "FZoneFilter::FilterToLeaf: Unknown split code" );
+				appErrorf( TEXT("FZoneFilter::FilterToLeaf: Unknown split code") );
 		}
 	}
 	if( nFront && nBack )
@@ -1754,8 +1998,8 @@ void FilterBound
 	}
 	else
 	{
-		if( !nFront ) debugf( NAME_Log, "FilterBound: Empty fronthull" );
-		if( !nBack  ) debugf( NAME_Log, "FilterBound: Empty backhull" );
+		if( !nFront ) debugf( NAME_Log, TEXT("FilterBound: Empty fronthull") );
+		if( !nBack  ) debugf( NAME_Log, TEXT("FilterBound: Empty backhull") );
 	}
 
 	// Recursively update all our childrens' bounding volumes.
@@ -1804,7 +2048,7 @@ void FilterBound
 void UEditorEngine::bspBuildBounds( UModel* Model )
 {
 	guard(UEditorEngine::bspBuildBounds);
-	if( Model->Nodes->Num()==0 )
+	if( Model->Nodes.Num()==0 )
 		return;
 
 	BuildZoneMasks( Model, 0 );
@@ -1866,10 +2110,10 @@ void UEditorEngine::bspBuildBounds( UModel* Model )
 	guard(Empty);
 	Model->Bounds.Empty();
 	Model->LeafHulls.Empty();
-	for( int i=0; i<Model->Nodes->Num(); i++ )
+	for( int i=0; i<Model->Nodes.Num(); i++ )
 	{
-		Model->Nodes->Element(i).iRenderBound     = INDEX_NONE;
-		Model->Nodes->Element(i).iCollisionBound  = INDEX_NONE;
+		Model->Nodes(i).iRenderBound     = INDEX_NONE;
+		Model->Nodes(i).iCollisionBound  = INDEX_NONE;
 	}
 	unguard;
 
@@ -1878,7 +2122,7 @@ void UEditorEngine::bspBuildBounds( UModel* Model )
 	Model->Bounds.Shrink();
 	unguard;
 
-	debugf( NAME_Log, "bspBuildBounds: Generated %i bounds, %i hulls", Model->Bounds.Num(), Model->LeafHulls.Num() );
+	debugf( NAME_Log, TEXT("bspBuildBounds: Generated %i bounds, %i hulls"), Model->Bounds.Num(), Model->LeafHulls.Num() );
 	unguard;
 }
 
@@ -1894,10 +2138,10 @@ FPoly BuildInfiniteFPoly( UModel* Model, INT iNode )
 {
 	guard(BuildInfiniteFPoly);
 
-	FBspNode &Node   = Model->Nodes->Element(iNode       );
-	FBspSurf &Poly   = Model->Surfs->Element(Node.iSurf  );
-	FVector  &Base   = Model->Points->Element(Poly.pBase  );
-	FVector  &Normal = Model->Vectors->Element(Poly.vNormal);
+	FBspNode &Node   = Model->Nodes  (iNode       );
+	FBspSurf &Poly   = Model->Surfs  (Node.iSurf  );
+	FVector  &Base   = Model->Points (Poly.pBase  );
+	FVector  &Normal = Model->Vectors(Poly.vNormal);
 	FVector	 Axis1,Axis2;
 
 	// Find two non-problematic axis vectors.
@@ -1913,11 +2157,6 @@ FPoly BuildInfiniteFPoly( UModel* Model, INT iNode )
 	EdPoly.Vertex[1]   = Base - Axis1*WORLD_MAX + Axis2*WORLD_MAX;
 	EdPoly.Vertex[2]   = Base - Axis1*WORLD_MAX - Axis2*WORLD_MAX;
 	EdPoly.Vertex[3]   = Base + Axis1*WORLD_MAX - Axis2*WORLD_MAX;
-
-#if CHECK_ALL // Validate the poly
-	if( EdPoly.SplitWithNode( Model, iNode, NULL, NULL, 0 )!=SP_Coplanar)
-		appError( "BuildInfinitePoly failed" );
-#endif
 
 	return EdPoly;
 	unguard;

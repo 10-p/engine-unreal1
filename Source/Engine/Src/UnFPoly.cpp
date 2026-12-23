@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnFPoly.cpp: FPoly implementation (Editor polygons).
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -79,7 +79,7 @@ int FPoly::Fix()
 			prev = j;
 			j    ++;
 		}
-		else debugf( NAME_Warning, "FPoly::Fix: Collapsed a point" );
+		else debugf( NAME_Warning, TEXT("FPoly::Fix: Collapsed a point") );
 	}
 	if (j>=3) NumVertices = j;
 	else      NumVertices = 0;
@@ -135,7 +135,7 @@ int FPoly::SplitWithPlane
 
 	// Find number of vertices.
 	check(NumVertices>=3);
-	check(NumVertices<MAX_VERTICES);
+	check(NumVertices<=MAX_VERTICES);
 
 	// See if the polygon is split by SplitPoly, or it's on either side, or the
 	// polys are coplanar.  Go through all of the polygon points and
@@ -166,8 +166,10 @@ int FPoly::SplitWithPlane
 	else
 	{
 		// Split.
-		if (FrontPoly==NULL) return SP_Split; // Caller only wanted status.
-		if (NumVertices >= MAX_VERTICES) appErrorf("%s","FPoly::SplitWithPlane: Vertex overflow");
+		if( FrontPoly==NULL )
+			return SP_Split; // Caller only wanted status.
+		if( NumVertices > MAX_VERTICES )
+			appErrorf( TEXT("%s"), TEXT("FPoly::SplitWithPlane: Vertex overflow") );
 
 		*FrontPoly = *this; // Copy all info.
 		FrontPoly->PolyFlags |= PF_EdCut; // Mark as cut.
@@ -251,12 +253,12 @@ int FPoly::SplitWithPlane
 		// Handle possibility of sliver polys due to precision errors.
 		if( FrontPoly->Fix()<3 )
 		{
-			debugf(NAME_Warning,"FPoly::SplitWithPlane: Ignored front sliver");
+			debugf( NAME_Warning, TEXT("FPoly::SplitWithPlane: Ignored front sliver") );
 			return SP_Back;
 		}
 		else if( BackPoly->Fix()<3 )
 	    {
-			debugf(NAME_Warning,"FPoly::SplitWithPlane: Ignored back sliver");
+			debugf( NAME_Warning, TEXT("FPoly::SplitWithPlane: Ignored back sliver") );
 			return SP_Front;
 		}
 		else return SP_Split;
@@ -273,17 +275,21 @@ int FPoly::SplitWithNode
 	INT				iNode,
 	FPoly			*FrontPoly,
 	FPoly			*BackPoly,
-	INT				VeryPrecise
+	int				VeryPrecise
 ) const
 {
 	guard(FPoly::SplitWithNode);
-	const FBspNode &Node = Model->Nodes->Element(iNode       );
-	const FBspSurf &Surf = Model->Surfs->Element(Node.iSurf  );
+	const FBspNode &Node = Model->Nodes(iNode       );
+#ifdef PLATFORM_DREAMCAST
+	const FBspSurf &Surf = Model->Surfs((INT)Node.iSurf);
+#else
+	const FBspSurf &Surf = Model->Surfs(Node.iSurf  );
+#endif
 
 	return SplitWithPlane
 	(
-		Model->Points ->Element(Surf.pBase  ),
-		Model->Vectors->Element(Surf.vNormal),
+		Model->Points (Surf.pBase  ),
+		Model->Vectors(Surf.vNormal),
 		FrontPoly, 
 		BackPoly, 
 		VeryPrecise
@@ -305,10 +311,10 @@ int FPoly::SplitWithPlaneFast
 	guard(FPoly::SplitWithPlaneFast);
 
 	enum {V_FRONT=0,V_BACK=1} Status,PrevStatus,VertStatus[MAX_VERTICES],*StatusPtr;
-	int Front=0,Back=0,i;
+	int Front=0,Back=0;
 
 	StatusPtr = &VertStatus[0];
-	for( i=0; i<NumVertices; i++ )
+	for( int i=0; i<NumVertices; i++ )
 	{
 		FLOAT Dist = Plane.PlaneDot(Vertex[i]);
 		if( Dist >= 0.0 )
@@ -346,7 +352,7 @@ int FPoly::SplitWithPlaneFast
 			StatusPtr         = &VertStatus        [0];
 
 			int N1=0, N2=0;
-			for( i=0; i<NumVertices; i++ )
+			for( INT i=0; i<NumVertices; i++ )
 			{
 				Status = *StatusPtr++;
 				if( Status != PrevStatus )
@@ -388,7 +394,7 @@ void FPoly::SplitInHalf( FPoly *OtherHalf )
 	int i;
 
 	if( (NumVertices<=3) || (NumVertices>MAX_VERTICES) )
-		appErrorf ("FPoly::SplitInHalf: %i Vertices",NumVertices);
+		appErrorf( TEXT("FPoly::SplitInHalf: %i Vertices"), NumVertices );
 
 	*OtherHalf = *this;
 
@@ -422,7 +428,7 @@ int FPoly::CalcNormal()
 
 	if( Normal.SizeSquared() < (FLOAT)THRESH_ZERO_NORM_SQUARED )
 	{
-		debugf( NAME_Warning, "FPoly::CalcNormal: Zero-area polygon" );
+		debugf( NAME_Warning, TEXT("FPoly::CalcNormal: Zero-area polygon") );
 		return 1;
 	}
 	Normal.Normalize();
@@ -483,7 +489,7 @@ int FPoly::RemoveColinears()
 
 	FVector  SidePlaneNormal[MAX_VERTICES];
 	FVector  Side;
-	int      i,j;
+	INT      i,j;
 
 	for( i=0; i<NumVertices; i++ )
 	{
@@ -579,11 +585,11 @@ int FPoly::Finalize( int NoError )
 	Fix();
 	if( NumVertices<3 )
 	{
-		debugf( NAME_Warning, "FPoly::Finalize: Not enough vertices (%i)", NumVertices );
+		debugf( NAME_Warning, TEXT("FPoly::Finalize: Not enough vertices (%i)"), NumVertices );
 		if( NoError )
 			return -1;
 		else
-			appErrorf( "FPoly::Finalize: Not enough vertices (%i)", NumVertices );
+			appErrorf( TEXT("FPoly::Finalize: Not enough vertices (%i)"), NumVertices );
 	}
 
 	// If no normal, compute from cross-product and normalize it.
@@ -591,9 +597,11 @@ int FPoly::Finalize( int NoError )
 	{
 		if( CalcNormal() )
 		{
-			debugf( NAME_Warning, "FPoly::Finalize: Normalization failed, verts=%i, size=%f", NumVertices, Normal.Size() );
-			if( NoError ) return -1;
-			else appErrorf( "FPoly::Finalize: Normalization failed, verts=%i, size=%f", NumVertices, Normal.Size() );
+			debugf( NAME_Warning, TEXT("FPoly::Finalize: Normalization failed, verts=%i, size=%f"), NumVertices, Normal.Size() );
+			if( NoError )
+				return -1;
+			else
+				appErrorf( TEXT("FPoly::Finalize: Normalization failed, verts=%i, size=%f"), NumVertices, Normal.Size() );
 		}
 	}
 
@@ -616,57 +624,7 @@ int FPoly::Finalize( int NoError )
 	FPolys object implementation.
 ---------------------------------------------------------------------------------------*/
 
-void UPolys::Export( FOutputDevice &Out, const char *FileType, int Indent )
-{
-	guard(UPolys::Export);
-
-	Out.Logf( "%sBegin PolyList\r\n", appSpc(Indent) );
-	for( int i=0; i<Num(); i++ )
-	{
-		FPoly *Poly = &Element(i);
-		char TempStr[256];
-
-		// Start of polygon plus group/item name if applicable.
-		Out.Logf("%s   Begin Polygon",appSpc(Indent));
-		if( Poly->ItemName != NAME_None )
-		{
-			Out.Logf(" Item=%s",*Poly->ItemName);
-		}
-		if( Poly->Texture )
-		{
-			Out.Logf(" Texture=%s",Poly->Texture->GetName());
-		}
-		if( Poly->PolyFlags != 0 )
-		{
-			Out.Logf(" Flags=%i",Poly->PolyFlags);
-		}
-		if( Poly->iLink != INDEX_NONE )
-		{
-			Out.Logf(" Link=%i",Poly->iLink);
-		}
-		Out.Logf("\r\n");
-
-		// All coordinates.
-		Out.Logf("%s      Origin   %s\r\n",appSpc(Indent),SetFVECTOR(TempStr,&Poly->Base));
-		Out.Logf("%s      Normal   %s\r\n",appSpc(Indent),SetFVECTOR(TempStr,&Poly->Normal));
-
-		if( Poly->PanU!=0 || Poly->PanV!=0 )
-		{
-			Out.Logf("%s      Pan      U=%i V=%i\r\n",appSpc(Indent),Poly->PanU,Poly->PanV);
-		}
-		Out.Logf("%s      TextureU %s\r\n",appSpc(Indent),SetFVECTOR(TempStr,&Poly->TextureU));
-		Out.Logf("%s      TextureV %s\r\n",appSpc(Indent),SetFVECTOR(TempStr,&Poly->TextureV));
-		for( int j=0; j<Poly->NumVertices; j++ )
-		{
-			Out.Logf("%s      Vertex   %s\r\n",appSpc(Indent),SetFVECTOR(TempStr,&Poly->Vertex[j]));
-		}
-		Out.Logf("%s   End Polygon\r\n",appSpc(Indent));
-	}
-	Out.Logf("%sEnd PolyList\r\n",appSpc(Indent));
-	
-	unguard;
-}
-IMPLEMENT_DB_CLASS(UPolys);
+IMPLEMENT_CLASS(UPolys);
 
 /*---------------------------------------------------------------------------------------
 	Backfacing.

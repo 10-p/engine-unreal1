@@ -2,7 +2,14 @@
 	Dependencies.
 ------------------------------------------------------------------------------------*/
 
+#ifdef __EMSCRIPTEN__
+// On the web Emscripten provides the GLES2 API as link-time symbols (-sFULL_ES2), so no loader is compiled;
+// that also keeps this driver from clashing with XOpenGLDrv's glad in the static binary.
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>   // GL_BGRA_EXT and the other extension tokens
+#else
 #include "glad.h"
+#endif
 #include "glm/matrix.hpp"
 #include "RenderPrivate.h"
 
@@ -54,22 +61,23 @@ enum EShaderAttribs
 //
 class DLL_EXPORT UNOpenGLESRenderDevice : public URenderDevice
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UNOpenGLESRenderDevice, URenderDevice, CLASS_Config)
+	DECLARE_CLASS(UNOpenGLESRenderDevice, URenderDevice, CLASS_Config)
 
 	static constexpr INT MaxTexUnits = 4;
 
 	// Options.
 	UBOOL NoFiltering;
 	// Image quality.
-	//   MaxAnisotropy (EXT_texture_filter_anisotropic): clamped at Init to the level the driver advertises.
-	//   NumAASamples (0 or 1 = off): the multisample count of the surface this device draws into (see Init).
+	//   MaxAnisotropy: EXT_texture_filter_anisotropic level, clamped at Init to the driver's maximum.
+	//   NumAASamples: antialiasing samples (0 = off). On the web Init asks ufront_backbuffer_samples for a
+	//     multisampled back buffer; natively the viewport made the context first, so it is only logged.
 	FLOAT MaxAnisotropy;
 	INT NumAASamples;
+	INT SwapInterval;
 	UBOOL UseBGRA;
 	UBOOL Overbright;
 	UBOOL DetailTextures;
 	UBOOL UseVAO;
-	INT SwapInterval;
 
 	// All currently cached textures.
 	struct FCachedTexture
@@ -149,23 +157,25 @@ class DLL_EXPORT UNOpenGLESRenderDevice : public URenderDevice
 
 	// Constructors.
 	UNOpenGLESRenderDevice();
-	static void InternalClassInitializer( UClass* Class );
+	// Registers the config options and their compiled defaults (v400 calls StaticConstructor once per class).
+	void StaticConstructor();
 
 	// URenderDevice interface.
-	virtual UBOOL Init( UViewport* InViewport ) override;
+	virtual UBOOL Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen ) override;
+	virtual UBOOL SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen ) override;
 	virtual void Exit() override;
+	virtual void Flush( UBOOL AllowPrecache ) override;
 	virtual void PostEditChange() override;
-	virtual void Flush() override;
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out ) override;
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar ) override;
 	virtual void Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, DWORD RenderLockFlags, BYTE* InHitData, INT* InHitSize ) override;
 	virtual void Unlock( UBOOL Blit ) override;
 	virtual void DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet ) override;
 	virtual void DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo& Texture, FTransTexture** Pts, INT NumPts, DWORD PolyFlags, FSpanBuffer* SpanBuffer ) override;
 	virtual void DrawTile( FSceneNode* Frame, FTextureInfo& Texture, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U, FLOAT V, FLOAT UL, FLOAT VL, FSpanBuffer* Span, FLOAT Z, FPlane Light, FPlane Fog, DWORD PolyFlags ) override;
 	virtual void EndFlash() override;
-	virtual void GetStats( char* Result ) override;
+	virtual void GetStats( TCHAR* Result ) override;
 	virtual void Draw2DLine( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector P1, FVector P2 ) override;
-	virtual void Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2 ) override;
+	virtual void Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z ) override;
 	virtual void PushHit( const BYTE* Data, INT Count ) override;
 	virtual void PopHit( INT Count, UBOOL bForce ) override;
 	virtual void ReadPixels( FColor* Pixels ) override;
@@ -203,10 +213,9 @@ private:
 		IdxDataPtr = IdxData;
 	}
 
-	// Flush before a polygon that may not fit. The batch buffers are fixed (MAX_VERTS entries) and every
-	// Attrib*/EndPoly write is unchecked; FlushTriangles' checks fire only after an overrun. A character up close
-	// is subdivided by RenderSubsurface in proportion to Frame->FX (the screen width in pixels), so one mesh can
-	// exceed the index buffer in a single batch. The bound is generous: UE1 polys carry at most 16 vertices;
+	// Flush before a polygon that may not fit: the batch buffers are fixed (MAX_VERTS entries) and every
+	// Attrib*/EndPoly write is unchecked. A close-up mesh, subdivided in proportion to the screen width, can
+	// exceed the index buffer in one batch. The bound is generous: UE1 polys carry at most 16 vertices and
 	// AttribSizes sum to 19 floats.
 	enum { MAX_POLY_VERTS = 64, MAX_POLY_FLOATS = MAX_POLY_VERTS * 20, MAX_POLY_INDICES = ( MAX_POLY_VERTS - 2 ) * 3 };
 	inline void BeginPoly()

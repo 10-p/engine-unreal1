@@ -1,7 +1,7 @@
 //=============================================================================
 // ScaledSprite.
 //=============================================================================
-class ScaledSprite expands Decoration;
+class ScaledSprite extends Decoration;
 
 defaultproperties
 {

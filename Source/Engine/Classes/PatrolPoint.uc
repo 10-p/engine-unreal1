@@ -1,7 +1,7 @@
 //=============================================================================
 // PatrolPoint.
 //=============================================================================
-class PatrolPoint expands NavigationPoint;
+class PatrolPoint extends NavigationPoint;
 
 #exec Texture Import File=Textures\Pathnode.pcx Name=S_Patrol Mips=Off Flags=2
 

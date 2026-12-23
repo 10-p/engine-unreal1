@@ -1,6 +1,6 @@
 /*=============================================================================
 	Line.h: Line drawing include.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 	FLOAT	FloatFixDX;
@@ -20,7 +20,7 @@
 	||	P1.Y > Frame->FY
 	||	P2.Y > Frame->FY )
 	{
-		debugf( NAME_Warning, "Line: Bounds (%f,%f) (%f,%f)", P1.X, P1.Y, P2.X, P2.Y );
+		debugf( NAME_Warning, TEXT("Line: Bounds (%f,%f) (%f,%f)"), P1.X, P1.Y, P2.X, P2.Y );
 		goto LABEL2(Out);
 	}
 	ColorBytes = Viewport->ColorBytes;
@@ -155,7 +155,6 @@
 		DEPTHSETUP(DY);
 #endif
 
-		int D=DY,XX=FixX;
 		guard(Case 2);
 		do
 		{

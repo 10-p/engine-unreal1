@@ -2,8 +2,7 @@
 // Counter: waits until it has been triggered 'NumToCount' times, and then
 // it sends Trigger/UnTrigger events to actors whose names match 'EventName'.
 //=============================================================================
-class Counter expands Triggers
-	localized;
+class Counter extends Triggers;
 
 #exec Texture Import File=Textures\Counter.pcx Name=S_Counter Mips=Off Flags=2
 
@@ -12,8 +11,8 @@ class Counter expands Triggers
 
 var() byte       NumToCount;                // Number to count down from.
 var() bool       bShowMessage;              // Display count message?
-var() localized string[80] CountMessage;    // Human readable count message.
-var() localized string[80] CompleteMessage; // Completion message.
+var() localized  string CountMessage;       // Human readable count message.
+var() localized  string CompleteMessage;    // Completion message.
 var   byte       OriginalNum;               // Number to count at startup time.
 
 //-----------------------------------------------------------------------------
@@ -40,8 +39,8 @@ function Reset()
 //
 function Trigger( actor Other, pawn EventInstigator )
 {
-	local string[255] S;
-	local string[8] Num;
+	local string S;
+	local string Num;
 	local int i;
 	local actor A;
 

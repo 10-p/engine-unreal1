@@ -1,62 +1,16 @@
 /*=============================================================================
 	UnDynBsp.cpp: Unreal dynamic Bsp object support
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	This code handles all moving brushes with a level.  These are objects which move
 	once in a while and are added to and maintained within the level's Bsp whenever they 
 	move.
-
-Two forms of information are maintained about moving brushes during gameplay:
-
-	1.	Permanent information.  Information that is allocated once for each moving
-		brush: Bsp surfaces and vectors.  These records are updated as
-		the brush moves, but they are not deleted/reallocated as the brush moves.  This info
-		need only be allocated once because each brush requires a constant amount of this
-		stuff, and the amount is known in advance.
-
-	2.	Sporadic information.  Information that is deleted/reallocated for a brush each 
-		time the brush moves: Bsp nodes, poly points, vertex pools.  This needs to be 
-		reallocated dynamically because a brush requires a changing amount of it based on the 
-		amount a moving brush is cut by the Bsp in its current position.
-
-	Safely handles overflow conditions.
-
-Implementation:
-
-		Uses unlinked databases for all permanent and sporadic elements; any moving brush
-		operation requires that each element of each database be traversed to see what needs
-		to be updated.  This is fast because the databases and element sizes (WORDs) are small.
-		New element allocation is performed via a roving feeler.
-
-Major optimizations that could be performed:
-
-	Store each brush as a brep with its own point and vector tables.  Then:
-	- Preallocate space for all of the brep's points and vectors, so that only
-	  points on clipped poly lines need to be sporadically maintained.
-	- Point and vector usage will be minimized.
-	- Duplicate points and vectors won't be transformed during rendering.
-	- VertPools can be added with side linking.
-	- Filtering work can be minimized by filtering the entire brep through the
-	  bsp in one pass, instead of a per-poly pass.
-	Store each brush as a Bsp and use tree merging.
-
-This class uses the following members of other classes for purposes other than what
-they are named/intended:
-
-	* UModel::Color - First node index in the linked list of sporadic brush nodes.
-	* FBspNode::iBound - Next node in the linked list of sporadic brush nodes.
-	* FPoly::iLink - Bsp surface index corresponding to the FPoly
-	* FPoly::iBrushPoly - Light mesh index that applies to the FPoly, or INDEX_NONE if none
-	* FBspSurf::iActor - Index of actor whose moving brush owns the surface
 
 Revision history:
 	* Created by Tim Sweeney
 =============================================================================*/
 
 #include "EnginePrivate.h"
-
-#define PRECOMPUTE_FILTER 0	/* Precompute sphere filter for optimization */
-#define MallocArray(elements,type,descr) (type *)appMalloc((elements)*sizeof(type),descr)
 
 /*---------------------------------------------------------------------------------------
 	Brush class implementation.
@@ -78,9 +32,7 @@ void ABrush::InitPosRotScale()
 void ABrush::PostLoad()
 {
 	guard(ABrush::PostLoad);
-	AActor::PostLoad();
-	Location += PostPivot;//oldver
-	PostPivot = FVector(0,0,0);
+	Super::PostLoad();
 	unguard;
 }
 IMPLEMENT_CLASS(ABrush);
@@ -88,6 +40,20 @@ IMPLEMENT_CLASS(ABrush);
 /*---------------------------------------------------------------------------------------
 	Globals.
 ---------------------------------------------------------------------------------------*/
+
+// Binds an actor and index.
+struct FActorIndex
+{
+	AMover* Actor;
+	INT Index;
+	FActorIndex( AMover* InActor=NULL, INT InIndex=0 )
+	: Actor(InActor), Index(InIndex)
+	{}
+	operator UBOOL()
+	{
+		return Actor!=NULL;
+	}
+};
 
 //
 // Tracks moving brushes within a level.  One of these structures is kept for each 
@@ -97,99 +63,51 @@ IMPLEMENT_CLASS(ABrush);
 class FMovingBrushTracker : public FMovingBrushTrackerBase
 {
 public:
-
-	///////////////////////////////////////
-	// FMovingBrushTrackerBase interface //
-	///////////////////////////////////////
-
-	// Init/Exit.
+	// FMovingBrushTrackerBase interface.
 	FMovingBrushTracker( ULevel *ThisLevel );
 	~FMovingBrushTracker();
-
-	// Lock/Unlock.
-	void Lock();
-	void Unlock();
-
-	// Moving brush functions.
 	void Flush( AActor *Actor );
 	void Update( AActor *Actor );
-	int  SurfIsDynamic( INT iSurf );
-
-	///////////////////////////////////
-	// FMovingBrushTracker interface //
-	///////////////////////////////////
-
-	// Operations that can be done while locked.
-	void SetupAllBrushes();
-	void RemoveAllBrushes();
-	void UpdateBrushes(AActor **Actors,int Num);
-	void Exit();
-
-	// Private functions.
-	inline int  NewPointIndex(AActor *Actor);
-	inline int  NewVectorIndex(AActor *Actor);
-	inline int  NewNodeIndex(AActor *Actor,INT iParent);
-	inline int  NewSurfIndex(AActor *Actor);
-	inline int  NewVertPoolIndex(AActor *Actor,int NumVerts);
-	inline int	NewBrushMapIndex(AActor *Actor);
-
-	inline void FreePointIndex(INT i);
-	inline void FreeVectorIndex(INT i);
-	inline void FreeNodeIndex(INT i);
-	inline void FreeSurfIndex(INT i);
-	inline void FreeVertPoolIndex(DWORD i,int NumVerts);
-	inline void FreeBrushMapIndex(INT i);
-
-	void SetupActorBrush(AActor *Actor);
-	void RemoveActorBrush(AActor *Actor);
-
-	void AddActorBrush(AActor *Actor);
-	void FlushActorBrush(AActor *Actor,int Group);
-
-	inline void ForceGroupFlush(INT iNode);
-
-	void FilterFPoly( INT iNode, INT iCoplanarParent, FPoly *EdPoly, int Outside );
-	void AddPolyFragment( INT iNode, INT iCoplanarParent, int IsFront, FPoly *EdPoly );
-
-	///////////////////////////////////
-	// FMovingBrushTracker internals //
-	///////////////////////////////////
+	void CountBytes( FArchive& Ar );
+	UBOOL SurfIsDynamic( INT iSurf );
 
 private:
-	enum {MAX_MOVING_BRUSH_POLYS=6000};  // Maximum moving brush polys per level.
-	enum {MAX_MOVING_BRUSH_ACTORS=512};  // Maximum moving brush actors per level.
-	enum {MAX_TOUCHING_ACTORS=512};		 // Maximum actors touched by a moving brush during update.
+	// Internal variables.
+	ULevel*				Level;
+	FVector				FPolyNormal;
+	INT					iNodeRover, iVertRover;
+	INT					iFirstRovingPoint;
+	INT					iOriginalTopSurf, iOriginalTopVector, iOriginalTopPoint, iOriginalTopNode, iOriginalTopVert;
+	AMover*				AddActor;
+	INT*				iActorNodePrevLink;
+	FActorLink*			GroupActors;
 
-	ULevel*	Level;
-	FVector FPolyNormal;
+	// Free lists.
+	INT					iFreePoints;
 
-	int iTopNode,iTopSurf,iTopPoint,iTopVector,iTopVertPool,iTopBrushMap;
-	AActor *AddActor;
-	INT iAddSurf;
+	// Arrays.
+	TArray<AMover*>		PointOwners;
+	TArray<FActorIndex>	NodeMaps;
+	TArray<AMover*>		VertPoolOwners;
 
-	// Mechanism to pair actor indices with Bsp surfaces:
-	AActor **BrushMapOwners;
-	INT  *iBrushMapSurfs;
-	INT  *iNodeParents;
-
-	// Owner actor indices for things that are deleted and realllocated whenever a brush moves.
-	AActor **NodeOwners;
-	AActor **PointOwners;
-	AActor **VertPoolOwners;
-
-	// Owner actor indices for things that are only updated (not deleted/reallocated) whenever a brush moves.
-	AActor **SurfOwners;
-	AActor **VectorOwners;
-
-	// List of actors to update in a multi-brush update.
-	AMover* GroupActors[MAX_MOVING_BRUSH_ACTORS];
-	int NumGroupActors;
-
-	AActor* TouchActors[MAX_MOVING_BRUSH_ACTORS];
-	int NumTouchActors;
-
-	// Used by AddPolyFragment.
-	INT* iActorNodePrevLink;
+	// Internal functions.
+	INT NewVertPoolIndex( AMover* Actor, INT NumVerts );
+	void FreeVertPoolIndex( DWORD i, INT NumVerts );
+	void SetupActorBrush( AMover* Actor );
+	void FlushActorBrush( AMover* Actor );
+	void ForceGroupFlush( INT iNode );
+	void FilterFPoly( INT iAddSurf, INT iNode, INT iCoplanarParent, FPoly *EdPoly, INT Outside );
+	void AddPolyFragment( INT iAddSurf, INT iNode, INT iCoplanarParent, INT IsFront, FPoly* EdPoly );
+	void AddGroupActor( AActor* InActor )
+	{
+		if( !InActor->bAssimilated )
+		{
+			InActor->bAssimilated = 1;
+			GroupActors = new(GEngineMem)FActorLink( InActor, GroupActors );
+			((AMover*)InActor)->SavedPos = InActor->Location;
+			((AMover*)InActor)->SavedRot = InActor->Rotation;
+		}
+	}
 };
 
 /*---------------------------------------------------------------------------------------
@@ -201,48 +119,117 @@ private:
 // Num to Max.  These elements of level objects are reserved for use by moving 
 // brush pieces.
 //
-INT* AllocDbIndex( UDatabase* Res, char* Descr )
+template <class T, class U> void AllocDbThing( TArray<T>& Result, TArray<U>& Array, INT OriginalNum )
 {
-	guard(FMovingBrushTracker::AllocDbIndex);
-
-	INT* Result = (INT *)MallocArray(Res->GetMax() - Res->GetNum(),INT,Descr);
-
-	for( int i=Res->GetNum(); i<Res->GetMax(); i++ )
-		Result[i - Res->GetNum()] = INDEX_NONE;
-
-	return Result;
-
-	unguard;
-}
-AActor** AllocDbActor( UDatabase* Res, char* Descr )
-{
-	guard(FMovingBrushTracker::AllocDbActor);
-
-	AActor** Result = (AActor **)MallocArray(Res->GetMax() - Res->GetNum(),AActor *,Descr);
-
-	for( int i=Res->GetNum(); i<Res->GetMax(); i++ )
-		Result[i - Res->GetNum()] = NULL;
-
-	return Result;
-
+	guard(FMovingBrushTracker::AllocDbThing);
+	Result.Empty    ( Array.Num() - OriginalNum );
+	Result.AddZeroed( Array.Num() - OriginalNum );
 	unguard;
 }
 
 //
 // Shorten a database object's maximum element count to prevent
-// moving brush data from trashing it as a sparse array.  Returns
+// moving brush data from thrashing it as a sparse array.  Returns
 // the number of active elements in the object.
 //
-static inline int ExpandDb( UDatabase* Res, int Slack=512 )
+template <class T> INT ExpandDb( TArray<T>& Array, INT Slack, INT MaxCount )
 {
 	guard(ExpandDb);
 
-	Res->SetMax( Max( Res->GetMax(), 2*Res->GetNum() + Slack) );
-	Res->Realloc();
-
-	return Res->GetNum();
+	INT Index = Array.Num();
+#ifdef PLATFORM_DREAMCAST
+	INT Add   = Min<INT>(Array.Num() + Slack, MaxCount) - Array.Num();
+#else
+	INT Add   = Min<INT>(2*Array.Num() + Slack, MaxCount) - Array.Num();
+#endif
+	if( Add > 0 )
+		Array.AddZeroed( Add );
+	Array.Shrink();
+	return Index;
 
 	unguard;
+}
+
+//
+// Get an index for a new thing.
+//
+template <class T> INT NewThing
+(
+	INT&		TopThing, 
+	const INT&	NumThings,
+	const INT&	MaxThings,
+	TArray<T>&	ThingOwners,
+	const T&	Actor
+)
+{
+	INT StartThing = TopThing;
+	T* ThingOwner = &ThingOwners(TopThing-NumThings);
+	while( TopThing < MaxThings )
+	{
+		if( !*ThingOwner )
+		{
+			*ThingOwner = Actor;
+			return TopThing;
+		}
+		TopThing++;
+		ThingOwner++;
+	}
+	TopThing = NumThings;
+	ThingOwner = &ThingOwners(0);
+	while( TopThing < StartThing )
+	{
+		if( !*ThingOwner )
+		{
+			*ThingOwner = Actor;
+			return TopThing;
+		}
+		TopThing++;
+		ThingOwner++;
+	}
+	return INDEX_NONE;
+}
+
+//
+// Create new item.
+//
+template <class T, class U> INT NewThang
+(
+	INT&			FirstMaster,
+	TArray<T>&		Master,
+	TArray<U>&		Helper,
+	INT&			FirstLink,
+	const U&		HelperValue
+)
+{
+	guard(NewThang);
+	check(Master.Num()-FirstMaster==Helper.Num());
+	INT Index;
+	if( FirstLink!=INDEX_NONE )
+	{
+		Index = FirstLink;
+		FirstLink = *(INT*)&Helper( FirstLink - FirstMaster );
+	}
+	else
+	{
+		Index = Master.AddZeroed();
+		Helper.AddZeroed();
+	}
+	Helper( Index - FirstMaster ) = HelperValue;
+	return Index;
+	unguard;
+}
+
+template <class T> void FreeThang
+(
+	INT				Index,
+	INT				FirstMaster,
+	TArray<T>&		Helper,
+	INT&			FirstLink
+)
+{
+	INT& Ptr  = *(INT*)&Helper( Index - FirstMaster );
+	Ptr       = FirstLink;
+	FirstLink = Index;
 }
 
 /*---------------------------------------------------------------------------------------
@@ -252,36 +239,149 @@ static inline int ExpandDb( UDatabase* Res, int Slack=512 )
 //
 // Flush an actor's brush.
 //
-void FMovingBrushTracker::Flush( AActor *Actor )
+void FMovingBrushTracker::Flush( AActor* Actor )
 {
 	guard(FMovingBrushTracker::Flush);
-	FlushActorBrush( Actor, 0 );
+	if( Actor->IsMovingBrush() )
+		FlushActorBrush( CastChecked<AMover>(Actor) );
 	unguard;
 }
 
 //
 // Update an actor's brush.
 //
-void FMovingBrushTracker::Update( AActor* Actor )
+void FMovingBrushTracker::Update( AActor* InActor )
 {
 	guard(FMovingBrushTracker::Update);
-	if( Actor->IsMovingBrush() )
-		UpdateBrushes( &Actor, 1 );
+	AMover* Actor = Cast<AMover>( InActor );
+	FMemMark DynMark(GEngineMem);
+	GroupActors = NULL;
+	if( Actor==NULL )
+	{
+		// Update all actor brushes.
+		for( INT iActor=0; iActor<Level->Actors.Num(); iActor++ )
+			if( Level->Actors(iActor) && Level->Actors(iActor)->IsMovingBrush() )
+				AddGroupActor( Level->Actors(iActor) );
+	}
+	else if( Actor->SavedPos!=Actor->Location || Actor->SavedRot!=Actor->Rotation )
+	{
+		// Update the single brush.
+		AddGroupActor( Actor );
+	}
+
+	// Make a complete list of all actors that need flushing.
+	FActorLink* Link;
+	for( Link=GroupActors; Link; Link=Link->Next )
+	{
+		INT iNode = ((AMover*)Link->Actor)->Brush->MoverLink;
+		while( iNode != INDEX_NONE )
+		{
+			FBspNode* Node = &Level->Model->Nodes(iNode);
+			ForceGroupFlush( iNode );
+#ifdef PLATFORM_DREAMCAST
+			iNode = (INT)Node->iRenderBound;
+#else
+			iNode = Node->iRenderBound;
+#endif
+		}
+	}
+
+	// Recursively flush all affected brushes.
+	for( Link=GroupActors; Link; Link=Link->Next )
+		FlushActorBrush( (AMover*)Link->Actor );
+
+	// Add all moving brush sporadic data to the world.
+	for( Link=GroupActors; Link; Link=Link->Next )
+	{
+		FMemMark Mark(GMem);
+		AMover* Actor = (AMover*)Link->Actor;
+		Actor->bAssimilated = 0;
+
+		AddActor           = Actor;
+		UModel* Brush      = Actor->Brush;
+
+		// Build transformed polys.
+		FModelCoords Coords;
+		FLOAT Orientation = ((ABrush*)Actor)->BuildCoords(&Coords,NULL);
+		INT Total=0;
+		INT i;
+		for( i=0; i<Brush->Polys->Element.Num(); i++ )
+			Total += Brush->Polys->Element(i).NumVertices;
+		FPoly* TransformedPolys = new( GMem, Brush->Polys->Element.Num() )FPoly;
+		FVector* Points = new( GMem, Total )FVector;
+		INT Count=0;
+		for( i=0; i<Brush->Polys->Element.Num(); i++ )
+		{
+			TransformedPolys[i] = Brush->Polys->Element(i);
+			TransformedPolys[i].Transform( Coords, ((ABrush*)Actor)->PrePivot, Actor->Location, Orientation );
+			for( INT j=0; j<TransformedPolys[i].NumVertices; j++ )
+				Points[Count++] = TransformedPolys[i].Vertex[j];
+		}
+		FSphere Sphere( Points, Count );
+		Level->Model->PrecomputeSphereFilter( Sphere );
+
+		// Go through list of all brush FPolys and update their corresponding Bsp surfaces.
+		iActorNodePrevLink = &Actor->Brush->MoverLink;
+		for( i=0; i<Brush->Polys->Element.Num(); i++ )
+		{
+			FPoly* Poly                            = &TransformedPolys[i];
+			INT iSurf                              = Poly->iLink;
+			FBspSurf* Surf                         = &Level->Model->Surfs(iSurf);
+			FPolyNormal                            = Poly->Normal;
+#ifdef PLATFORM_DREAMCAST
+			Level->Model->Points ((INT)Surf->pBase    ) = Poly->Base;
+			Level->Model->Vectors((INT)Surf->vNormal  ) = Poly->Normal;
+			Level->Model->Vectors((INT)Surf->vTextureU) = Poly->TextureU;
+			Level->Model->Vectors((INT)Surf->vTextureV) = Poly->TextureV;
+#else
+			Level->Model->Points (Surf->pBase    ) = Poly->Base;
+			Level->Model->Vectors(Surf->vNormal  ) = Poly->Normal;
+			Level->Model->Vectors(Surf->vTextureU) = Poly->TextureU;
+			Level->Model->Vectors(Surf->vTextureV) = Poly->TextureV;
+#endif
+
+			// Filter the brush's FPoly through the Bsp, creating new sporadic Bsp nodes (and their 
+			// corresponding VertPools and points) for all outside leaves the FPoly fragments fall into:
+			if( Level->Model->Nodes.Num() > 0 )
+				FilterFPoly( iSurf, 0, INDEX_NONE, Poly, 1 );
+		}
+#ifdef PLATFORM_DREAMCAST
+		if( iActorNodePrevLink == &AddActor->Brush->MoverLink )
+		{
+			// Writing to MoverLink (INT field) - safe to write INT
+			*iActorNodePrevLink = INDEX_NONE;
+		}
+		else
+		{
+			// Writing to iRenderBound (SWORD field) - must write as SWORD
+			*((SWORD*)iActorNodePrevLink) = (SWORD)INDEX_NONE;
+		}
+#else
+		*iActorNodePrevLink = INDEX_NONE;
+#endif
+
+		// Tag all newly-added nodes as non-new.
+		INT iNode = Brush->MoverLink;
+		while( iNode != INDEX_NONE )
+		{
+			FBspNode* Node   = &Level->Model->Nodes(iNode);
+			check(NodeMaps(iNode-iOriginalTopNode).Actor==Actor);
+			Node->NodeFlags &= ~NF_IsNew;
+#ifdef PLATFORM_DREAMCAST
+			iNode = (INT)Node->iRenderBound;
+#else
+			iNode = Node->iRenderBound;
+#endif
+		}
+		Mark.Pop();
+	}
+	DynMark.Pop();
 	unguard;
 }
 
-//
-// Return whether a surface belongs to a moving brush.
-//
-int FMovingBrushTracker::SurfIsDynamic( INT iSurf )
+UBOOL FMovingBrushTracker::SurfIsDynamic( INT iSurf )
 {
-	guard(FMovingBrushTracker::SurfIsDynamic);
-	
-	if( iSurf<Level->Model->Surfs->Num() ) 
-		return 0;
-	return SurfOwners[iSurf - Level->Model->Surfs->Num()] != NULL;
-
-	unguard;
+	return iSurf>=iOriginalTopSurf;
 }
 
 /*---------------------------------------------------------------------------------------
@@ -298,257 +398,133 @@ FMovingBrushTracker::FMovingBrushTracker( ULevel* ThisLevel )
 {
 	guard(FMovingBrushTracker::FMovingBrushTracker);
 
+	// Surface items.
 	Level				= ThisLevel;
+	iOriginalTopSurf    = Level->Model->Surfs  .Num();
+	iOriginalTopVector	= Level->Model->Vectors.Num();
+	iOriginalTopPoint   = Level->Model->Points .Num();
+	iOriginalTopNode	= Level->Model->Nodes  .Num();
+	iOriginalTopVert	= Level->Model->Verts  .Num();
 
-	iTopNode			= ExpandDb(Level->Model->Nodes);
-	iTopSurf			= ExpandDb(Level->Model->Surfs);
-	iTopPoint			= ExpandDb(Level->Model->Points,16384);
-	iTopVector			= ExpandDb(Level->Model->Vectors,16384);
-	iTopVertPool		= ExpandDb(Level->Model->Verts);
-	iTopBrushMap		= 0;
+	// Free lists.
+	iFreePoints			= INDEX_NONE;
 
-	// Note that all actors are unassimilated.
-	INT i;
-	for( i=0; i<Level->Num(); i++ )
-		if( Level->Actors(i) )
-			Level->Actors(i)->bAssimilated = 0;
+	// Setup all brushes.
+	for( INT i=0; i<Level->Actors.Num(); i++ )
+		if( Level->Actors(i) && Level->Actors(i)->IsMovingBrush() )
+			SetupActorBrush( CastChecked<AMover>(Level->Actors(i)) );
 
-	BrushMapOwners		= (AActor **)MallocArray(MAX_MOVING_BRUSH_POLYS,AActor*,"BrushMapOwners");
-	for( i=0; i<MAX_MOVING_BRUSH_POLYS; i++ )
-		BrushMapOwners[i] = NULL;
+	// Save roving info.
+	iFirstRovingPoint   = Level->Model->Points.Num();
 
-	iBrushMapSurfs		= (INT *)MallocArray(MAX_MOVING_BRUSH_POLYS,INT,"BrushMapSurfs");
+	// Shrink tables.
+	Level->Model->Vectors.Shrink();
+	Level->Model->Surfs.Shrink();
 
-	VertPoolOwners		= (AActor **)MallocArray(Level->Model->Verts->Max() - Level->Model->Verts->Num(),AActor*,"VertPoolOwners");
-	for( i=0; i<(Level->Model->Verts->Max() - Level->Model->Verts->Num()); i++ )
-		VertPoolOwners[i] = NULL;
-
-	NodeOwners			= AllocDbActor( Level->Model->Nodes,   "NodeOwners"   );
-	iNodeParents		= AllocDbIndex( Level->Model->Nodes,   "NodeParents"  );
-	SurfOwners			= AllocDbActor( Level->Model->Surfs,   "SurfOwners"   );
-	PointOwners			= AllocDbActor( Level->Model->Points,  "PointOwners"  );
-	VectorOwners		= AllocDbActor( Level->Model->Vectors, "VectorOwners" );
-
-	debugf( NAME_Init, "Initialized moving brush tracker for %s", Level->GetFullName() );
+	// Allocate changing structures.
+	iNodeRover		       = ExpandDb( Level->Model->Nodes, 512, MAX_NODES );
+#ifdef PLATFORM_DREAMCAST
+	iVertRover		       = ExpandDb( Level->Model->Verts, 64, MAXSWORD    );
+#else
+	iVertRover		       = ExpandDb( Level->Model->Verts, 512, MAXINT    );
+#endif
+	AllocDbThing( NodeMaps, Level->Model->Nodes,  iOriginalTopNode );
+	VertPoolOwners.Empty    ( Level->Model->Verts.Num() - iOriginalTopVert );
+	VertPoolOwners.AddZeroed( Level->Model->Verts.Num() - iOriginalTopVert );
 
 	// Now setup and update all brushes.
-	UpdateBrushes(NULL,0);
+	Update( NULL );
 
-#if CHECK_ALL
-	// Make sure that multiple actors don't share the same brush.
-	for( i=0; i<Level->Num(); i++ )
-	{
-		AActor* Actor1 = Level->Actors(i);
-		if( Actor1 && Actor1->IsMovingBrush() )
-		{
-			for( int j=0; j<i; j++ )
-			{
-				AActor* Actor2 = Level->Actors(j);
-				if( Actor2 && Actor2->IsMovingBrush() )
-				{
-					if( Actor1->Brush == Actor2->Brush )
-						appErrorf( "Shared brush %s", Actor1->Brush->GetName() );
-				}
-			}
-		}
-	}
-#endif
-
+	debugf( NAME_Init, TEXT("Initialized moving brush tracker for %s"), Level->GetFullName() );
 	unguard;
 }
 
 //
-// Clear out the world and free all moving brush data.
+// Destructor.
 //
-void FMovingBrushTracker::Exit()
-{
-	guard(FMovingBrushTracker::Exit);
-
-	// Remove all moving brushes.
-	RemoveAllBrushes();
-
-	unguard;
-}
 FMovingBrushTracker::~FMovingBrushTracker()
 {
 	guard(FMovingBrushTracker::~FMovingBrushTracker);
 
-	// Free memory.
-	appFree(BrushMapOwners);
-	appFree(iBrushMapSurfs);
-	appFree(NodeOwners);
-	appFree(iNodeParents);
-	appFree(SurfOwners);
-	appFree(PointOwners);
-	appFree(VectorOwners);
-	appFree(VertPoolOwners);
+	Level->Model->Surfs  .Remove( iOriginalTopSurf,   Level->Model->Surfs  .Num() - iOriginalTopSurf );
+	Level->Model->Points .Remove( iOriginalTopPoint,  Level->Model->Points .Num() - iOriginalTopPoint  );
+	Level->Model->Vectors.Remove( iOriginalTopVector, Level->Model->Vectors.Num() - iOriginalTopVector );
+	Level->Model->Nodes  .Remove( iOriginalTopNode,   Level->Model->Nodes  .Num() - iOriginalTopNode   );
+	Level->Model->Verts  .Remove( iOriginalTopVert,   Level->Model->Verts  .Num() - iOriginalTopVert   );
+	for( INT i=0,Num=Level->Model->Nodes.Num(); i<Num; i++ )
+	{
+		FBspNode& Node = Level->Model->Nodes(i);
+		if( Node.iFront >= Num ) Node.iFront = INDEX_NONE;
+		if( Node.iBack  >= Num ) Node.iBack  = INDEX_NONE;
+		if( Node.iPlane >= Num ) Node.iPlane = INDEX_NONE;
+	}
+	debugf( NAME_Init, TEXT("Shut down moving brush tracker for %s"), Level->GetFullName() );
 
-	debugf( NAME_Exit, "Shut down moving brush tracker for %s", Level->GetName() );
+	unguard;
+}
+
+//
+// Free all moving brush data.
+//
+void FMovingBrushTracker::CountBytes( FArchive& Ar )
+{
+	guard(FMovingBrushTracker::CountBytes);
+
+	NodeMaps		.CountBytes( Ar );
+	VertPoolOwners	.CountBytes( Ar );
+	PointOwners		.CountBytes( Ar );
 
 	unguard;
 }
 
 /*---------------------------------------------------------------------------------------
-	Index functions.
----------------------------------------------------------------------------------------*/
-
-//
-// Get an index for a new actor.
-//
-inline int NewThingActor
-(
-	int&		TopThing, 
-	const int&	NumThings,
-	const int&	MaxThings,
-	AActor**	ThingOwners,
-	AActor*		Actor
-)
-{
-#if CHECK_ALL
-	if( (TopThing<NumThings) || (TopThing>=MaxThings) )
-		appErrorf ("TopThing inconsistency %i<%i>%i",NumThings,TopThing,MaxThings);
-#endif
-
-	int   StartThing    = TopThing;
-	AActor **ThingOwner = &ThingOwners[TopThing-NumThings];
-	while( TopThing < MaxThings )
-	{
-		if( *ThingOwner == NULL )
-		{
-			*ThingOwner = Actor;
-			return TopThing;
-		}
-		TopThing++;
-		ThingOwner++;
-	}
-	TopThing    = NumThings;
-	ThingOwner  = &ThingOwners[0];
-	while( TopThing < StartThing )
-	{
-		if (*ThingOwner==NULL)
-		{
-			*ThingOwner = Actor;
-			return TopThing;
-		}
-		TopThing++;
-		ThingOwner++;
-	}
-#if CHECK_ALL
-		appError("NewThingActor overflow");
-#endif
-	return INDEX_NONE;
-}
-
-/*---------------------------------------------------------------------------------------
 	Routines to allocate new elements of particular types, for moving brush usage.
-	These all call NewThingActor to do their work.
+	These all call NewThing to do their work.
 ---------------------------------------------------------------------------------------*/
-
-// Get a new Bsp node index.
-inline int FMovingBrushTracker::NewNodeIndex( AActor* Actor, INT iParent )
-{
-	guardSlow(FMovingBrushTracker::NewNodeIndex);
-
-	INT Result = NewThingActor( iTopNode, Level->Model->Nodes->Num(), Level->Model->Nodes->Max(), NodeOwners, Actor );
-
-	if( Result!=INDEX_NONE )
-	{
-#if CHECK_ALL
-		if( iNodeParents[Result - Level->Model->Nodes->Num()]!=INDEX_NONE )
-			appError("Parent duplicate");
-#endif
-		iNodeParents[Result - Level->Model->Nodes->Num()] = iParent;
-	}
-	return Result;
-
-	unguardSlow;
-}
-
-// Get a new Bsp surface index.
-inline int FMovingBrushTracker::NewSurfIndex( AActor* Actor )
-{
-	guardSlow(FMovingBrushTracker::NewSurfIndex);
-	return NewThingActor(iTopSurf,Level->Model->Surfs->Num(),Level->Model->Surfs->Max(),SurfOwners,Actor);
-	unguardSlow;
-}
-
-// Get a new point index.
-inline int FMovingBrushTracker::NewPointIndex( AActor* Actor )
-{
-	guardSlow(FMovingBrushTracker::NewPointIndex);
-	return NewThingActor(iTopPoint,Level->Model->Points->Num(),Level->Model->Points->Max(),PointOwners,Actor);
-	unguardSlow;
-}
-
-// Get a new vector index.
-inline int FMovingBrushTracker::NewVectorIndex( AActor* Actor )
-{
-	guardSlow(FMovingBrushTracker::NewVectorIndex);
-	return NewThingActor(iTopVector,Level->Model->Vectors->Num(),Level->Model->Vectors->Max(),VectorOwners,Actor);
-	unguardSlow;
-}
-
-// Get a new brush-map index.
-inline int FMovingBrushTracker::NewBrushMapIndex( AActor* Actor )
-{
-	guardSlow(FMovingBrushTracker::NewBrushMapIndex);
-	return NewThingActor(iTopBrushMap,0,MAX_MOVING_BRUSH_POLYS,BrushMapOwners,Actor);
-	unguardSlow;
-}
 
 // Get a new vertex pool index.
-inline int FMovingBrushTracker::NewVertPoolIndex( AActor* Actor, int NumVerts )
+inline INT FMovingBrushTracker::NewVertPoolIndex( AMover* Actor, INT NumVerts )
 {
 	guardSlow(FMovingBrushTracker::NewVertPoolIndex);
 
-#if CHECK_ALL
-	if( (iTopVertPool<Level->Model->Verts->Num()) || (iTopVertPool>=Level->Model->Verts->Max()) )
-		appError("TopThing inconsistency");
-#endif
-
-	int		iStart		= iTopVertPool;
-	int		NumFree		= 0;
-	AActor	**Owner		= &VertPoolOwners[iTopVertPool - Level->Model->Verts->Num()];
-
-	while( iTopVertPool < (Level->Model->Verts->Max() - NumVerts) )
+	INT		iStart		= iVertRover;
+	INT		NumFree		= 0;
+	INT     OwnerIndex  = iVertRover - iOriginalTopVert;
+	while( iVertRover+NumVerts < Level->Model->Verts.Num() )
 	{
-		if( *Owner == NULL )
+		if( VertPoolOwners(OwnerIndex)==NULL )
 		{
 			if( ++NumFree >= NumVerts )
 			{
-				while (NumFree-- > 0) *Owner-- = Actor;
-				return iTopVertPool+1-NumVerts;
+				while( NumFree-- > 0 )
+					VertPoolOwners(OwnerIndex--) = Actor;
+				return iVertRover + 1 - NumVerts;
 			}
 		}
 		else NumFree=0;
-
-		iTopVertPool++;
-		Owner++;
+		iVertRover++;
+		OwnerIndex++;
 	}
 
-	iTopVertPool	= Level->Model->Verts->Num();
+	iVertRover		= iOriginalTopVert;
 	NumFree			= 0;
-	Owner			= &VertPoolOwners[0];
-
-	while( iTopVertPool < (iStart - NumVerts) )
+	OwnerIndex      = 0;
+	while( iVertRover+NumVerts < iStart )
 	{
-		if( *Owner == NULL )
+		if( VertPoolOwners(OwnerIndex) == NULL )
 		{
 			if( ++NumFree >= NumVerts )
 			{
-				while (NumFree-- > 0) *Owner-- = Actor;
-				return iTopVertPool+1-NumVerts;
+				while( NumFree-- > 0 )
+					VertPoolOwners(OwnerIndex--) = Actor;
+				return iVertRover + 1 - NumVerts;
 			}
 		}
 		else NumFree=0;
-
-		iTopVertPool++;
-		Owner++;
+		iVertRover++;
+		OwnerIndex++;
 	}
-#if CHECK_ALL
-		appError("NewVertPoolIndex overflow");
-#endif
-	return -1;
+	return INDEX_NONE;
 	unguardSlow;
 }
 
@@ -556,72 +532,11 @@ inline int FMovingBrushTracker::NewVertPoolIndex( AActor* Actor, int NumVerts )
 	Functions to free things.
 ---------------------------------------------------------------------------------------*/
 
-// Free a point index.
-inline void FMovingBrushTracker::FreePointIndex( INT i )
-{
-#if CHECK_ALL
-		if( PointOwners[i-Level->Model->Points->Num()]==NULL )
-			appError("FreePointIndex inconsistency");
-#endif
-	PointOwners[i-Level->Model->Points->Num()] = NULL;
-}
-
-// Free a vector index.
-inline void FMovingBrushTracker::FreeVectorIndex( INT i )
-{
-#if CHECK_ALL
-		if( VectorOwners[i-Level->Model->Vectors->Num()]==NULL )
-			appError("FreeVectorIndex inconsistency");
-#endif
-	VectorOwners[i-Level->Model->Vectors->Num()] = NULL;
-}
-
-// Free a Bsp node index.
-inline void FMovingBrushTracker::FreeNodeIndex( INT i )
-{
-#if CHECK_ALL
-		if( NodeOwners[i-Level->Model->Nodes->Num()]==NULL )
-			appError("FreeNodeIndex node inconsistency");
-		
-		if( iNodeParents[i-Level->Model->Nodes->Num()]==NULL )
-			appError("FreeNodeIndex parent inconsistency");
-#endif
-	NodeOwners  [i-Level->Model->Nodes->Num()] = NULL;
-	iNodeParents[i-Level->Model->Nodes->Num()] = INDEX_NONE;
-}
-
-// Free a Bsp surface index.
-inline void FMovingBrushTracker::FreeSurfIndex( INT i )
-{
-#if CHECK_ALL
-		if( SurfOwners[i-Level->Model->Surfs->Num()]==NULL )
-			appError("FreeSurfIndex inconsistency");
-#endif
-	SurfOwners[i-Level->Model->Surfs->Num()] = NULL;
-}
-
 // Free a vertex pool index.
-inline void FMovingBrushTracker::FreeVertPoolIndex( DWORD i, int NumVerts )
+inline void FMovingBrushTracker::FreeVertPoolIndex( DWORD i, INT NumVerts )
 {
-	AActor **VertPoolOwner = &VertPoolOwners[i - Level->Model->Verts->Num()];
-	for( int j=0; j<NumVerts; j++ )
-	{
-#if CHECK_ALL
-			if( *VertPoolOwner == NULL )
-				appError("FreeVertPoolIndex inconsistency");
-#endif
-		*VertPoolOwner++ = NULL;
-	}
-}
-
-// Free a brush-map index.
-inline void FMovingBrushTracker::FreeBrushMapIndex( INT i )
-{
-#if CHECK_ALL
-	if( BrushMapOwners[i]==NULL )
-		appError("FreeBrushMapIndex inconsistency");
-#endif
-	BrushMapOwners[i]=NULL;
+	for( INT j=0; j<NumVerts; j++ )
+		VertPoolOwners(j+i-iOriginalTopVert) = NULL;
 }
 
 /*---------------------------------------------------------------------------------------
@@ -629,128 +544,42 @@ inline void FMovingBrushTracker::FreeBrushMapIndex( INT i )
 ---------------------------------------------------------------------------------------*/
 
 //
-// Setup permanenent information (surfaces, vectors, base points) for a moving
-// brush.
+// Setup permanenent information for a moving brush.
 //
-void FMovingBrushTracker::SetupActorBrush( AActor* Actor )
+void FMovingBrushTracker::SetupActorBrush( AMover* Actor )
 {
 	guard(FMovingBrushTracker::SetupActorBrush);
-
-	check(!Actor->bAssimilated);
+	check(Actor);
 	check(Actor->IsMovingBrush());
 
-	UModel* Brush = Actor->Brush;
-
-	Actor->bAssimilated = 1;
-	*(INT*)&Brush->MoverLink = INDEX_NONE;
-
 	// Create permanent maps for all moving brush FPolys.
-	FBspSurf* Surf;
-	INT       iSurf;
-	for( INT i=0; i<Brush->Polys->Num(); i++ )
-	{
-		FPoly *Poly = &Brush->Polys->Element(i);
-
-		// Create new surface elements.
-		int iBrushMap = NewBrushMapIndex(Actor);
-		if( iBrushMap==-1 )
-			goto Over1; // Safe overflow.
-
-		iSurf = NewSurfIndex(Actor);
-		if( iSurf==INDEX_NONE )
-			goto Over2;
-
-		iBrushMapSurfs[iBrushMap] = iSurf;
-		Surf = &Level->Model->Surfs->Element(iSurf);
-
-		Surf->vNormal = NewVectorIndex(Actor);
-		if( Surf->vNormal==INDEX_NONE )
-			goto Over3;
-
-		Surf->vTextureU = NewVectorIndex(Actor);
-		if( Surf->vTextureU==INDEX_NONE )
-			goto Over4;
-
-		Surf->vTextureV = NewVectorIndex(Actor);
-		if( Surf->vTextureV==INDEX_NONE )
-			goto Over5;
-
-		Surf->pBase = NewPointIndex( Actor );
-		if( Surf->pBase==INDEX_NONE )
-			goto Over6;
-
-		Surf->iLightMap = Poly->iBrushPoly; // May be INDEX_NONE.
-
-		// Set all other surface properties.
-		Surf->Texture  		= Poly->Texture;
-		Surf->PanU 		 	= Poly->PanU;
-		Surf->PanV 		 	= Poly->PanV;
-		Surf->iBrushPoly	= i;
-		Surf->Actor			= (ABrush*)Actor;
-		Surf->PolyFlags 	= Poly->PolyFlags & ~PF_NoAddToBSP;
-		if( Actor->bSpecialLit )
-			Surf->PolyFlags |= PF_SpecialLit;
-
-		// Link FPoly to this Bsp surface.
-		Poly->iLink         = iSurf;
-
-		// Go to next FPoly.
-		continue;
-
-		// Overflow cleanup.
-		Over6:	FreeVectorIndex(Surf->vTextureV);
-		Over5:	FreeVectorIndex(Surf->vTextureU);
-		Over4:	FreeVectorIndex(Surf->vNormal);
-		Over3:	FreeSurfIndex(iSurf);
-				Level->Model->Surfs->Element(iSurf).iLightMap = INDEX_NONE;
-		Over2:	FreeBrushMapIndex(iBrushMap);
-		Over1:	;
-#if CHECK_ALL
-			appErrorf("Overflowed",Actor->GetClass()->GetName());
-#endif
-		break;
-	}
-#if CHECK_ALL
-	debugf("SetupActorBrush for %s",Actor->GetClass()->GetName());
-#endif
-
-	unguard;
-}
-
-//
-// Remove all permanent information (surfaces, vectors, base points) for a moving brush from 
-// the level.
-//
-void FMovingBrushTracker::RemoveActorBrush( AActor* Actor )
-{
-	guard(FMovingBrushTracker::RemoveActorBrush);
-	check(Actor->bAssimilated);
-
-	// Find all surfaces owned by this actor, and free them and their contents.
-	AActor **BrushMapOwner = &BrushMapOwners[0];
-	for( int i=0; i<MAX_MOVING_BRUSH_POLYS; i++ )
-	{
-		if( *BrushMapOwner == Actor )
-		{
-			// Free all stuff owned by this surface.
-			INT iSurf = iBrushMapSurfs[i];
-			FBspSurf* Surf = &Level->Model->Surfs->Element(iSurf);
-#if CHECK_ALL
-				if( Surf->vNormal  ==INDEX_NONE ) appError("Bad vNormal");
-				if( Surf->vTextureU==INDEX_NONE ) appError("Bad vTextureU");
-				if( Surf->vTextureV==INDEX_NONE ) appError("Bad vTextureV");
-				if( Surf->pBase    ==INDEX_NONE ) appError("Bad pBase");
-#endif
-			FreeSurfIndex		(iSurf);
-			FreePointIndex		(Surf->pBase);
-			FreeVectorIndex		(Surf->vTextureV);
-			FreeVectorIndex		(Surf->vTextureU);
-			FreeVectorIndex		(Surf->vNormal);
-			FreeBrushMapIndex	(i);
-		}
-		BrushMapOwner++;
-	}
+	UModel* Brush       = Actor->Brush;
+	Brush->MoverLink    = INDEX_NONE;
+	Actor->SavedPos     = FVector(-1,-1,-1);
+	Actor->SavedRot     = FRotator(123,456,789);
 	Actor->bAssimilated = 0;
+	for( INT i=0; i<Brush->Polys->Element.Num(); i++ )
+	{
+		// Create new surface elements.
+		FPoly* Poly               = &Brush->Polys->Element(i);
+		INT iSurf                 = Level->Model->Surfs.AddZeroed();
+		FBspSurf* Surf            = &Level->Model->Surfs(iSurf);
+		Surf->vNormal             = Level->Model->Vectors.AddZeroed();
+		Surf->vTextureU           = Level->Model->Vectors.AddZeroed();
+		Surf->vTextureV           = Level->Model->Vectors.AddZeroed();
+		Surf->pBase               = Level->Model->Points .AddZeroed();
+		Surf->iLightMap           = Poly->iBrushPoly;
+		Surf->Texture  		      = Poly->Texture;
+		Surf->PanU 		 	      = Poly->PanU;
+		Surf->PanV 		 	      = Poly->PanV;
+		Surf->iBrushPoly	      = i;
+		Surf->Actor			      = Actor;
+		Surf->PolyFlags 	      = Poly->PolyFlags & ~PF_NoAddToBSP;
+		if( Actor->bSpecialLit )
+			Surf->PolyFlags      |= PF_SpecialLit;
+		Poly->iLink               = iSurf;
+	}
+
 	unguard;
 }
 
@@ -758,50 +587,44 @@ void FMovingBrushTracker::RemoveActorBrush( AActor* Actor )
 	Polygon filtering.
 ---------------------------------------------------------------------------------------*/
 
+// Add a fragment of a polygon.
 void FMovingBrushTracker::AddPolyFragment
 (
+	INT		iAddSurf,
 	INT		iParent,
 	INT		iCoplanarParent,
-	int		IsFront,
+	INT		IsFront,
 	FPoly*	EdPoly
 )
 {
 	guard(FMovingBrushTracker::AddPolyFragment);
-
-	FBspNode	*Node,*Parent,*ZoneParent,*FirstParent;
-	FVert		*VertPool;
-	INT			iNode;
-	int			i,iVertPool;
-
-	int ZoneFront = IsFront;
-	Parent = ZoneParent = FirstParent = &Level->Model->Nodes->Element(iParent);
+	INT iFirstParent = iParent;
+	INT ZoneFront = IsFront;
 
 	// If this node is meant to be added as a coplanar, handle it now.
-	int Different=0;
+	INT Different=0;
 	if( iCoplanarParent != INDEX_NONE )
 	{
 		Different = iParent!=iCoplanarParent;
-		iParent = iCoplanarParent;
-		IsFront = 2;
-	}
-
-	// Find parent.
-	Parent = &Level->Model->Nodes->Element(iParent);
-	FirstParent = Parent;
-	if( IsFront == 2 ) // Coplanar
-	{
+		iParent   = iCoplanarParent;
+		IsFront   = 2;
+		FBspNode* Parent = &Level->Model->Nodes(iParent);
 		while( Parent->iPlane != INDEX_NONE )
 		{
 			iParent = Parent->iPlane;
-			Parent = &Level->Model->Nodes->Element(iParent);
+			Parent = &Level->Model->Nodes(iParent);
 		}
 	}
 
 	// Create a new sporadic node.
-	iNode = NewNodeIndex( AddActor, iParent );
+	INT iNode = NewThing( iNodeRover, iOriginalTopNode, Level->Model->Nodes.Num(), NodeMaps, FActorIndex(AddActor,iParent) );
 	if( iNode == INDEX_NONE )
-		goto Over1;
-	Node = &Level->Model->Nodes->Element(iNode);
+	{
+		return;
+	}
+	FBspNode* Node        = &Level->Model->Nodes(iNode);
+	FBspNode* Parent      = &Level->Model->Nodes(iParent);
+	FBspNode* FirstParent = &Level->Model->Nodes(iFirstParent);
 
 	// Set node's info.
 	Node->iSurf       	  = iAddSurf;
@@ -809,17 +632,22 @@ void FMovingBrushTracker::AddPolyFragment
 	Node->iRenderBound    = INDEX_NONE;
 	Node->ZoneMask		  = Parent->ZoneMask;
 	Node->NumVertices	  = EdPoly->NumVertices;
+	Node->iFront		  = INDEX_NONE;
+	Node->iBack			  = INDEX_NONE;
+	Node->iPlane		  = INDEX_NONE;
+	Node->Plane			  = FPlane( EdPoly->Base, EdPoly->Normal );
+	Node->NodeFlags   	  = NF_IsNew;
 
 	// Set node flags.
-	Node->NodeFlags   	  = NF_IsNew;
 	if( EdPoly->PolyFlags & PF_NotSolid              ) Node->NodeFlags |= NF_NotCsg;
 	if( EdPoly->PolyFlags & (PF_Invisible|PF_Portal) ) Node->NodeFlags |= NF_NotVisBlocking;
 	if( EdPoly->PolyFlags & PF_Masked                ) Node->NodeFlags |= NF_ShootThrough;
 
+	// Set leaf and zone info.
 	if( iCoplanarParent==INDEX_NONE || Different )
 	{
-		Node->iZone[0] = Node->iZone[1]	= ZoneParent->iZone[ZoneFront];
-		Node->iLeaf[0] = Node->iLeaf[1]	= ZoneParent->iLeaf[ZoneFront];
+		Node->iZone[0] = Node->iZone[1]	= FirstParent->iZone[ZoneFront];
+		Node->iLeaf[0] = Node->iLeaf[1]	= FirstParent->iLeaf[ZoneFront];
 	}
 	else
 	{
@@ -829,156 +657,146 @@ void FMovingBrushTracker::AddPolyFragment
 	}
 	FirstParent->ZoneMask |= ((QWORD)1 << Node->iZone[0]) | ((QWORD)1 << Node->iZone[1]);
 
-	Node->iFront		= INDEX_NONE;
-	Node->iBack			= INDEX_NONE;
-	Node->iPlane		= INDEX_NONE;
-
-	// Make the node's plane from the base and normal.
-	Node->Plane = FPlane( EdPoly->Base, EdPoly->Normal );
-
 	// Allocate this node's vertex pool and vertices.
-	iVertPool = NewVertPoolIndex(AddActor,EdPoly->NumVertices);
-	if (iVertPool==MAXDWORD) goto Over2;
-
-	Node->iVertPool = iVertPool;
-	VertPool        = &Level->Model->Verts->Element(iVertPool);
-
-	for( i=0; i<EdPoly->NumVertices; i++ )
+	INT iVertPool = Node->iVertPool = NewVertPoolIndex(AddActor,EdPoly->NumVertices);
+	if( iVertPool==INDEX_NONE )
 	{
-		INT pVertex = NewPointIndex(AddActor);
-		if( pVertex==INDEX_NONE )
-			goto Over3;
+		NodeMaps( iNode-iOriginalTopNode ) = FActorIndex();
+		return;
+	}
+	FVert* VertPool = &Level->Model->Verts( iVertPool );
 
+	// Add vertices.
+	for( INT i=0; i<EdPoly->NumVertices; i++ )
+	{
+		INT pVertex = NewThang( iFirstRovingPoint, Level->Model->Points, PointOwners, iFreePoints, AddActor );
+		if( pVertex==INDEX_NONE )
+		{
+			while( --i >= 0 )
+				FreeThang( (--VertPool)->pVertex, iFirstRovingPoint, PointOwners, iFreePoints );
+			NodeMaps( iNode-iOriginalTopNode ) = FActorIndex();
+			return;
+		}
 		VertPool->iSide		          = INDEX_NONE;
 		VertPool->pVertex	          = pVertex;
-		Level->Model->Points->Element(pVertex) = EdPoly->Vertex[i];
-
+		Level->Model->Points(pVertex) = EdPoly->Vertex[i];
 		VertPool++;
 	}
 
-	// Success; link this node to its parent and return.
-	// (Can't fail past this point).
-
-#if CHECK_ALL
-	if		((IsFront==2)&&(Parent->iPlane!=INDEX_NONE)) appError("iPlane exists");
-	else if ((IsFront==1)&&(Parent->iFront!=INDEX_NONE)) appError("iFront exists");
-	else if ((IsFront==0)&&(Parent->iBack !=INDEX_NONE)) appError("iBack exists");
-#endif
-
-	if		(IsFront==2) Parent->iPlane = iNode;
-	else if (IsFront==1) Parent->iFront = iNode;
-	else				 Parent->iBack  = iNode;
-
+	// Update linked lists.
+	Parent->iChild[IsFront] = iNode;
+#ifdef PLATFORM_DREAMCAST
+	// On Dreamcast, iRenderBound is SWORD (2 bytes), not INT (4 bytes)
+	// We can't write INT directly to SWORD field through INT* pointer - it causes unaligned access
+	// Check if we're writing to MoverLink (INT) or iRenderBound (SWORD)
+	// MoverLink is in ABrush, iRenderBound is in FBspNode
+	// We can detect by checking if iActorNodePrevLink points to a SWORD field
+	// For now, we'll write as SWORD and cast the pointer appropriately
+	if( iActorNodePrevLink == (INT*)&AddActor->Brush->MoverLink )
+	{
+		// Writing to MoverLink (INT field) - safe to write INT
+		*iActorNodePrevLink = iNode;
+	}
+	else
+	{
+		// Writing to iRenderBound (SWORD field) - must write as SWORD
+		*((SWORD*)iActorNodePrevLink) = (SWORD)iNode;
+	}
+	iActorNodePrevLink = (INT*)&Node->iRenderBound;
+#else
 	*iActorNodePrevLink = iNode;
 	iActorNodePrevLink  = &Node->iRenderBound;
-
-	return;
-
-	// Overflow handlers.
-	Over3:	while(--i >= 0) FreePointIndex((--VertPool)->pVertex);
-	Over2:	FreeNodeIndex(iNode);
-	Over1:	;
-#if CHECK_ALL
-		appError("Overflowed");
 #endif
+
 	unguard;
 }
 
 void FMovingBrushTracker::FilterFPoly
 (
+	INT		iAddSurf,
 	INT		iNode, 
 	INT		iCoplanarParent,
 	FPoly*	EdPoly, 
-	int		Outside
+	INT		Outside
 )
 {
-	FPoly		*TempFrontEdPoly, *TempBackEdPoly;
-	FBspNode	*Node;
-	FBspSurf	*Surf;
-	int			SplitResult;
+	FPoly* TempFrontEdPoly = new(GMem)FPoly;
+	FPoly* TempBackEdPoly  = new(GMem)FPoly;
 
-	TempFrontEdPoly	= new(GMem)FPoly;
-	TempBackEdPoly	= new(GMem)FPoly;
-
-	FilterLoop:
-	Node  = &Level->Model->Nodes->Element(iNode);
-	Surf  = &Level->Model->Surfs->Element(Node->iSurf);
-
+FilterLoop:
+	FBspNode* Node = &Level->Model->Nodes(iNode);
 	if( EdPoly->NumVertices >= FPoly::VERTEX_THRESHOLD )
 	{
 		// Must split to avoid vertex overflow.
 		TempFrontEdPoly = new(GMem)FPoly;
 		EdPoly->SplitInHalf( TempFrontEdPoly );
-		FilterFPoly( iNode, iCoplanarParent, TempFrontEdPoly, Outside );
+		FilterFPoly( iAddSurf, iNode, iCoplanarParent, TempFrontEdPoly, Outside );
 	}
-#if PRECOMPUTE_FILTER && !CHECK_ALL
-	if( Node->NodeFlags & NF_IsFront )
-		goto Front;
-	else if( Node->NodeFlags & NF_IsBack )
-		goto Back;
-#endif
-	SplitResult = EdPoly->SplitWithPlaneFast
-	(
-		FPlane( Level->Model->Points->Element(Surf->pBase), Level->Model->Vectors->Element(Surf->vNormal) ),
-		TempFrontEdPoly,
-		TempBackEdPoly
-	);
+	INT SplitResult
+	=	(Node->NodeFlags & NF_IsFront) ? SP_Front
+	:	(Node->NodeFlags & NF_IsBack)  ? SP_Back
+	:	EdPoly->SplitWithPlaneFast( Node->Plane, TempFrontEdPoly, TempBackEdPoly );
 	if( SplitResult == SP_Front )
 	{
-#if CHECK_ALL && PRECOMPUTE_FILTER
-		if( Node->NodeFlags & NF_IsBack )
-			appError("Precompute error 1");
-#endif
-		Front:
+	Front:
 		Outside = Outside || Node->IsCsg();
+	#ifdef PLATFORM_DREAMCAST
+		if( (INT)Node->iFront != INDEX_NONE )
+		{
+			iNode = (INT)Node->iFront;
+			goto FilterLoop;
+		}
+#else
 		if( Node->iFront != INDEX_NONE )
 		{
 			iNode = Node->iFront;
 			goto FilterLoop;
 		}
+#endif
 		else if( Outside )
-			AddPolyFragment(iNode,iCoplanarParent,1,EdPoly);
+			AddPolyFragment( iAddSurf, iNode, iCoplanarParent, 1, EdPoly );
 	}
 	else if( SplitResult == SP_Back )
 	{
-#if CHECK_ALL && PRECOMPUTE_FILTER
-		if( Node->NodeFlags & NF_IsFront )
-			appError("Precompute error 2");
-#endif
-		Back:
+	Back:
 		Outside = Outside && !Node->IsCsg();
+#ifdef PLATFORM_DREAMCAST
+		if( (INT)Node->iBack != INDEX_NONE )
+		{
+			iNode = (INT)Node->iBack;
+			goto FilterLoop;
+		}
+#else
 		if( Node->iBack != INDEX_NONE )
 		{
 			iNode = Node->iBack;
 			goto FilterLoop;
 		}
+#endif
 		else if( Outside )
-			AddPolyFragment(iNode,iCoplanarParent,0,EdPoly);
+			AddPolyFragment( iAddSurf, iNode, iCoplanarParent, 0, EdPoly );
 	}
 	else if( SplitResult == SP_Coplanar )
 	{
-#if CHECK_ALL && PRECOMPUTE_FILTER
-		if( Node->NodeFlags & (NF_IsFront | NF_IsBack) )
-			appError("Precompute error 3");
-#endif
-		if( (Level->Model->Vectors->Element(Surf->vNormal) | FPolyNormal) >= 0.0 )
+		if( (Node->Plane | FPolyNormal) >= 0.0 )
 			iCoplanarParent = iNode;
 		goto Front;
 	}
 	else if( SplitResult == SP_Split )
 	{
-#if CHECK_ALL && PRECOMPUTE_FILTER
-		if( Node->NodeFlags & (NF_IsFront | NF_IsBack) )
-			appError("Precompute error 4");
-#endif
-
 		// Handle front fragment.
+#ifdef PLATFORM_DREAMCAST
+		if( (INT)Node->iFront != INDEX_NONE )
+			FilterFPoly( iAddSurf, (INT)Node->iFront, iCoplanarParent, TempFrontEdPoly, Outside || Node->IsCsg() );
+#else
 		if( Node->iFront != INDEX_NONE )
-			FilterFPoly( Node->iFront, iCoplanarParent, TempFrontEdPoly, Outside || Node->IsCsg() );
+			FilterFPoly( iAddSurf, Node->iFront, iCoplanarParent, TempFrontEdPoly, Outside || Node->IsCsg() );
+#endif
 		else if( Outside || Node->IsCsg() )
-			AddPolyFragment( iNode, iCoplanarParent, 1, TempFrontEdPoly );
+			AddPolyFragment( iAddSurf, iNode, iCoplanarParent, 1, TempFrontEdPoly );
 
 		// Handle back fragment.
+		Node            = &Level->Model->Nodes(iNode);
 		EdPoly			= TempBackEdPoly;
 		TempBackEdPoly	= new(GMem)FPoly;
 		goto Back;
@@ -990,357 +808,79 @@ void FMovingBrushTracker::FilterFPoly
 ---------------------------------------------------------------------------------------*/
 
 //
-// Add all sporadic information (nodes, poly points) for a moving brush to the
-// level.  Assumes that no Bsp nodes coming from this actor's brush already exist in the 
-// level (those Bsp nodes, if any, must have already been cleaned out by FlushActorBrush).
-//
-void FMovingBrushTracker::AddActorBrush( AActor* Actor )
-{
-	guard(FMovingBrushTracker::AddActorBrush);
-	check(Actor->bAssimilated);
-	check(Actor->IsMovingBrush());
-
-	FMemMark Mark(GMem);
-
-	iActorNodePrevLink = (INT *)(&Actor->Brush->MoverLink);
-	AddActor           = Actor;
-	UModel *Brush      = Actor->Brush;
-
-#if CHECK_ALL
-	{
-		// Verify that no Bsp nodes coming from this actor's brush already exist in the level.
-		for( int i=Level->Model->Nodes->Num(); i<Level->Model->Nodes->Max(); i++ )
-		{
-			if( NodeOwners[i-Level->Model->Nodes->Num()]==Actor )
-				appError( "Brush nodes already exist" );
-		}
-
-		// Verify that that each FPoly in the brush is referenced once and only once by BrushMapOwners.
-		for( i=0; i<Brush->Polys->Num(); i++ )
-		{
-			int Found=0;
-			for( int j=0; j<MAX_MOVING_BRUSH_POLYS; j++ )
-			{
-				if( BrushMapOwners[j]==Actor )
-				{
-					FBspSurf *Surf = &Level->Model->Surfs(iBrushMapSurfs[j]);
-					if( Surf->iBrushPoly == i )
-						Found++;
-				}
-			}
-			if( Found != 1 )
-				appErrorf("Surf/FPoly dissociation %i",Found);
-		}
-	}
-#endif
-
-	// Build coordinate system to transform Brush's original polygons into the world according
-	// to the Brush's current rotation:
-	FModelCoords Coords;
-	FLOAT Orientation = ((ABrush*)Actor)->BuildCoords(&Coords,NULL);
-
-	int Total=0;
-	int i;
-	for( i=0; i<Brush->Polys->Num(); i++ )
-		Total += Brush->Polys->Element(i).NumVertices;
-
-	FPoly	*TransformedPolys = new( GMem, Brush->Polys->Num() )FPoly;
-	FVector *Points           = new( GMem, Total )FVector;
-
-	int Count=0;
-	for( i=0; i<Brush->Polys->Num(); i++ )
-	{
-		TransformedPolys[i] = Brush->Polys->Element(i);
-		TransformedPolys[i].Transform( Coords, ((ABrush*)Actor)->PrePivot, Actor->Location, Orientation );
-#if PRECOMPUTE_FILTER
-		for( int j=0; j<TransformedPolys[i].NumVertices; j++ )
-			Points[Count++] = TransformedPolys[i].Vertex[j];
-#endif
-	}
-#if PRECOMPUTE_FILTER
-	debug(Count==Total);
-	FBox Bound( Total, Points );
-	//Level->Model->PrecomputeSphereFilter( Bound.Sphere );
-#endif
-
-	// Go through list of all brush FPolys and update their corresponding Bsp surfaces.
-	FPoly *Poly = &TransformedPolys[0];
-	for( i=0; i<Brush->Polys->Num(); i++ )
-	{
-		INT      iSurf  = Poly->iLink;
-		FBspSurf *Surf  = &Level->Model->Surfs->Element(iSurf);
-
-#if CHECK_ALL
-		if( SurfOwners[iSurf-Level->Model->Surfs->Num()] != Actor )
-			appError( "iSurfOwner mismatch" );
-#endif
-
-		FPolyNormal = Poly->Normal;
-		Level->Model->Points ->Element(Surf->pBase    ) = Poly->Base;
-		Level->Model->Vectors->Element(Surf->vNormal  ) = Poly->Normal;
-		Level->Model->Vectors->Element(Surf->vTextureU) = Poly->TextureU;
-		Level->Model->Vectors->Element(Surf->vTextureV) = Poly->TextureV;
-
-		// Filter the brush's FPoly through the Bsp, creating new sporadic Bsp nodes (and their 
-		// corresponding VertPools and points) for all outside leaves the FPoly fragments fall into:
-		guard(Filtering);
-		{
-			iAddSurf = iSurf;
-			if( Level->Model->Nodes->Num() > 0 )
-				FilterFPoly( 0, INDEX_NONE, Poly, 1 );
-
-		}
-		unguard;
-		Poly++;
-	}
-	*iActorNodePrevLink = INDEX_NONE;
-
-	// Tag all newly-added nodes as non-new.
-	INT iNode = *(INT*)&Brush->MoverLink;
-	while( iNode != INDEX_NONE )
-	{
-		FBspNode *Node   = &Level->Model->Nodes->Element(iNode);
-
-#if CHECK_ALL
-		if( NodeOwners[iNode-Level->Model->Nodes->Num()]!=Actor )
-			appError( "Add node inconsistency" );
-#endif
-
-		Node->NodeFlags &= ~NF_IsNew;
-		iNode = Node->iRenderBound;
-	}
-
-	Mark.Pop();
-	unguard;
-}
-
-//
 // Force the brush that owns a specified Bsp node to be flushed and later
 // updated as part of a group flushing operation.
 //
 void FMovingBrushTracker::ForceGroupFlush( INT iNode )
 {
 	guard(FMovingBrushTracker::ForceGroupFlush);
+	FBspNode& Node = Level->Model->Nodes( iNode );
+	if( !(Node.NodeFlags & NF_IsNew) )
+	{
+		Node.NodeFlags |= NF_IsNew;
+#ifdef PLATFORM_DREAMCAST
+		if( (INT)Node.iFront!=INDEX_NONE )
+			ForceGroupFlush( (INT)Node.iFront );
+		if( (INT)Node.iBack!=INDEX_NONE )
+			ForceGroupFlush( (INT)Node.iBack );
+		if( (INT)Node.iPlane!=INDEX_NONE )
+			ForceGroupFlush( (INT)Node.iPlane );
+#else
+		if( Node.iFront!=INDEX_NONE )
+			ForceGroupFlush( Node.iFront );
+		if( Node.iBack!=INDEX_NONE )
+			ForceGroupFlush( Node.iBack );
+		if( Node.iPlane!=INDEX_NONE )
+			ForceGroupFlush( Node.iPlane );
+#endif
 
-	AActor* OwnerActor = NodeOwners[iNode - Level->Model->Nodes->Num()];
-	if( OwnerActor == NULL )
-		return;
-	for( int i=0; i<NumGroupActors; i++ )
-		if( GroupActors[i]==OwnerActor )
-			return;
-	if( NumGroupActors < MAX_MOVING_BRUSH_ACTORS )
-		GroupActors[NumGroupActors++] = Cast<AMover>(OwnerActor);
-
+		AActor* OwnerActor = NodeMaps(iNode-iOriginalTopNode).Actor;
+		if( OwnerActor )
+			AddGroupActor( OwnerActor );
+	}
 	unguard;
 }
 
 //
-// Flush all sporadic information (nodes, poly points) for a moving brush from 
-// the level.  If Group is true, expects that NumGroupActors and GroupActors 
-// are valid.
+// Flush all sporadic information for a moving brush.
 //
-void FMovingBrushTracker::FlushActorBrush( AActor* Actor, INT Group )
+void FMovingBrushTracker::FlushActorBrush( AMover* Actor )
 {
 	guard(FMovingBrushTracker::FlushActorBrush);
-	check(Actor->bAssimilated);
 
 	// Go through all sporadic nodes in the Bsp and find ones owned by this actor.
 	INT iNode = Actor->Brush->MoverLink;
 	while( iNode != INDEX_NONE )
 	{
-		FBspNode* Node   = &Level->Model->Nodes->Element(iNode);
-		INT iParent      = iNodeParents[iNode-Level->Model->Nodes->Num()];
-		FBspNode* Parent = &Level->Model->Nodes->Element(iParent);
-
-#if CHECK_ALL
-		if( NodeOwners[iNode-Level->Model->Nodes->Num()]!=Actor )
-			appError( "Flush node inconsistency" );
-#endif
+		FBspNode* Node   = &Level->Model->Nodes(iNode);
+		INT iParent      = NodeMaps(iNode-iOriginalTopNode).Index;
+		FBspNode* Parent = &Level->Model->Nodes(iParent);
 
 		// Remove references to this node from its parents.
+#ifdef PLATFORM_DREAMCAST
+		if	   ( (INT)Parent->iFront==iNode ) Parent->iFront=(SWORD)INDEX_NONE;
+		else if( (INT)Parent->iBack ==iNode ) Parent->iBack =(SWORD)INDEX_NONE;
+		else if( (INT)Parent->iPlane==iNode ) Parent->iPlane=(SWORD)INDEX_NONE;
+#else
 		if	   ( Parent->iFront==iNode ) Parent->iFront=INDEX_NONE;
 		else if( Parent->iBack ==iNode ) Parent->iBack =INDEX_NONE;
 		else if( Parent->iPlane==iNode ) Parent->iPlane=INDEX_NONE;
-#if CHECK_ALL
-		else appError( "Parent mismatch" );
 #endif
-		// If those node has any children belonging to moving brushes that
-		// aren't in our group list, tag them for subsequent flushing. This
-		// prevents them from being orphaned.
-		if( Group )
-		{
-			if( Node->iFront!=INDEX_NONE )
-				ForceGroupFlush( Node->iFront );
-			if( Node->iBack !=INDEX_NONE )
-				ForceGroupFlush( Node->iBack );
-			if( Node->iPlane!=INDEX_NONE )
-				ForceGroupFlush( Node->iPlane );
-		}
 
 		// Free all sporadic data.
-		FVert* VertPool = &Level->Model->Verts->Element(Node->iVertPool);
+		FVert* VertPool = &Level->Model->Verts( Node->iVertPool );
 		for( DWORD j=0; j<Node->NumVertices; j++ )
-		{
-			FreePointIndex( VertPool->pVertex );
-			VertPool++;
-		}
+			FreeThang( VertPool[j].pVertex, iFirstRovingPoint, PointOwners, iFreePoints );
+
 		FreeVertPoolIndex( Node->iVertPool, Node->NumVertices );
-		FreeNodeIndex( iNode );
+		NodeMaps( iNode-iOriginalTopNode ) = FActorIndex();
+#ifdef PLATFORM_DREAMCAST
+		iNode = (INT)Node->iRenderBound;
+#else
 		iNode = Node->iRenderBound;
+#endif
 	}
 	Actor->Brush->MoverLink = INDEX_NONE;
-	unguard;
-}
-
-/*---------------------------------------------------------------------------------------
-	Public operations.
----------------------------------------------------------------------------------------*/
-
-
-//
-// Setup all brushes in the level.  Cleans out all permanent and sporadic data, then
-// sets up permanent data (surfaces, vectors) for all moving brushes.  Sporadic data
-// isn't added until the next call to UpdateAllBrushes.
-//
-void FMovingBrushTracker::SetupAllBrushes()
-{
-	guard(FMovingBrushTracker::SetupAllBrushes);
-
-	RemoveAllBrushes();
-
-	for( int i=0; i<Level->Num(); i++ )
-	{
-		AActor *Actor = Level->Actors(i);
-		if( Actor && Actor->IsMovingBrush() )
-			SetupActorBrush( Actor );
-	}
-	unguard;
-}
-
-//
-// Remove all permanent and sporadic moving brush data.
-// Note that this must be called before a level is saved, or else Bsp nodes that
-// should be leaves will reference nodes in the range from Num-Max that don't exist 
-// in the saved file resulting.
-//
-void FMovingBrushTracker::RemoveAllBrushes()
-{
-	guard(FMovingBrushTracker::RemoveAllBrushes);
-
-	// Flush all sporadic data.
-	guard(FlushSporadics);
-	for( INT i=0; i<Level->Num(); i++ )
-	{
-		AActor* Actor = Level->Actors(i);
-		if( Actor && Actor->IsMovingBrush() && Actor->bAssimilated )
-			FlushActorBrush( Actor, 0 );
-	}
-	unguard;
-
-	// Verify that all dynamic nodes were actually removed.
-#if CHECK_ALL
-	guard(CheckSporadics);
-	INT n = Level->Model->Nodes->Num();
-	for( INT i=0; i<n; i++ )
-	{
-		FBspNode* Node = &Level->Model->Nodes(i);
-		if( Node->iFront!=INDEX_NONE && Node->iFront>=n )
-			appErrorf( "Bad iFront %i",i );
-		if( Node->iBack !=INDEX_NONE && Node->iBack>=n )
-			appErrorf( "Bad iBack %i", i );
-		if( Node->iPlane!=INDEX_NONE && Node->iPlane>=n )
-			appErrorf( "Bad iPlane %i",i );
-	}
-	unguard;
-#endif
-
-	// Remove all permanent data.
-	guard(RemoveSporadics);
-	for( INT i=0; i<Level->Num(); i++ )
-	{
-		AActor *Actor = Level->Actors(i);
-		if( Actor && Actor->IsMovingBrush() && Actor->bAssimilated )
-			RemoveActorBrush(Actor);
-	}
-	unguard;
-	unguard;
-}
-
-//
-// Update certain moving brushes in the level.  Call with Actors=NULL to update all moving
-// brushes, or with a list of specific brushes to be updated in lock-step.  All of the
-// specified moving brushes (and brushes interwoved with their Bsp's) are cleaned out of the 
-// Bsp, and then re-added.
-//
-void FMovingBrushTracker::UpdateBrushes( AActor** Actors, int Num )
-{
-	guard(FMovingBrushTracker::UpdateBrushes);
-	INT Group;
-
-	if( Actors == NULL )
-	{
-		// Update all actor brushes.
-		Group = 0;
-		NumGroupActors = 0;
-		for( INT iActor=0; iActor<Level->Num(); iActor++ )
-		{
-			AActor* Actor = Level->Actors(iActor);
-			if( Actor && Actor->IsMovingBrush() )
-			{
-				GroupActors[NumGroupActors++] = Cast<AMover>(Actor);
-				if( NumGroupActors >= MAX_MOVING_BRUSH_ACTORS )
-					break;
-			}
-		}
-	}
-	else
-	{
-		// Update specified actor brushes.
-		Group = 1;
-		NumGroupActors = Min(Num,(int)MAX_MOVING_BRUSH_ACTORS);
-		appMemcpy( GroupActors, Actors, Num * sizeof(AActor *) );
-	}
-
-	// Init touch actors so that they can be added back later.
-	NumTouchActors = 0;
-
-	// Eliminate actors that haven't moved.
-	INT i;
-	for( i=0; i<NumGroupActors; i++ )
-	{
-		AMover* Actor = GroupActors[i];
-		if( Actor->SavedPos==Actor->Location && Actor->SavedRot==Actor->Rotation )
-		{
-			GroupActors[i] = NULL;
-		}
-		else
-		{
-			Actor->SavedPos = Actor->Location;
-			Actor->SavedRot = Actor->Rotation;
-		}
-	}
-
-	// Flush all actor brushes.  Calls to FlushActorBrush with Group set to true
-	// cause GroupActors to be expanded to include all brushes interwoven with the
-	// specified brushes.
-	for( i=0; i<NumGroupActors; i++ )
-	{
-		AActor* Actor = GroupActors[i];
-		if( Actor && Actor->IsMovingBrush() && Actor->bAssimilated )
-			FlushActorBrush( Actor, Group );
-	}
-
-	// Add all moving brush sporadic data to the world.
-	for( i=0; i<NumGroupActors; i++ )
-	{
-		AActor* Actor = GroupActors[i];
-		if( Actor && Actor->IsMovingBrush() )
-		{
-			if( !Actor->bAssimilated )
-				SetupActorBrush( Actor );
-			AddActorBrush( Actor );
-		}
-	}
 	unguard;
 }
 
@@ -1351,7 +891,7 @@ void FMovingBrushTracker::UpdateBrushes( AActor** Actors, int Num )
 ENGINE_API FMovingBrushTrackerBase* GNewBrushTracker( ULevel* InLevel )
 {
 	guard(GNewBrushTracker);
-	return new FMovingBrushTracker( InLevel );
+	return new(TEXT("FMovingBrushTracker"))FMovingBrushTracker( InLevel );
 	unguard;
 }
 

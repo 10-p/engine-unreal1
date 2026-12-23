@@ -1,7 +1,7 @@
 //=============================================================================
 // A directional spotlight.
 //=============================================================================
-class Spotlight expands Light;
+class Spotlight extends Light;
 
 defaultproperties
 {

@@ -2,8 +2,8 @@
 // The brush class.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Brush expands Actor
-	intrinsic;
+class Brush extends Actor
+	native;
 
 //-----------------------------------------------------------------------------
 // Variables.

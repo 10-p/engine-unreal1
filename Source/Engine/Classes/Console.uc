@@ -2,9 +2,10 @@
 // Console: A player console, associated with a viewport.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Console expands Object
-	transient
-	intrinsic;
+class Console extends Object
+	native
+	noexport
+	transient;
 
 // Imports.
 #exec Texture Import NAME=ConsoleBack File=Textures\Console.pcx
@@ -22,16 +23,52 @@ const TextMsgSize=128;
 // Variables.
 var viewport Viewport;
 var int HistoryTop, HistoryBot, HistoryCur;
-var string[128] TypedStr, History[16];
+var string TypedStr, History[16];
 var int Scrollback, NumLines, TopLine, TextLines;
-var name MsgType;
-var float MsgTime;
-var string[128] MsgText[64];
+var float MsgTime, MsgTickTime;
+var string MsgText[64];
+var name MsgType[64];
+var PlayerReplicationInfo MsgPlayer[64];
+var float MsgTick[64];
 var int BorderSize;
 var int ConsoleLines, BorderLines, BorderPixels;
 var float ConsolePos, ConsoleDest;
+var float FrameX, FrameY;
 var texture ConBackground, Border;
-var bool bNoStuff;
+var bool bNoStuff, bTyping;
+var bool bNoDrawWorld;
+
+// Timedemo
+var bool bTimeDemo;
+var bool bStartTimeDemo;
+var bool bRestartTimeDemo;
+var bool bSaveTimeDemoToFile;
+var float StartTime;
+var float ExtraTime;
+var float LastFrameTime;
+var float LastSecondStartTime;
+var int FrameCount;
+var int LastSecondFrameCount;
+var float MinFPS;
+var float MaxFPS;		
+var float LastSecFPS;
+var Font TimeDemoFont;
+
+var localized string LoadingMessage;
+var localized string SavingMessage;
+var localized string ConnectingMessage;
+var localized string PausedMessage;
+var localized string PrecachingMessage;
+
+
+var localized string FrameRateText;
+var localized string AvgText;
+var localized string LastSecText;
+var localized string MinText;
+var localized string MaxText;
+var localized string fpsText;
+var localized string SecondsText;
+var localized string FramesText;
 
 //-----------------------------------------------------------------------------
 // Input.
@@ -116,10 +153,11 @@ enum EInputKey
 };
 
 //-----------------------------------------------------------------------------
-// Intrinsics.
+// natives.
 
 // Execute a command on this console.
-intrinsic function bool ConsoleCommand( coerce string[240] S );
+native function bool ConsoleCommand( coerce string S );
+native function SaveTimeDemo( string S );
 
 //-----------------------------------------------------------------------------
 // Exec functions accessible from the console and key bindings.
@@ -138,6 +176,13 @@ exec function Talk()
 	GotoState( 'Typing' );
 }
 
+exec function TeamTalk()
+{
+	TypedStr="TeamSay ";
+	bNoStuff = true;
+	GotoState( 'Typing' );
+}
+
 // Size the view up.
 exec function ViewUp()
 {
@@ -151,19 +196,90 @@ exec function ViewDown()
 }
 
 //-----------------------------------------------------------------------------
+// Member Access Functions.
+
+function string GetMsgText( int Index )
+{
+	return MsgText[Index];
+}
+function SetMsgText( int Index, string NewMsgText )
+{
+	MsgText[Index] = NewMsgText;
+}
+
+function name GetMsgType(int Index)
+{
+	return MsgType[Index];
+}
+function SetMsgType(int Index, name NewMsgType)
+{
+	MsgType[Index] = NewMsgType;
+}
+
+function PlayerReplicationInfo GetMsgPlayer(int Index)
+{
+	return MsgPlayer[Index];
+}
+function SetMsgPlayer(int Index, PlayerReplicationInfo NewMsgPlayer)
+{
+	MsgPlayer[Index] = NewMsgPlayer;
+}
+
+function float GetMsgTick(int Index)
+{
+	return MsgTick[Index];
+}
+function SetMsgTick(int Index, int NewMsgTick)
+{
+	MsgTick[Index] = NewMsgTick;
+}
+
+//-----------------------------------------------------------------------------
 // Functions.
 
+// Clear messages.
+function ClearMessages()
+{
+	local int i;
+
+	for (i=0; i<MaxLines; i++)
+	{
+		MsgText[i] = "";
+		MsgType[i] = '';
+		MsgPlayer[i] = None;
+		MsgTick[i] = 0.0;
+	}
+	MsgTime = 0.0;
+}
+
 // Write to console.
-event Message( coerce string[240] Msg, optional name N )
+event Message( PlayerReplicationInfo PRI, coerce string Msg, name N )
 {
 	if( Msg!="" )
 	{
 		TopLine		     = (TopLine+1) % MaxLines;
 		NumLines	     = Min(NumLines+1,MaxLines-1);
-		MsgType  	     = N;
-		MsgTime		     = 3.0;
+		MsgType[TopLine] = N;
+		MsgTime		     = 6.0;
 		TextLines++;
 		MsgText[TopLine] = Msg;
+		MsgPlayer[TopLine] = PRI;
+		MsgTick[TopLine] = MsgTickTime + MsgTime;
+	}
+}
+
+event AddString( coerce string Msg )
+{
+	if( Msg!="" )
+	{
+		TopLine		     = (TopLine+1) % MaxLines;
+		NumLines	     = Min(NumLines+1,MaxLines-1);
+		MsgType[TopLine] = 'Event';
+		MsgTime		     = 6.0;
+		TextLines++;
+		MsgText[TopLine] = Msg;
+		MsgPlayer[TopLine] = None;
+		MsgTick[TopLine] = MsgTickTime + MsgTime;
 	}
 }
 
@@ -194,6 +310,9 @@ event bool KeyEvent( EInputKey Key, EInputAction Action, FLOAT Delta )
 // Called each rendering iteration to update any time-based display.
 event Tick( float Delta )
 {
+	local int I;
+	MsgTickTime += Delta;
+
 	// Slide console up or down.
 	if( ConsolePos < ConsoleDest )
 		ConsolePos = FMin(ConsolePos+Delta,ConsoleDest);
@@ -208,8 +327,221 @@ event Tick( float Delta )
 // Called before rendering the world view.
 event PreRender( canvas C );
 
+// Called when video settings change (resolution, driver, color depth).
+event VideoChange();
+
+event NotifyLevelChange()
+{
+	bRestartTimeDemo = True;
+	ClearMessages();
+}
+
+event ConnectFailure( string FailCode, string URL );
+
+function DrawLevelAction( canvas C )
+{
+	local string BigMessage;
+
+	if ( (Viewport.Actor.Level.Pauser != "") && (Viewport.Actor.Level.LevelAction == LEVACT_None) )
+	{
+		C.Font = C.MedFont;
+		BigMessage = PausedMessage; // Add pauser name?
+		PrintActionMessage(C, BigMessage);
+		return;
+	}
+	if ( (Viewport.Actor.Level.LevelAction == LEVACT_None)
+		 || Viewport.Actor.bShowMenu )
+	{
+		BigMessage = "";
+		return;
+	}
+	else if ( Viewport.Actor.Level.LevelAction == LEVACT_Loading )
+		BigMessage = LoadingMessage;
+	else if ( Viewport.Actor.Level.LevelAction == LEVACT_Saving )
+		BigMessage = SavingMessage;
+	else if ( Viewport.Actor.Level.LevelAction == LEVACT_Connecting )
+		BigMessage = ConnectingMessage;
+	else if ( Viewport.Actor.Level.LevelAction == LEVACT_Precaching )
+		BigMessage = PrecachingMessage;
+	
+	if ( BigMessage != "" )
+	{
+		C.Style = 1;
+		C.Font = C.LargeFont;	
+		PrintActionMessage(C, BigMessage);
+	}
+}
+
+function PrintActionMessage( Canvas C, string BigMessage )
+{
+	local float XL, YL;
+
+	C.bCenter = false;
+	C.StrLen( BigMessage, XL, YL );
+	C.SetPos(FrameX/2 - XL/2, FrameY/2 - YL/2);
+	C.DrawText( BigMessage, false );
+}		
+
+// Add localization to hardcoded strings!!
 // Called after rendering the world view.
-event PostRender( canvas C );
+event PostRender( canvas C )
+{
+	local int YStart, YEnd, Y, I, J, Line, iLine;
+
+	if(bNoDrawWorld)
+	{
+		C.SetPos(0,0);
+		C.DrawPattern( Texture'Border', C.ClipX, C.ClipY, 1.0 );
+	}
+
+	if( bTimeDemo )
+	{
+		TimeDemoCalc();
+		TimeDemoRender( C );
+	}
+
+	// call overridable "level action" rendering code to draw the "big message"
+	DrawLevelAction( C );
+
+	// If the console has changed since the previous frame, draw it.
+	if ( ConsoleLines > 0 )
+	{
+		C.SetOrigin(0.0, ConsoleLines - FrameY*0.6);
+		C.SetPos(0.0, 0.0);
+		C.DrawTile( ConBackground, FrameX, FrameY*0.6, C.CurX, C.CurY, FrameX, FrameY );
+	}
+
+	// Draw border.
+	if ( BorderLines > 0 || BorderPixels > 0 )
+	{
+		YStart 	= BorderLines + ConsoleLines;
+		YEnd 	= FrameY - BorderLines;
+		if ( BorderLines > 0 )
+		{
+			C.SetOrigin(0.0, 0.0);
+			C.SetPos(0.0, 0.0);
+			C.DrawPattern( Border, FrameX, BorderLines, 1.0 );
+			C.SetPos(0.0, YEnd);
+			C.DrawPattern( Border, FrameX, BorderLines, 1.0 );
+		}
+		if ( BorderPixels > 0 )
+		{
+			C.SetOrigin(0.0, 0.0);
+			C.SetPos(0.0, YStart);
+			C.DrawPattern( Border, BorderPixels, YEnd - YStart, 1.0 );
+			C.SetPos( FrameX - BorderPixels, YStart );
+			C.DrawPattern( Border, BorderPixels, YEnd - YStart, 1.0 );
+		}
+	}
+
+	// Draw console text.
+	C.SetOrigin(0.0, 0.0);
+	if ( ConsoleLines > 0 )
+		DrawConsoleView( C );
+	else
+		DrawSingleView( C );
+}
+
+simulated function DrawConsoleView( Canvas C )
+{
+	local int Y, I, Line;
+	local float XL, YL;
+
+	// Console is visible; display console view.
+	Y = ConsoleLines - 1;
+	MsgText[(TopLine + 1 + MaxLines) % MaxLines] = "(>"@TypedStr;
+	for ( I = Scrollback; I < (NumLines + 1); I++ )
+	{
+		// Display all text in the buffer.
+		Line = (TopLine + MaxLines*2 - (I-1)) % MaxLines;
+		
+		C.Font = C.MedFont;
+
+		if (( MsgType[Line] == 'Say' ) || ( MsgType[Line] == 'TeamSay' ))
+			C.StrLen( MsgPlayer[Line].PlayerName$":"@MsgText[Line], XL, YL );				
+		else
+			C.StrLen( MsgText[Line], XL, YL );
+		
+		// Half-space blank lines.
+		if ( YL == 0 )
+			YL = 5;
+			
+		Y -= YL;
+		if ( (Y + YL) < 0 )
+			break;
+		C.SetPos(4, Y);
+		C.Font = C.MedFont;
+
+		if (( MsgType[Line] == 'Say' ) || ( MsgType[Line] == 'TeamSay' ))
+			C.DrawText( MsgPlayer[Line].PlayerName$":"@MsgText[Line], false );
+		else
+			C.DrawText( MsgText[Line], false );
+	}				
+}
+
+simulated function DrawSingleView( Canvas C )
+{
+	local string TypingPrompt;
+	local int I, J;
+	local float XL, YL;
+	local string ShortMessages[4];
+	local int ExtraSpace;
+
+	// Console is hidden; display single-line view.
+
+	C.SetOrigin(0.0, 0.0);
+
+	// Ask the HUD to deal with messages.
+	if ( Viewport.Actor.myHUD != None 
+		&& Viewport.Actor.myHUD.DisplayMessages(C) )
+		return;
+
+	// If the HUD doesn't deal with messages, use the default behavior
+	if (!Viewport.Actor.bShowMenu)
+	{
+		if ( bTyping )
+		{
+			TypingPrompt = "(>"@TypedStr$"_";
+			C.Font = C.MedFont;
+			C.StrLen( TypingPrompt, XL, YL );
+			C.SetPos( 2, FrameY - ConsoleLines - YL - 1 );
+			C.DrawText( TypingPrompt, false );
+		}
+	}
+		
+	if ( TextLines > 0 && (!Viewport.Actor.bShowMenu || Viewport.Actor.bShowScores) )
+	{
+		J = TopLine;
+		I = 0;
+		while ((I < 4) && (J >= 0))
+		{
+			if ((MsgText[J] != "") && (MsgTick[J] > 0.0) && (MsgTick[J] < MsgTickTime) )
+			{
+				if (MsgType[J] == 'Say') 
+					ShortMessages[I] = MsgPlayer[J]$":"@MsgText[J];
+				else
+					ShortMessages[I] = MsgText[J];
+				I++;
+			}
+			J--;
+		}
+
+		J = 0;
+		C.Font = C.MedFont;
+		for ( I = 0; I < 4; I++ )
+		{
+			if (ShortMessages[3 - I] != "")
+			{
+				C.SetPos(4, 2 + (10 * J) + (10 * ExtraSpace));
+				C.StrLen( ShortMessages[3 - I], XL, YL );
+				C.DrawText( ShortMessages[3 - I], false );
+				if ( YL == 18.0 )
+					ExtraSpace++;
+				J++;
+			}
+		}		
+	}
+}
 
 //-----------------------------------------------------------------------------
 // State used while typing a command on the console.
@@ -223,13 +555,13 @@ state Typing
 	}
 	function bool KeyType( EInputKey Key )
 	{
-		if( Key>=0x20 && Key<0x80 && Key!=Asc("~") && Key!=Asc("`") )
+		if ( bNoStuff )
 		{
-			if ( bNoStuff )
-			{
-				bNoStuff = false;
-				return true;
-			}
+			bNoStuff = false;
+			return true;
+		}
+		if( Key>=0x20 && Key<0x100 && Key!=Asc("~") && Key!=Asc("`") )
+		{
 			TypedStr = TypedStr $ Chr(Key);
 			Scrollback=0;
 			return true;
@@ -237,12 +569,10 @@ state Typing
 	}
 	function bool KeyEvent( EInputKey Key, EInputAction Action, FLOAT Delta )
 	{
-		local string[255] Temp;
-		if( global.KeyEvent( Key, Action, Delta ) || Action!=IST_Press )
-		{
-			return true;
-		}
-		else if( Key==IK_Escape )
+		local string Temp;
+
+		bNoStuff = false;
+		if( Key==IK_Escape )
 		{
 			if( Scrollback!=0 )
 			{
@@ -259,6 +589,14 @@ state Typing
 			}
 			Scrollback=0;
 		}
+		else if( global.KeyEvent( Key, Action, Delta ) )
+		{
+			return true;
+		}
+		else if( Action != IST_Press )
+		{
+			return false;
+		}
 		else if( Key==IK_Enter )
 		{
 			if( Scrollback!=0 )
@@ -271,7 +609,7 @@ state Typing
 				{
 					// Print to console.
 					if( ConsoleLines!=0 )
-						Message( "(> " $ TypedStr, 'Console' );
+						Message( None, "(>" @ TypedStr, 'Console' );
 
 					// Update history buffer.
 					History[HistoryCur++ % MaxHistory] = TypedStr;
@@ -282,11 +620,11 @@ state Typing
 
 					// Make a local copy of the string.
 					Temp=TypedStr;
-					if( !ConsoleCommand( TypedStr ) )
-						Message( Localize('Errors','Exec','Core') );
-					Message( "" );
+					TypedStr="";
+					if( !ConsoleCommand( Temp ) )
+						Message( None, Localize("Errors","Exec","Core"), 'Console' );
+					Message( None, "", 'Console' );
 				}
-				TypedStr="";
 				if( ConsoleDest==0.0 )
 					GotoState('');
 				Scrollback=0;
@@ -328,9 +666,16 @@ state Typing
 		}
 		return true;
 	}
+	function BeginState()
+	{
+		bTyping = true;
+		Viewport.Actor.Typing(bTyping);
+	}
 	function EndState()
 	{
-		log("Console leaving Typing");
+		bTyping = false;
+		Viewport.Actor.Typing(bTyping);
+		//log("Console leaving Typing");
 		ConsoleDest=0.0;
 	}
 }
@@ -342,26 +687,36 @@ state Menuing
 {
 	function bool KeyEvent( EInputKey Key, EInputAction Action, FLOAT Delta )
 	{
-		local Menu PlayerMenu;
-
 		if ( Action != IST_Press )
 			return false;
-
-		if ( (Viewport.Actor.myHUD == None) || (Viewport.Actor.myHUD.MainMenu == None) )
+		if ( Viewport.Actor.myHUD == None || Viewport.Actor.myHUD.MainMenu == None )
 			return false;
 		
-		PlayerMenu = Viewport.Actor.myHUD.MainMenu;
-		PlayerMenu.MenuProcessInput(Key, Action);
+		Viewport.Actor.myHUD.MainMenu.MenuProcessInput(Key, Action);
 		Scrollback=0;
 		return true;
 	}
 	function BeginState()
 	{
-		log("Console entering Menuing");
+		//log("Console entering Menuing");
 	}
 	function EndState()
 	{
-		log("Console leaving Menuing");
+		//log("Console leaving Menuing");
+	}
+}
+
+state EndMenuing
+{
+	// pass all key events, not just presses
+	function bool KeyEvent( EInputKey Key, EInputAction Action, FLOAT Delta )
+	{
+		if ( Viewport.Actor.myHUD == None || Viewport.Actor.myHUD.MainMenu == None )
+			return false;
+		
+		Viewport.Actor.myHUD.MainMenu.MenuProcessInput(Key, Action);
+		Scrollback=0;
+		return true;
 	}
 }
 
@@ -372,7 +727,7 @@ state MenuTyping
 {
 	function bool KeyType( EInputKey Key )
 	{
-		if( Key>=0x20 && Key<0x80 && Key!=Asc("~") && Key!=Asc("`") && Key!=Asc(" ") )
+		if( Key>=0x20 && Key<0x100 && Key!=Asc("~") && Key!=Asc("`") && Key!=Asc(" ") )
 		{
 			TypedStr = TypedStr $ Chr(Key);
 			Scrollback=0;
@@ -463,16 +818,178 @@ state KeyMenuing
 	}
 	function BeginState()
 	{
-		log( "Console entering KeyMenuing" );
+		//log( "Console entering KeyMenuing" );
 	}
 	function EndState()
 	{
-		log( "Console leaving KeyMenuing" );
+		//log( "Console leaving KeyMenuing" );
 	}
+}
+
+
+//-----------------------------------------------------------------------------
+// Timedemo functions
+
+exec function TimeDemo(bool bEnabled, optional bool bSaveToFile)
+{
+	bSaveTimeDemoToFile = bSaveToFile;
+	if(bEnabled)
+		StartTimeDemo();
+	else
+		StopTimeDemo();
+}
+
+function StartTimeDemo()
+{
+	if(bTimeDemo)
+		return;
+	bTimeDemo = True;
+	bStartTimeDemo = True;
+}
+
+function StopTimeDemo()
+{
+	if(!bTimeDemo)
+		return;
+	bTimeDemo = False;
+	PrintTimeDemoResult();
+}
+
+function PrintTimeDemoResult()
+{
+	local LevelInfo Entry;
+	local float Avg;
+	local float Delta;
+	local string AvgString;
+	local string Temp;
+
+	Entry = Viewport.Actor.GetEntryLevel();
+
+	Delta = Entry.TimeSeconds - StartTime - ExtraTime;
+	if(Delta <= 0)
+		Avg = 0;
+	else
+		Avg = FrameCount / Delta;
+	
+	AvgString = string(FrameCount)@FramesText@FormatFloat(delta)@SecondsText@MinText@FormatFloat(MinFPS)@MaxText@FormatFloat(MaxFPS)@AvgText@FormatFloat(Avg)@fpsText$".";
+	Viewport.Actor.ClientMessage(AvgString);
+	Log(AvgString);
+	if(bSaveTimeDemoToFile)
+	{		
+		Temp =
+			FormatFloat(Avg) $ " Unreal "$ Viewport.Actor.Level.EngineVersion $ Chr(13) $ Chr(10) $
+			FormatFloat(MinFPS) $ " Min"$ Chr(13) $ Chr(10) $
+			FormatFloat(MaxFPS) $ " Max"$ Chr(13) $ Chr(10);
+			
+		SaveTimeDemo(Temp);
+	}
+}
+
+function TimeDemoCalc()
+{
+	local LevelInfo Entry;
+	local float Delta;
+	Entry = Viewport.Actor.GetEntryLevel();
+
+	if( bRestartTimeDemo )
+	{
+		StopTimeDemo();
+		StartTimeDemo();
+		bRestartTimeDemo = False;
+	}
+
+	if(	bStartTimeDemo )
+	{
+		bStartTimeDemo = False;
+		StartTime = Entry.TimeSeconds;
+		ExtraTime =  0;
+		LastFrameTime = StartTime;
+		LastSecondStartTime = StartTime;
+		FrameCount = 0;
+		LastSecondFrameCount = 0;
+		MinFPS = 0;
+		MaxFPS = 0;		
+		LastSecFPS = 0;
+		return;
+	}
+
+	Delta = Entry.TimeSeconds - LastFrameTime;
+
+	// If delta time is more than a half of a second, ignore frame entirely (precaching, loading etc)
+	if( Delta > 0.5 )
+	{
+		ExtraTime += Delta;
+		LastSecondStartTime = Entry.TimeSeconds;
+		LastSecondFrameCount = 0;
+		LastFrameTime = Entry.TimeSeconds;
+		return;
+	}
+
+	FrameCount++;
+	LastSecondFrameCount++;
+
+	if( Entry.TimeSeconds - LastSecondStartTime > 1)
+	{
+		LastSecFPS = LastSecondFrameCount / (Entry.TimeSeconds - LastSecondStartTime);
+		if( MinFPS == 0 || LastSecFPS < MinFPS )
+			MinFPS = LastSecFPS;
+		if( LastSecFPS > MaxFPS )
+			MaxFPS = LastSecFPS;
+		LastSecondFrameCount = 0;
+		LastSecondStartTime = Entry.TimeSeconds;
+	}
+
+	LastFrameTime = Entry.TimeSeconds;
+}
+
+function TimeDemoRender( Canvas C )
+{
+	local string AText, LText;
+	local float W, H;
+
+	C.Font = TimeDemoFont;
+	C.DrawColor.R = 255;
+	C.DrawColor.G = 255;
+	C.DrawColor.B = 255;
+
+	AText = AvgText @ FormatFloat(FrameCount / (Viewport.Actor.GetEntryLevel().TimeSeconds - StartTime - ExtraTime));
+	LText = LastSecText @ FormatFloat(LastSecFPS);
+
+	C.TextSize(AText, W, H);
+	C.SetPos(C.ClipX - W, 0.3*C.ClipY);
+	C.DrawText(AText);
+	C.TextSize(LText, W, H);
+	C.SetPos(C.ClipX - W, 0.3*C.ClipY+H);
+	C.DrawText(LText);
+}
+
+final function string FormatFloat( float f)
+{
+	local string s;
+	local int i;
+	s = string(f);
+	i = InStr(s, ".");
+	if(i != -1)
+		s = Left(s, i+3);
+	return s;
 }
 
 defaultproperties
 {
-	ConBackground=ConsoleBack
-	Border=Border
+	ConBackground=Texture'Engine.ConsoleBack'
+	Border=Texture'Engine.Border'
+	LoadingMessage="LOADING"
+	SavingMessage="SAVING"
+	ConnectingMessage="CONNECTING"
+	PausedMessage="PAUSED"
+	PrecachingMessage="PRECACHING"
+	TimeDemoFont=Font'SmallFont'
+	FrameRateText="Frame Rate"
+	AvgText="Avg"
+	LastSecText="Last Sec"
+	MinText="Min"
+	MaxText="Max"
+	fpsText="fps"
+	SecondsText="seconds."
+	FramesText="frames rendered in"
 }

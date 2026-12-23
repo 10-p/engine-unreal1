@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLevel.cpp: Level-related functions
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -16,17 +16,40 @@
 ULevelBase::ULevelBase( UEngine* InEngine, const FURL& InURL )
 :	URL( InURL )
 ,	Engine( InEngine )
+,	Actors( this )
+,	DemoRecDriver( NULL )
 {}
 void ULevelBase::Serialize( FArchive& Ar )
 {
 	guard(ULevelBase::Serialize);
 	Super::Serialize(Ar);
-
-	if( Ar.Ver()>=59 )
-		Ar << URL;
+	if( Ar.IsTrans() )
+	{
+		Ar << Actors;
+	}
+	else
+	{
+		//oldver Old-format actor list.
+		INT DbNum=Actors.Num(), DbMax=DbNum;
+		Actors.CountBytes( Ar );
+		Ar << DbNum << DbMax;
+		if( Ar.IsLoading() )
+		{
+			Actors.Empty( DbNum );
+			Actors.Add( DbNum );
+		}
+		for( INT i=0; i<Actors.Num(); i++ )
+			Ar << Actors(i);
+	}
+	
+	// Level variables.
+	Ar << URL;
 
 	if( !Ar.IsLoading() && !Ar.IsSaving() )
+	{
 		Ar << NetDriver;
+		Ar << DemoRecDriver;
+	}
 
 	unguard;
 }
@@ -38,16 +61,21 @@ void ULevelBase::Destroy()
 		delete NetDriver;
 		NetDriver = NULL;
 	}
-	UObject::Destroy();
+	if( DemoRecDriver)
+	{
+		delete DemoRecDriver;
+		DemoRecDriver = NULL;
+	}
+	Super::Destroy();
 	unguard;
 }
-void ULevelBase::NotifyProgress( const char* Str1, const char* Str2, FLOAT Seconds )
+void ULevelBase::NotifyProgress( const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds )
 {
 	guard(ULevelBase::NotifyProgress);
 	Engine->SetProgress( Str1, Str2, Seconds );
 	unguard;
 }
-IMPLEMENT_DB_CLASS(ULevelBase);
+IMPLEMENT_CLASS(ULevelBase);
 
 /*-----------------------------------------------------------------------------
 	Level creation & emptying.
@@ -64,17 +92,17 @@ ULevel::ULevel( UEngine* InEngine, UBOOL InRootOutside )
 
 	// Allocate subobjects.
 	SetFlags( RF_Transactional );
-	Model = new( GetParent() )UModel( NULL, InRootOutside );
+	Model = new( GetOuter() )UModel( NULL, InRootOutside );
 	Model->SetFlags( RF_Transactional );
 
 	// Spawn the level info.
-	SpawnActor( ALevelInfo::StaticClass );
+	SpawnActor( ALevelInfo::StaticClass() );
 	check(GetLevelInfo());
 
 	// Spawn the default brush.
 	ABrush* Temp = SpawnBrush();
 	check(Temp==Actors(1));
-	Temp->Brush = new( GetParent(), "Brush" )UModel( Temp, 1 );
+	Temp->Brush = new( GetOuter(), TEXT("Brush") )UModel( Temp, 1 );
 	Temp->SetFlags( RF_NotForClient | RF_NotForServer | RF_Transactional );
 	Temp->Brush->SetFlags( RF_NotForClient | RF_NotForServer | RF_Transactional );
 
@@ -105,14 +133,24 @@ void ULevel::DetailChange( UBOOL NewDetail )
 //
 // Modify this level.
 //
-void ULevel::Modify()
+void ULevel::Modify( UBOOL DoTransArrays )
 {
 	guard(ULevel::Modify);
 	UObject::Modify();
 	Model->Modify();
 	unguard;
 }
-
+void ULevel::PostLoad()
+{
+	guard(ULevel::PostLoad);
+	Super::PostLoad();
+#if ENGINE_VERSION>230
+	for( TObjectIterator<AActor> It; It; ++It )
+		if( It->GetOuter()==GetOuter() )
+			It->XLevel = this;
+#endif
+	unguard;
+}
 void ULevel::SetActorCollision( UBOOL bCollision )
 {
 	guard(ULevel::SetActorCollision);
@@ -123,7 +161,7 @@ void ULevel::SetActorCollision( UBOOL bCollision )
 		// Init hash.
 		guard(StartCollision);
 		Hash = GNewCollisionHash();
-		for( INT i=0; i<Num(); i++ )
+		for( INT i=0; i<Actors.Num(); i++ )
 			if( Actors(i) && Actors(i)->bCollideActors )
 				Hash->AddActor( Actors(i) );
 		unguard;
@@ -132,7 +170,7 @@ void ULevel::SetActorCollision( UBOOL bCollision )
 	{
 		// Destroy hash.
 		guard(EndCollision);
-		for( INT i=0; i<Num(); i++ )
+		for( INT i=0; i<Actors.Num(); i++ )
 			if( Actors(i) && Actors(i)->bCollideActors )
 				Hash->RemoveActor( Actors(i) );
 		delete Hash;
@@ -150,75 +188,54 @@ void ULevel::SetActorCollision( UBOOL bCollision )
 void ULevel::Serialize( FArchive& Ar )
 {
 	guard(ULevel::Serialize);
-	Super::Serialize(Ar);
+	Super::Serialize( Ar );
 
-	// ULevel.
+	FLOAT ApproxTime = (FLOAT)TimeSeconds;
 	Ar << Model;
 	Ar << ReachSpecs;
-	Ar << TimeSeconds;
+	Ar << ApproxTime;
 	Ar << FirstDeleted;
 	for( INT i=0; i<NUM_LEVEL_TEXT_BLOCKS; i++ )
 		Ar << TextBlocks[i];
-
-	if( Ar.Ver() >= 61 )//oldver
-		Ar << TravelNames << TravelItems;
-
-	unguard;
-}
-void ULevel::Export( FOutputDevice& Out, const char* FileType, int Indent )
-{
-	guard(ULevel::Export);
-
-	Out.Logf( "%sBegin Map Name=%s\r\n", appSpc(Indent), GetName() );
-	UBOOL AllSelected = appStricmp(FileType,"copy")!=0;
-	for( INT iActor=0; iActor<Num(); iActor++ )
+	if( Ar.Ver()>62 )//oldver
 	{
-		AActor* Actor = Actors(iActor);
-		if( Actor && !Actor->IsA(ACamera::StaticClass) && (AllSelected ||Actor->bSelected) )
-		{
-			Out.Logf( "%sBegin Actor Class=%s Name=%s\r\n", appSpc(Indent), Actor->GetClassName(), Actor->GetName() );
-			GObj.ExportProperties( Actor->GetClass(), (BYTE*)Actor, &Out, Indent+3, Actor->GetClass(), &Actor->GetClass()->Defaults(0) );
-			Out.Logf("%sEnd Actor\r\n",appSpc(Indent));
-		}
+		Ar << TravelInfo;
 	}
-	Out.Logf( "%sEnd Map\r\n", appSpc(Indent) );
-
-	unguard;
-}
-void ULevel::ModifyAllItems()
-{
-	guard(ULevel::ModifyAllItems);
-
-	// Modify all actors that exist.
-	for( int i=0; i<Num(); i++ )
+	else if( Ar.Ver()>=61 )
 	{
-		ModifyItem( i );
-		if( Actors(i) )
-			Actors(i)->Modify();
+		TArray<FString> Names, Items;
+		Ar << Names << Items;
+		TravelInfo = TMap<FString,FString>();
+		for( INT i=0; i<Names.Num(); i++ )
+			TravelInfo.Set( *Names(i), *Items(i) );
 	}
+	if( Model && !Ar.IsTrans() )
+		Ar.Preload( Model );
+	if( BrushTracker )
+		BrushTracker->CountBytes( Ar );
+
 	unguard;
 }
 void ULevel::Destroy()
 {
 	guard(ULevel::Destroy);
 
-	// Free the cached collision info.
+	// Free allocated stuff.
 	if( Hash )
 	{
 		delete Hash;
-		Hash = NULL; /* Required because actors may try to unhash themselves */
+		Hash = NULL; /* Required because actors may try to unhash themselves. */
 	}
-
 	if( BrushTracker )
 	{
 		delete BrushTracker;
-		BrushTracker = NULL; /* Required because brushes may clean themselves up */
+		BrushTracker = NULL; /* Required because brushes may clean themselves up. */
 	}
 
-	ULevelBase::Destroy();
+	Super::Destroy();
 	unguard;
 }
-IMPLEMENT_DB_CLASS(ULevel);
+IMPLEMENT_CLASS(ULevel);
 
 /*-----------------------------------------------------------------------------
 	Reconcile actors and Viewports after loading or creating a new level.
@@ -235,10 +252,9 @@ IMPLEMENT_DB_CLASS(ULevel);
 void ULevel::RememberActors()
 {
 	guard(ULevel::RememberActors);
-
 	if( Engine->Client )
 	{
-		for( int i=0; i<Engine->Client->Viewports.Num(); i++ )
+		for( INT i=0; i<Engine->Client->Viewports.Num(); i++ )
 		{
 			UViewport* Viewport			= Engine->Client->Viewports(i);
 			Viewport->SavedOrthoZoom	= Viewport->Actor->OrthoZoom;
@@ -264,24 +280,23 @@ void ULevel::ReconcileActors()
 	check(GIsEditor);
 
 	// Dissociate all actor Viewports and remember their view properties.
-	int i;
-	for( i=0; i<Num(); i++ )
-		if( Actors(i) && Actors(i)->IsA(APlayerPawn::StaticClass) )
+	for( INT i=0; i<Actors.Num(); i++ )
+		if( Actors(i) && Actors(i)->IsA(APlayerPawn::StaticClass()) )
 			if( ((APlayerPawn*)Actors(i))->Player )
 				((APlayerPawn*)Actors(i))->Player = NULL;
 
 	// Match Viewports and Viewport-actors with identical names.
 	guard(MatchIdentical);
-	for( i=0; i<Engine->Client->Viewports.Num(); i++ )
+	for( INT i=0; i<Engine->Client->Viewports.Num(); i++ )
 	{
 		UViewport* Viewport = Engine->Client->Viewports(i);
 		check(Viewport->Actor==NULL);
-		for( INT j=0; j<Num(); j++ )
+		for( INT j=0; j<Actors.Num(); j++ )
 		{
 			AActor* Actor = Actors(j);
-			if( Actor && Actor->IsA(ACamera::StaticClass) && appStricmp(*Actor->Tag,Viewport->GetName())==0 )
+			if( Actor && Actor->IsA(ACamera::StaticClass()) && appStricmp(*Actor->Tag,Viewport->GetName())==0 )
 			{
-				debugf( NAME_Log, "Matched Viewport %s", Viewport->GetName() );
+				debugf( NAME_Log, TEXT("Matched Viewport %s"), Viewport->GetName() );
 				Viewport->Actor         = (APlayerPawn *)Actor;
 				Viewport->Actor->Player = Viewport;
 				break;
@@ -292,6 +307,7 @@ void ULevel::ReconcileActors()
 
 	// Match up all remaining Viewports to actors.
 	guard(MatchEditorOther);
+	INT i;
 	for( i=0; i<Engine->Client->Viewports.Num(); i++ )
 	{
 		// Hook Viewport up to an existing actor or createa a new one.
@@ -303,7 +319,7 @@ void ULevel::ReconcileActors()
 
 	// Handle remaining unassociated view actors.
 	guard(KillViews);
-	for( i=0; i<Num(); i++ )
+	for( INT i=0; i<Actors.Num(); i++ )
 	{
 		ACamera* View = Cast<ACamera>(Actors(i));
 		if( View )
@@ -332,11 +348,64 @@ void ULevel::ReconcileActors()
 	ULevel command-line.
 -----------------------------------------------------------------------------*/
 
-UBOOL ULevel::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(ULevel::Exec);
-	const char* Str = Cmd;
-	if( NetDriver && NetDriver->Exec( Cmd, Out ) ) return 1;
+	if( NetDriver && NetDriver->Exec( Cmd, Ar ) )
+	{
+		return 1;
+	}
+	else if( DemoRecDriver && DemoRecDriver->Exec( Cmd, Ar ) )
+	{
+		return 1;
+	}
+	else if( ParseCommand( &Cmd, TEXT("DEMOREC") ) )
+	{
+		FURL URL;
+		if( ParseToken( Cmd, URL.Map, 0 ) )
+		{
+			if( URL.Map.Right(4)!=TEXT(".dem") )
+				URL.Map += TEXT(".dem");
+			debugf( TEXT("Attempting to record demo %s"), *URL.Map );
+			UClass* DemoDriverClass = StaticLoadClass( UNetDriver::StaticClass(), NULL, TEXT("ini:Engine.Engine.DemoRecordingDevice"), NULL, LOAD_NoFail, NULL );
+			DemoRecDriver           = ConstructObject<UNetDriver>( DemoDriverClass );
+			FString Error;
+			if( !DemoRecDriver->InitListen( this, URL, Error ) )
+			{
+				Ar.Logf( TEXT("Demo recording failed: %s"), *Error );//!!localize!!
+				delete DemoRecDriver;
+				DemoRecDriver = NULL;
+			}
+			else
+				Ar.Logf( TEXT("Demo recording started to %s"), *URL.Map );
+		}
+		else
+			Ar.Log( TEXT("You must specify a filename") );//!!localize!!
+		return 1;
+	}
+	else if( ParseCommand( &Cmd, TEXT("DEMOPLAY") ) )
+	{
+		FString Temp;
+		if( ParseToken( Cmd, Temp, 0 ) )
+		{
+			FURL URL(NULL, *Temp, TRAVEL_Absolute);
+			if( URL.Map.Right(4)!=TEXT(".dem") )
+				URL.Map += TEXT(".dem");
+			debugf( TEXT("Attempting to play demo %s"), *URL.Map );
+			UGameEngine* GameEngine = CastChecked<UGameEngine>( Engine );
+			if( GameEngine->GPendingLevel )
+				GameEngine->CancelPending();
+			GameEngine->GPendingLevel = new UDemoPlayPendingLevel( GameEngine, URL );
+			if( !GameEngine->GPendingLevel->DemoRecDriver )
+			{
+				Ar.Logf( TEXT("Demo playback failed: %s"), *GameEngine->GPendingLevel->Error );//!!localize!!
+				delete GameEngine->GPendingLevel;
+				GameEngine->GPendingLevel = NULL;
+			}
+		}
+		else Ar.Log( TEXT("You must specify a filename") );//!!localize!!
+		return 1;
+	}
 	else return 0;
 	unguard;
 }
@@ -346,86 +415,68 @@ UBOOL ULevel::Exec( const char* Cmd, FOutputDevice* Out )
 -----------------------------------------------------------------------------*/
 
 //
-// Return the level's sandbox, if any.
-//
-FPackageMap* ULevel::GetSandbox()
-{
-	guardSlow(ULevel::GetSandbox);
-	return NetDriver ? &NetDriver->Map : NULL;
-	unguardSlow;
-}
-
-//
 // Start listening for connections.
 //
-UBOOL ULevel::Listen( char* Error256 )
+UBOOL ULevel::Listen( FString& Error )
 {
 	guard(ULevel::Listen);
 	if( NetDriver )
 	{
-		appSprintf( Error256, LocalizeError("NetAlready") );
+		Error = LocalizeError("NetAlready");
 		return 0;
 	}
-	else if( !GetLinker() )
+	if( !GetLinker() )
 	{
-		appSprintf( Error256, LocalizeError("NetListen") );
+		Error = LocalizeError("NetListen");
 		return 0;
 	}
-	else
+
+	// Create net driver.
+	UClass* NetDriverClass = StaticLoadClass( UNetDriver::StaticClass(), NULL, TEXT("ini:Engine.Engine.NetworkDevice"), NULL, LOAD_NoFail, NULL );
+	NetDriver = (UNetDriver*)StaticConstructObject( NetDriverClass );
+	if( !NetDriver->InitListen( this, URL, Error ) )
 	{
-		UClass* NetDriverClass = GObj.LoadClass( UNetDriver::StaticClass, NULL, "ini:Engine.Engine.NetworkDevice", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-		NetDriver = (UNetDriver*)GObj.ConstructObject( NetDriverClass );
-		if( NetDriver->Init( 0, this, URL, Error256) )
-		{
-			// Init LinkerMap.
-			NetDriver->Map.Init( this );
-			UGameEngine* GameEngine = CastChecked<UGameEngine>( Engine );
+		debugf( TEXT("Failed to listen: %s"), *Error );
+		delete NetDriver;
+		NetDriver=NULL;
+		return 0;
+	}
 
-			// Load server required packages.
-			INT i;
-			for( i=0; i<ARRAY_COUNT(GameEngine->ServerPackages); i++ )
+	// Load everything required for network server support.
+	UGameEngine* GameEngine = CastChecked<UGameEngine>( Engine );
+	GameEngine->BuildServerMasterMap( NetDriver, this );
+
+	// Spawn network server support.
+	for( INT i=0; i<GameEngine->ServerActors.Num(); i++ )
+	{
+		TCHAR Str[240];
+		const TCHAR* Ptr = *GameEngine->ServerActors(i);
+		if( ParseToken( Ptr, Str, ARRAY_COUNT(Str), 1 ) )
+		{
+			debugf( TEXT("Spawning: %s"), Str );
+			UClass* HelperClass = StaticLoadClass( AActor::StaticClass(), NULL, Str, NULL, LOAD_NoFail, NULL );
+			AActor* Actor = SpawnActor( HelperClass );
+			while( Actor && ParseToken(Ptr,Str,ARRAY_COUNT(Str),1) )
 			{
-				if( *GameEngine->ServerPackages[i] )
+				TCHAR* Value = appStrchr(Str,'=');
+				if( Value )
 				{
-					debugf( "Loading: %s", GameEngine->ServerPackages[i] );
-					ULinkerLoad* Linker = GObj.GetPackageLinker( NULL, GameEngine->ServerPackages[i], LOAD_NoFail|LOAD_KeepImports, NULL, NULL );
-					NetDriver->Map.AddLinker( Linker );
+					*Value++ = 0;
+					for( TFieldIterator<UProperty> It(Actor->GetClass()); It; ++It )
+						if
+						(	appStricmp(It->GetName(),Str)==0
+						&&	(It->PropertyFlags & CPF_Config) )
+							It->ImportText( Value, (BYTE*)Actor + It->Offset, 0 );
 				}
 			}
-
-			// Spawn network server support.
-			for( i=0; i<ARRAY_COUNT(GameEngine->ServerActors); i++ )
-			{
-				if( *GameEngine->ServerActors[i] )
-				{
-					debugf( "Spawning: %s", GameEngine->ServerActors[i] );
-					UClass* HelperClass = GObj.LoadClass( AActor::StaticClass, NULL, GameEngine->ServerActors[i], NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-					SpawnActor( HelperClass );
-				}
-			}
-
-			// Add GameInfo's package to map.
-			check(GetLevelInfo());
-			check(GetLevelInfo()->Game);
-			check(GetLevelInfo()->Game->GetClass()->GetLinker());
-			NetDriver->Map.AddLinker( GetLevelInfo()->Game->GetClass()->GetLinker() );
-
-			// Precompute linker info.
-			NetDriver->Map.Compute();
-
-			// Set LevelInfo properties.
-			GetLevelInfo()->NetMode   = Engine->Client ? NM_ListenServer : NM_DedicatedServer;
-			GetLevelInfo()->bInternet = NetDriver->IsInternet();
-			GetLevelInfo()->NextSwitchCountdown = NetDriver->ServerTravelPause;
-			return 1;
-		}
-		else
-		{
-			delete NetDriver;
-			NetDriver=NULL;
-			return 0;
 		}
 	}
+
+	// Set LevelInfo properties.
+	GetLevelInfo()->NetMode = Engine->Client ? NM_ListenServer : NM_DedicatedServer;
+	GetLevelInfo()->NextSwitchCountdown = NetDriver->ServerTravelPause;
+
+	return 1;
 	unguard;
 }
 
@@ -435,7 +486,7 @@ UBOOL ULevel::Listen( char* Error256 )
 UBOOL ULevel::IsServer()
 {
 	guardSlow(ULevel::IsServer);
-	return !NetDriver || !NetDriver->ServerConnection;
+	return (!NetDriver || !NetDriver->ServerConnection) && (!DemoRecDriver || !DemoRecDriver->ServerConnection);
 	unguardSlow;
 }
 
@@ -450,19 +501,24 @@ UBOOL ULevel::IsServer()
 EAcceptConnection ULevel::NotifyAcceptingConnection()
 {
 	guard(ULevel::NotifyAcceptingConnection);
-	check(NetDriver!=NULL);
-
+	check(NetDriver);
 	if( NetDriver->ServerConnection )
 	{
 		// We are a client and we don't welcome incoming connections.
-		debugf( NAME_DevNet, "NotifyAcceptingConnection client %s: Refused", GetName() );
+		debugf( NAME_DevNet, TEXT("NotifyAcceptingConnection: Client refused") );
 		return ACCEPTC_Reject;
+	}
+	else if( GetLevelInfo()->NextURL!=TEXT("") )
+	{
+		// Server is switching levels.
+		debugf( NAME_DevNet, TEXT("NotifyAcceptingConnection: Server %s refused"), GetName() );
+		return ACCEPTC_Ignore;
 	}
 	else
 	{
-		// We are a server and incoming connections should be mapped onto players.
-		debugf( NAME_DevNet, "NotifyAcceptingConnection server %s: Accepted", GetName() );
-		return *GetLevelInfo()->NextURL ? ACCEPTC_Ignore : ACCEPTC_Accept;
+		// Server is up and running.
+		debugf( NAME_DevNet, TEXT("NotifyAcceptingConnection: Server %s accept"), GetName() );
+		return ACCEPTC_Accept;
 	}
 	unguard;
 }
@@ -475,7 +531,7 @@ void ULevel::NotifyAcceptedConnection( UNetConnection* Connection )
 	guard(ULevel::NotifyAcceptedConnection);
 	check(NetDriver!=NULL);
 	check(NetDriver->ServerConnection==NULL);
-
+	debugf( NAME_NetComeGo, TEXT("Open %s %s %s"), GetName(), appTimestamp(), *Connection->LowLevelGetRemoteAddress() );
 	unguard;
 }
 
@@ -483,12 +539,16 @@ void ULevel::NotifyAcceptedConnection( UNetConnection* Connection )
 // The network interface is notifying this level of a new channel-open
 // attempt by a connectee, and we can accept or refuse it.
 //
-UBOOL ULevel::NotifyAcceptingChannel( FChannel* Channel )
+UBOOL ULevel::NotifyAcceptingChannel( UChannel* Channel )
 {
 	guard(ULevel::NotifyAcceptingChannel);
-	check(NetDriver!=NULL);
+	
+	check(Channel);
+	check(Channel->Connection);
+	check(Channel->Connection->Driver);
+	UNetDriver* Driver = Channel->Connection->Driver;
 
-	if( NetDriver->ServerConnection )
+	if( Driver->ServerConnection )
 	{
 		// We are a client and the server has just opened up a new channel.
 		//debugf( "NotifyAcceptingChannel %i/%i client %s", Channel->ChIndex, Channel->ChType, GetName() );
@@ -501,7 +561,7 @@ UBOOL ULevel::NotifyAcceptingChannel( FChannel* Channel )
 		else
 		{
 			// Unwanted channel type.
-			debugf( NAME_DevNet, "Client refusing unwanted channel of type %i", Channel->ChType );
+			debugf( NAME_DevNet, TEXT("Client refusing unwanted channel of type %i"), Channel->ChType );
 			return 0;
 		}
 	}
@@ -511,19 +571,19 @@ UBOOL ULevel::NotifyAcceptingChannel( FChannel* Channel )
 		if( Channel->ChIndex==0 && Channel->ChType==CHTYPE_Control )
 		{
 			// The client has opened initial channel.
-			debugf( NAME_DevNet, "NotifyAcceptingChannel Control %i server %s: Accepted", Channel->ChIndex, GetFullName() );
+			debugf( NAME_DevNet, TEXT("NotifyAcceptingChannel Control %i server %s: Accepted"), Channel->ChIndex, GetFullName() );
 			return 1;
 		}
 		else if( Channel->ChType==CHTYPE_File )
 		{
 			// The client is going to request a file.
-			debugf( NAME_DevNet, "NotifyAcceptingChannel File %i server %s: Accepted", Channel->ChIndex, GetFullName() );
+			debugf( NAME_DevNet, TEXT("NotifyAcceptingChannel File %i server %s: Accepted"), Channel->ChIndex, GetFullName() );
 			return 1;
 		}
 		else
 		{
 			// Client can't open any other kinds of channels.
-			debugf( NAME_DevNet, "NotifyAcceptingChannel %i %i server %s: Refused", Channel->ChType, Channel->ChIndex, GetFullName() );
+			debugf( NAME_DevNet, TEXT("NotifyAcceptingChannel %i %i server %s: Refused"), Channel->ChType, Channel->ChIndex, GetFullName() );
 			return 0;
 		}
 	}
@@ -531,113 +591,140 @@ UBOOL ULevel::NotifyAcceptingChannel( FChannel* Channel )
 }
 
 //
+// Welcome a new player joining this server.
+//
+void ULevel::WelcomePlayer( UNetConnection* Connection, TCHAR* Optional )
+{
+	guard(ULevel::WelcomePlayer);
+
+	Connection->PackageMap->Copy( Connection->Driver->MasterMap );
+	Connection->SendPackageMap();
+	if( Optional[0] )
+		Connection->Logf( TEXT("WELCOME LEVEL=%s LONE=%i %s"), GetOuter()->GetName(), GetLevelInfo()->bLonePlayer, Optional );
+	else
+		Connection->Logf( TEXT("WELCOME LEVEL=%s LONE=%i"), GetOuter()->GetName(), GetLevelInfo()->bLonePlayer );
+	Connection->FlushNet();
+
+	unguard;
+}
+
+//
 // Received text on the control channel.
 //
-void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
+void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 {
 	guard(ULevel::NotifyReceivedText);
-	if( NetDriver->ServerConnection )
+	if( ParseCommand(&Text,TEXT("USERFLAG")) )
+	{
+		Connection->UserFlags = appAtoi(Text);
+	}
+	else if( NetDriver->ServerConnection )
 	{
 		// We are the client.
-		debugf( NAME_DevNet, "Level client received: %s", Text );
-		if( ParseCommand(&Text,"FAILURE") )
+		debugf( NAME_DevNet, TEXT("Level client received: %s"), Text );
+		if( ParseCommand(&Text,TEXT("FAILURE")) )
 		{
 			// Return to entry.
-			Engine->SetClientTravel( NULL, "?failed", 1, 0, TRAVEL_Absolute );
+			check(Engine->Client->Viewports.Num());
+			Engine->SetClientTravel( Engine->Client->Viewports(0), TEXT("?failed"), 0, TRAVEL_Absolute );
 		}
 	}
 	else
 	{
 		// We are the server.
-		debugf( NAME_DevNet, "Level server received: %s", Text );
-		if( ParseCommand(&Text,"HELLO") )
+		debugf( NAME_DevNet, TEXT("Level server received: %s"), Text );
+		if( ParseCommand(&Text,TEXT("HELLO")) )
 		{
-			// Handle revision.
-			INT Revision=0;
-			Parse( Text, "REVISION=", Revision );
-			if( Revision < NET_REVISION )
+			// Versions.
+			INT RemoteMinVer=219, RemoteVer=219;
+			Parse( Text, TEXT("MINVER="), RemoteMinVer );
+			Parse( Text, TEXT("VER="),    RemoteVer    );
+			if( RemoteVer<ENGINE_MIN_NET_VERSION || RemoteMinVer>ENGINE_VERSION )
 			{
-				Connection->Logf( "UPGRADE REVISION=%i", NET_REVISION );
+				Connection->Logf( TEXT("UPGRADE MINVER=%i VER=%i"), ENGINE_MIN_NET_VERSION, ENGINE_VERSION );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
+			Connection->NegotiatedVer = Min<INT>( RemoteVer, ENGINE_VERSION );
 
 			// Get byte limit.
-			Connection->ByteLimit = NetDriver->DefaultByteLimit;
+			INT Stats = GetLevelInfo()->Game->bWorldLog;
 			Connection->Challenge = appCycles();
-			Connection->Logf( "CHALLENGE CHALLENGE=%i", Connection->Challenge );
+			Connection->Logf( TEXT("CHALLENGE VER=%i CHALLENGE=%i STATS=%i"), Connection->NegotiatedVer, Connection->Challenge, Stats );
 			Connection->FlushNet();
 		}
-		else if( ParseCommand(&Text,"LOGIN") )
+		else if( ParseCommand(&Text,TEXT("NETSPEED")) )
+		{
+			INT Rate = appAtoi(Text);
+			if( Rate>=500 )
+				Connection->CurrentNetSpeed = Clamp<INT>( Rate, 500, NetDriver->MaxClientRate );
+			debugf( TEXT("Client netspeed is %i"), Connection->CurrentNetSpeed );
+		}
+		else if( ParseCommand(&Text,TEXT("HAVE")) )
+		{
+			// Client specifying his generation.
+			FGuid Guid(0,0,0,0);
+			Parse( Text, TEXT("GUID=" ), Guid );
+			for( TArray<FPackageInfo>::TIterator It(Connection->PackageMap->List); It; ++It )
+				if( It->Guid==Guid )
+					Parse( Text, TEXT("GEN=" ), It->RemoteGeneration );
+		}
+		else if( ParseCommand(&Text,TEXT("LOGIN")) )
 		{
 			// Admit or deny the player here.
+			// The retail test, precedence and all: `!CR(Challenge)==Response` is (!CR)==Response, as both retail
+			// Engine.dlls (v400 and v436) compile it, so any non-zero response is admitted.
 			INT Response=0;
 			if
-			(	!Parse(Text,"RESPONSE=",Response)
-			||	!Engine->ChallengeResponse(Connection->Challenge)==Response )
+			(	!Parse(Text,TEXT("RESPONSE="),Response)
+			||	(!Engine->ChallengeResponse(Connection->Challenge))==Response )
 			{
-				Connection->Logf( "FAILURE CHALLENGE" );
+				Connection->Logf( TEXT("FAILURE CHALLENGE") );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
-			char Str[1024]="", Error256[256]="";
-			Parse( Text, "URL=", Str, ARRAY_COUNT(Str) );
+			TCHAR Str[1024]=TEXT("");
+			FString Error, FailCode;
+			Parse( Text, TEXT("URL="), Str, ARRAY_COUNT(Str) );
 			Connection->RequestURL = Str;
-			debugf( NAME_DevNet, "Login request: %s", *Connection->RequestURL );
-			GetLevelInfo()->Game->eventPreLogin( Str, Error256 );
-			if( *Error256 )
+			debugf( NAME_DevNet, TEXT("Login request: %s"), *Connection->RequestURL );
+			const TCHAR* Tmp;
+			for( Tmp=Str; *Tmp && *Tmp!='?'; Tmp++ );
+			GetLevelInfo()->Game->eventPreLogin( Tmp, Connection->LowLevelGetRemoteAddress(), Error, FailCode );
+			if( Error!=TEXT("") )
 			{
-				debugf( NAME_DevNet, "PreLogin failure: %s", Error256 );
-				Connection->Logf( "FAILURE %s", Error256 );
+				debugf( NAME_DevNet, TEXT("PreLogin failure: %s (%s)"), *Error, *FailCode );
+				Connection->Logf( TEXT("FAILURE %s"), *Error );
+				if( (*FailCode)[0] )
+					Connection->Logf( TEXT("FAILCODE %s"), *FailCode );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 				return;
 			}
-			INT RequestedByteLimit;
-			if( Parse( Str, "RATE=", RequestedByteLimit ) )
-				Connection->ByteLimit = Clamp( RequestedByteLimit, 500, NetDriver->MaxClientByteLimit );
-			debugf( "Client rate is %i", Connection->ByteLimit );
-			for( INT i=0; i<Connection->Driver->Map.Num(); i++ )
-			{
-				// Send information about the package.
-				char GuidStr[64];
-				FPackageInfo& Info = Connection->Driver->Map(i);
-				Connection->Logf
-				(
-					"USES GUID=%s PACKAGE=%s FLAGS=%i SIZE=%i",
-					Info.Guid.String(GuidStr),
-					Info.Parent->GetName(),
-					Info.PackageFlags,
-					Info.FileSize
-				);
-			}
-			Connection->Logf
-			(
-				"WELCOME LEVEL=%s LONE=%i",
-				GetParent()->GetName(),
-				GetLevelInfo()->bLonePlayer
-			);
-			Connection->FlushNet();
+			WelcomePlayer( Connection );
 		}
-		else if( ParseCommand(&Text,"JOIN") && !Connection->Actor )
+		else if( ParseCommand(&Text,TEXT("JOIN")) && !Connection->Actor )
 		{
+			// Finish computing the package map.
+			Connection->PackageMap->Compute();
+
 			// Spawn the player-actor for this network player.
-			char Error256[256]="";
-			debugf( NAME_DevNet, "Join request: %s", *Connection->RequestURL );
-			if( !SpawnPlayActor( Connection, ROLE_AutonomousProxy, FURL(NULL,*Connection->RequestURL,TRAVEL_Absolute), "", Error256 ) )
+			FString Error;
+			debugf( NAME_DevNet, TEXT("Join request: %s"), *Connection->RequestURL );
+			if( !SpawnPlayActor( Connection, ROLE_AutonomousProxy, FURL(NULL,*Connection->RequestURL,TRAVEL_Absolute), Error ) )
 			{
 				// Failed to connect.
-				debugf( NAME_DevNet, "Join failure: %s", Error256 );
-				Connection->Logf( "FAILURE %s", Error256 );
+				debugf( NAME_DevNet, TEXT("Join failure: %s"), *Error );
+				Connection->Logf( TEXT("FAILURE %s"), *Error );
 				Connection->FlushNet();
-				delete Connection;
+				Connection->State = USOCK_Closed;
 			}
 			else
 			{
 				// Successfully in game.
-				debugf( NAME_DevNet, "Join succeeded", Connection->Actor->PlayerName );
+				debugf( NAME_DevNet, TEXT("Join succeeded: %s"), *Connection->Actor->PlayerReplicationInfo->PlayerName );
 			}
 		}
 	}
@@ -647,10 +734,10 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
 //
 // Called when a file receive is about to begin.
 //
-void ULevel::NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const char* Error )
+void ULevel::NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const TCHAR* Error )
 {
 	guard(ULevel::NotifyReceivingFile);
-	appErrorf( "Level received unexpected file" );
+	appErrorf( TEXT("Level received unexpected file") );
 	unguard;
 }
 
@@ -663,13 +750,13 @@ UBOOL ULevel::NotifySendingFile( UNetConnection* Connection, FGuid Guid )
 	if( NetDriver->ServerConnection )
 	{
 		// We are the client.
-		debugf( NAME_DevNet, "Server requested file: Refused" );
+		debugf( NAME_DevNet, TEXT("Server requested file: Refused") );
 		return 0;
 	}
 	else
 	{
 		// We are the server.
-		debugf( NAME_DevNet, "Client requested file: Allowed" );
+		debugf( NAME_DevNet, TEXT("Client requested file: Allowed") );
 		return 1;
 	}
 	unguard;
@@ -682,19 +769,19 @@ UBOOL ULevel::NotifySendingFile( UNetConnection* Connection, FGuid Guid )
 void ULevel::InitStats()
 {
 	guard(ULevel::InitStats);
-	NetTickCycles = ActorTickCycles = AudioTickCycles = FindPathCycles
+	NetTickCycles = NetDiffCycles = ActorTickCycles = AudioTickCycles = FindPathCycles
 	= MoveCycles = NumMoves = NumReps = NumPV = GetRelevantCycles = NumRPC = SeePlayer
 	= Spawning = Unused = 0;
 	GScriptEntryTag = GScriptCycles = 0;
 	unguard;
 }
-void ULevel::GetStats( char* Result )
+void ULevel::GetStats( TCHAR* Result )
 {
 	guard(ULevel::GetStats);
 	appSprintf
 	(
 		Result,
-		"Script=%05.1f Actor=%04.1f Path=%04.1f See=%04.1f Spawn=%04.1f Audio=%04.1f Un=%04.1f Move=%04.1f (%i) Net=%04.1f",
+		TEXT("Script=%05.1f Actor=%04.1f Path=%04.1f See=%04.1f Spawn=%04.1f Audio=%04.1f Un=%04.1f Move=%04.1f (%i) Net=%04.1f"),
 		GSecondsPerCycle*1000 * GScriptCycles,
 		GSecondsPerCycle*1000 * ActorTickCycles,
 		GSecondsPerCycle*1000 * FindPathCycles,
@@ -710,116 +797,150 @@ void ULevel::GetStats( char* Result )
 }
 
 /*-----------------------------------------------------------------------------
+	Clock.
+-----------------------------------------------------------------------------*/
+
+void ULevel::UpdateTime(ALevelInfo* Info)
+{
+	appSystemTime( Info->Year, Info->Month, Info->DayOfWeek, Info->Day, Info->Hour, Info->Minute, Info->Second, Info->Millisecond );
+}
+
+/*-----------------------------------------------------------------------------
 	Actors relevant to a viewer.
 -----------------------------------------------------------------------------*/
 
-//
-// Check visibility.
-//
-static UBOOL CanSee
+void ULevel::TraceVisible
 (
-	AActor*		Viewer,
-	FVector		Location,
-	AActor*		Target,
-	FVector		Ahead
+	FVector&		vTraceDirection,
+	FCheckResult&	Hit,			// Item hit.
+	AActor*			SourceActor,	// Source actor, this or its parents is never hit.
+	const FVector&	Start,			// Start location.
+	DWORD           TraceFlags,		// Trace flags.
+	int				iDistance
 )
 {
-	guardSlow(CanSee);
-	if( Target->IsOwnedBy( Viewer ) )
-		return 1;
-	if( Target->Owner && Target->Owner->IsA(APawn::StaticClass) && ((APawn*)Target->Owner)->Weapon==Target )
-		return CanSee( Viewer, Location, Target->Owner, Ahead );
-	if( Target->IsA(AZoneInfo::StaticClass) )
-		return 1;
-	if( Target->bHidden && !Target->bBlockPlayers && !Target->AmbientSound )
-		return 0;
-	FCheckResult Hit(1.0);
+	guard(ULevel::TraceVisible);
 
-	// Moving brushes would need volume visibility checking which is impractical here.
-	if( Target->Brush )
-		return 1;
+	const FBspNode*	Node = NULL;
+	FCheckResult	FirstHit;
+	FCheckResult*	Check;
+	FVector			StartTrace,
+					End,
+					Extent(0,0,0);
+	APlayerPawn*	Player = SourceActor->IsA( APlayerPawn::StaticClass() ) ? (APlayerPawn*)SourceActor : NULL;
 
-	// Trace from current location.
-	if( Viewer->XLevel->Model->LineCheck(Hit,NULL,Location,Target->Location,FVector(0,0,0),NF_NotVisBlocking) )
-		return 1;
-
-	// Trace from predicted future location.
-	if( Viewer->XLevel->Model->LineCheck(Hit,NULL,Ahead,Target->Location,FVector(0,0,0),NF_NotVisBlocking) )
-		return 1;
-
-	// If near, pick random location in bounding box, which will average out with relevence timer.
-	if( (Target->Location-Location).SizeSquared() < Square(64*Target->CollisionHeight) )
+	// trace the entire distance looking for a "selected" zone
+	StartTrace = Start;
+	End = Start + iDistance * vTraceDirection;
+	while( (int)FDist( Start, StartTrace ) < iDistance )
 	{
-		// Near, so trace from current location to box vertices.
-		FBox Box = Target->GetPrimitive()->GetRenderBoundingBox( Target, 0 );
-		FVector V
-		(
-			Box.Min.X + appFrand()*(Box.Max.X-Box.Min.X),
-			Box.Min.Y + appFrand()*(Box.Max.Y-Box.Min.Y),
-			Box.Min.Z + appFrand()*(Box.Max.Z-Box.Min.Z)
-		);
-		if( Viewer->XLevel->Model->LineCheck(Hit,NULL,V,Location,FVector(0,0,0),NF_NotVisBlocking) )
-			return 1;
+		// Get list of hit actors.
+		if( SingleLineCheck( FirstHit, SourceActor, End, StartTrace, TraceFlags, Extent ) )
+			break;
+
+		// skip owned actors, but return the one nearest actor or level data
+		for( Check = &FirstHit; Check != NULL; Check = Check->GetNext() )
+		{
+			if( !SourceActor || !SourceActor->IsOwnedBy( Check->Actor ) )
+			{
+				if( Check->Actor->IsA( ALevelInfo::StaticClass() ) )
+				{
+					// if we're in the rock (node 0), skip the test, then try again
+					if( Check->Item == 0 )
+						break;
+
+					// make sure node we hit is in a visible zone
+					Node = &Check->Actor->XLevel->Model->Nodes( Check->Item );
+					if( !Player || Player->IsZoneVisible( Node->iZone[1] ) )
+					{
+						goto HitSection;
+					}
+
+				}
+				else if( Check->Actor ) 
+				{
+					// make sure the actor we hit is a visible zone
+					if( !Player || Player->IsZoneVisible( Check->Actor->Region.ZoneNumber ) )
+					{
+						goto HitSection;
+					}
+				}
+			}
+		}
+
+		// found a room, but it's the wrong one, move forward one foot, then try again
+		StartTrace = FirstHit.Location + 16 * vTraceDirection;
 	}
 
-	return 0;
-	unguardSlow;
+	// missed section
+	Hit.Time = 1.0;
+	Hit.Actor = NULL;
+	return;
+
+HitSection:
+	Hit = *Check;
+	return;
+
+	unguard;
 }
 
-//
-// Get a list of actors that are relevant to a given network player pawn.
-// These actors are replicated over the net.
-//
-INT ULevel::GetRelevantActors( APlayerPawn* InViewer, AActor** List, INT Max )
+// Trace a line and return the first actor hit in the selected section that matches the ParentClass
+void ULevel::TraceVisibleObjects
+(
+	UClass*			ParentClass,	
+	FVector&		vTraceDirection,
+	FCheckResult&	Hit,			// Item hit.
+	AActor*			SourceActor,	// Source actor, this or its parents is never hit.
+	const FVector&	Start,			// Start location.
+	DWORD           TraceFlags,		// Trace flags.
+	int				iDistance
+)
 {
-	guard(ULevel::GetRelevantActors);
-	uclock(GetRelevantCycles);
-	debug(Max>0);
-	NetTag++;
+	guard(ULevel::TraceVisibleObjects);
 
-	// Get viewer coordinates.
-	FVector  Location  = InViewer->Location;
-	FRotator Rotation  = InViewer->ViewRotation;
-	AActor*  Viewer    = InViewer;
-	InViewer->eventPlayerCalcView( Viewer, Location, Rotation );
-	check(Viewer);
+	FCheckResult	FirstHit;
+	FCheckResult*	Check;
+	FVector			StartTrace,
+					End,
+					Extent(0,0,0);
+	APlayerPawn*	Player = SourceActor->IsA( APlayerPawn::StaticClass() ) ? (APlayerPawn*)SourceActor : NULL;
 
-	// Compute ahead-vectors for prediction.
-	FVector Ahead;
-	if( Viewer->Velocity.Size() < 4.0 )
+	// trace the entire distance looking for a matching object in the "selected" zone
+	StartTrace = Start;
+	End = Start + iDistance * vTraceDirection;
+	while( (int)FDist( Start, StartTrace ) < iDistance )
 	{
-		// Moving slowly, so predict ahead based on rotation.
-		Ahead = Rotation.Vector() * 128.0;
-	}
-	else
-	{
-		// Moving quickly, so predict ahead based on velocity.
-		FLOAT PredictSeconds = 1.0;
-		Ahead = PredictSeconds * Viewer->Velocity;
-	}
-	FLOAT PredictAheadSeconds = 1.0;
-	FCheckResult Hit(1.0);
-	Hit.Location = Location + Ahead;
-	Viewer->XLevel->Model->LineCheck(Hit,NULL,Hit.Location,Location,FVector(0,0,0),NF_NotVisBlocking);
-
-	// Slow version which doesn't use any precomputed visibility.
-	INT Count=0;
-	for( INT i=iFirstDynamicActor; i<Num(); i++ )
-	{
-		if
-		(	Actors(i)
-		&&	Actors(i)->RemoteRole!=ROLE_None
-		&&	(Actors(i)==InViewer || CanSee(Viewer,Location,Actors(i),Hit.Location)) )
+		// Get list of hit actors.
+		if( SingleLineCheck( FirstHit, SourceActor, End, StartTrace, TraceFlags, Extent ) )
 		{
-			Actors(i)->NetTag = NetTag;
-			List[Count++] = Actors(i);
-			if( Count == Max )
-				break;
+			break;
 		}
+
+		// skip owned actors, but return the one nearest actor matching the ParentClass
+		for( Check = &FirstHit; Check != NULL; Check = Check->GetNext() )
+		{
+			if( !SourceActor || !SourceActor->IsOwnedBy( Check->Actor ) )
+			{
+				if( Check->Actor->GetClass()->IsChildOf( ParentClass ) )
+				{
+					// make sure actor we hit is in a visible zone
+					if( !Player || Player->IsZoneVisible( Check->Actor->Region.ZoneNumber ) )
+					{
+						Hit = *Check;
+						return;
+					}
+				}
+			}
+		}
+
+		// found a room, but it's the wrong one, move forward 1 foot, then try again
+		StartTrace = FirstHit.Location + 16 * vTraceDirection;
 	}
-	NumPV += Count;
-	uunclock(GetRelevantCycles);
-	return Count;
+
+	// missed section
+	Hit.Time = 1.0;
+	Hit.Actor = NULL;
+
 	unguard;
 }
 

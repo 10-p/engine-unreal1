@@ -1,8 +1,8 @@
 //=============================================================================
 // Event.
 //=============================================================================
-class Triggers expands Actor
-	intrinsic;
+class Triggers extends Actor
+	native;
 
 defaultproperties
 {

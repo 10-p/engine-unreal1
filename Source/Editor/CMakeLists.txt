@@ -20,9 +20,21 @@ set(SRC_FILES
   "Src/UnTopics.cpp"
   "Src/UnVisi.cpp"
   "Src/Editor.cpp"
+  "Src/UBatchExportCommandlet.cpp"
+  "Src/UBrushBuilder.cpp"
+  "Src/UConformCommandlet.cpp"
+  "Src/UMakeCommandlet.cpp"
+  "Src/UMergeDXTCommandlet.cpp"
+  "Src/UnEdExp.cpp"
+  "Src/UnMeshLP.cpp"
+  "Src/UnParams.cpp"
+
 )
 
-if(NOT TARGET_IS_WINDOWS OR NOT BUILD_WINDRV)
+if(LOW_MEMORY)
+  message(STATUS "Building very stripped down Editor.")
+  set(SRC_FILES "Src/UnEdTran.cpp" "Src/Editor.cpp")
+elseif(NOT TARGET_IS_WINDOWS OR NOT BUILD_WINDRV)
   message(STATUS "Building stripped down Editor.")
   list(APPEND SRC_FILES "Src/NullEdHook.cpp")
 else()

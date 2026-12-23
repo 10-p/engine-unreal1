@@ -2,9 +2,8 @@
 // Trigger: senses things happening in its proximity and generates 
 // sends Trigger/UnTrigger to actors whose names match 'EventName'.
 //=============================================================================
-class Trigger expands Triggers
-	localized
-	intrinsic;
+class Trigger extends Triggers
+	native;
 
 #exec Texture Import File=Textures\Trigger.pcx Name=S_Trigger Mips=Off Flags=2
 
@@ -22,7 +21,7 @@ var() enum ETriggerType
 } TriggerType;
 
 // Human readable triggering message.
-var() localized string[80] Message;
+var() localized string Message;
 
 // Only trigger once and then go dormant.
 var() bool bTriggerOnceOnly;
@@ -187,7 +186,7 @@ state() OtherTriggerTurnsOff
 //
 // See whether the other actor is relevant to this trigger.
 //
-final function bool IsRelevant( actor Other )
+function bool IsRelevant( actor Other )
 {
 	if( !bInitiallyActive )
 		return false;
@@ -304,6 +303,5 @@ defaultproperties
 {
 	 Texture=S_Trigger
      bInitiallyActive=True
-     State=NormalTrigger
      InitialState=NormalTrigger
 }

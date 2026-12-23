@@ -1,26 +1,30 @@
 /*=============================================================================
 	UnObjVer.h: Unreal object version.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 /*-----------------------------------------------------------------------------
-	Unrealfile versions.
+	Version coding.
 -----------------------------------------------------------------------------*/
 
-// Package file information.
+// Earliest engine build that is network compatible with this one.
+#define ENGINE_MIN_NET_VERSION 400
+
+// Engine build number, for displaying to end users.
+#define ENGINE_VERSION 400
+
+// Base protocol version to negotiate in network play.
+#define ENGINE_NEGOTIATION_VERSION 400
+
 // Prevents incorrect files from being loaded.
 #define PACKAGE_FILE_TAG 0x9E2A83C1
 
 // The current Unrealfile version.
-#define PACKAGE_FILE_VERSION 61
+#define PACKAGE_FILE_VERSION 68
 
 // The earliest file version which we can load with complete
 // backwards compatibility. Must be at least PACKAGE_FILE_VERSION.
-#define PACKAGE_MIN_VERSION 34
-
-// Engine version: Unreal (1998) is v200. No engine code reads it; it is there for code that keys per-engine
-// adaptations off it (`#if ENGINE_VERSION==200`).
-#define ENGINE_VERSION 200
+#define PACKAGE_MIN_VERSION 60
 
 /*-----------------------------------------------------------------------------
 	The End.

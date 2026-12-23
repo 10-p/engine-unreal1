@@ -1,6 +1,6 @@
 /*=============================================================================
     UnPhys.cpp: Simple physics and occlusion testing for editor
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -25,7 +25,7 @@ FBox UModel::GetCollisionBoundingBox( const AActor* Owner ) const
 //
 // Get render bounding box.
 //
-FBox UModel::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const
+FBox UModel::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact )
 {
 	guard(UModel::GetRenderBoundingBox);
 	if( !Owner )
@@ -40,7 +40,7 @@ FBox UModel::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const
 	{
 		FCoords C(Owner->ToWorld());
 		FBox B(0);
-		for( int i=0; i<Polys->Num(); i++ )
+		for( int i=0; i<Polys->Element.Num(); i++ )
 			for( int j=0; j<Polys->Element(i).NumVertices; j++ )
 				B += Polys->Element(i).Vertex[j].TransformPointBy(C);
 		return B;
@@ -76,7 +76,8 @@ struct FBoxCheckInfo
 	FVector			Extent;
 	DWORD			ExtraFlags;
 	INT				NumHulls;
-	FVector			Min,Max,LocalHit;
+	FVector			LocalHit;
+	FBox			Box;
 	FLOAT			T0,T1;
 
 	// Hull info.
@@ -99,17 +100,22 @@ struct FBoxCheckInfo
 	,	Coords			(Owner ? Owner->ToWorld() : GMath.UnitCoords)
 	,	Extent			(InExtent)
 	,	ExtraFlags		(InExtraFlags)
+	,	Box				(0)
 	{}
 
 	// Functions.
 	void SetupHulls( const FBspNode& Node )
 	{
 		// Get nodes on this leaf's collision hull.
+#ifdef PLATFORM_DREAMCAST
+		HullNodes = &Model.LeafHulls( (INT)Node.iCollisionBound );
+#else
 		HullNodes = &Model.LeafHulls( Node.iCollisionBound );
+#endif
 		for( NumHulls=0; HullNodes[NumHulls]!=INDEX_NONE && NumHulls<ARRAY_COUNT(Hulls); NumHulls++ )
 		{
 			FPlane& Hull = Hulls[NumHulls];
-			Hull         = Model.Nodes->Element(HullNodes[NumHulls] & ~0x40000000).Plane;
+			Hull         = Model.Nodes(HullNodes[NumHulls] & ~0x40000000).Plane;
 			if( Owner )
 				Hull = Hull.TransformPlaneByOrtho( Coords );
 			if( HullNodes[NumHulls] & 0x40000000 )
@@ -121,10 +127,23 @@ struct FBoxCheckInfo
 		}
 
 		// Get precomputed maxima.
+#ifdef PLATFORM_DREAMCAST
+		const FLOAT *Temp = (FLOAT*)&Model.LeafHulls( (INT)Node.iCollisionBound + NumHulls + 1);
+#else
 		const FLOAT *Temp = (FLOAT*)&Model.LeafHulls( Node.iCollisionBound + NumHulls + 1);
-		Min.X = Temp[0]; Min.Y = Temp[1]; Min.Z = Temp[2];
-		Max.X = Temp[3]; Max.Y = Temp[4]; Max.Z = Temp[5];
+#endif
+		Box.Min.X = Temp[0]; Box.Min.Y = Temp[1]; Box.Min.Z = Temp[2];
+		Box.Max.X = Temp[3]; Box.Max.Y = Temp[4]; Box.Max.Z = Temp[5];
 	}
+	/*void NewSetupHulls( const FBspNode& Node )
+	{
+		FVert* Verts = &Model->Verts->Element( Node.iVertPool );
+		for( INT i=0; i<Node.NumVertices; i++ )
+		{
+			FVector& Point = Model->Points( Verts[i].iVertex );
+			Box += Point;
+		}
+	}*/
 };
 
 // Hull edge convolution macro.
@@ -153,24 +172,23 @@ struct FBoxCheckInfo
 	guardSlow(CLIP_COLLISION_PRIMITIVE); \
 	/* Check collision against hull planes. */ \
 	FVector Hit=FVector(0,0,0); \
-	int i; \
-	for( i=0; i<NumHulls; i++ ) \
+	for( int i=0; i<NumHulls; i++ ) \
 		if( !ClipTo( Hulls[i], HullNodes[i] & ~0x40000000) ) \
 			goto NoBlock; \
 	\
 	/* Check collision against hull extent, minus small epsilon so flat hit nodes are identified. */ \
 	if( !Owner ) \
 		if \
-		(   !ClipTo( FPlane( 0.0, 0.0,-1.0,0.1-Min.Z), INDEX_NONE ) \
-		||	!ClipTo( FPlane( 0.0, 0.0,+1.0,Max.Z+0.1), INDEX_NONE ) \
-		||	!ClipTo( FPlane(-1.0, 0.0, 0.0,0.1-Min.X), INDEX_NONE ) \
-		||	!ClipTo( FPlane(+1.0, 0.0, 0.0,Max.X-0.1), INDEX_NONE ) \
-		||  !ClipTo( FPlane( 0.0,-1.0, 0.0,0.1-Min.Y), INDEX_NONE ) \
-		||	!ClipTo( FPlane( 0.0,+1.0, 0.0,Max.Y-0.1), INDEX_NONE ) ) \
+		(   !ClipTo( FPlane( 0.0, 0.0,-1.0,0.1-Box.Min.Z), INDEX_NONE ) \
+		||	!ClipTo( FPlane( 0.0, 0.0,+1.0,Box.Max.Z+0.1), INDEX_NONE ) \
+		||	!ClipTo( FPlane(-1.0, 0.0, 0.0,0.1-Box.Min.X), INDEX_NONE ) \
+		||	!ClipTo( FPlane(+1.0, 0.0, 0.0,Box.Max.X-0.1), INDEX_NONE ) \
+		||  !ClipTo( FPlane( 0.0,-1.0, 0.0,0.1-Box.Min.Y), INDEX_NONE ) \
+		||	!ClipTo( FPlane( 0.0,+1.0, 0.0,Box.Max.Y-0.1), INDEX_NONE ) ) \
 			goto NoBlock; \
 	\
 	/* Check collision against hull edges. */ \
-	for( i=0; i<NumHulls; i++ ) \
+	for( INT i=0; i<NumHulls; i++ ) \
 	{ \
 		for( int j=0; j<i; j++ ) \
 		{ \
@@ -213,10 +231,10 @@ struct FBoxPointCheckInfo : public FBoxCheckInfo
 	{}
 
 	// Functions.
-	int ClipTo( const FPlane &Hull, INT Item )
+	UBOOL ClipTo( const FPlane& Hull, INT Item )
 	{
 		FLOAT Push = FBoxPushOut( Hull, Extent );
-		FLOAT Dist = Hull.PlaneDot(Point);
+		FLOAT Dist = Hull.PlaneDot( Point );
 		if( Dist>0 && Dist<BestDist && Dist<Push )
 		{
 			BestDist      = Dist;
@@ -235,31 +253,50 @@ struct FBoxPointCheckInfo : public FBoxCheckInfo
 		while( iNode != INDEX_NONE )
 		{
 			// Compute distance between start and end points and this node's plane.
-			const  FBspNode &Node = Model.Nodes->Element( iNode );
+			const  FBspNode& Node = Model.Nodes( iNode );
 			FPlane Plane          = Owner ? Node.Plane.TransformPlaneByOrtho(Coords) : Node.Plane;
 			FLOAT  PushOut        = FBoxPushOut   ( Plane, Extent * 1.1 );
 			FLOAT  Dist           = Plane.PlaneDot( Point );
 
 			// Recurse with front.
 			if( Dist > -PushOut )
-				if( !BoxPointCheck( iNode, Node.iFront, Outside || Node.IsCsg(ExtraFlags) ) )
+#ifdef PLATFORM_DREAMCAST
+			if( !BoxPointCheck( iNode, (INT)Node.iFront, Outside || Node.IsCsg(ExtraFlags) ) )
+#else
+			if( !BoxPointCheck( iNode, Node.iFront, Outside || Node.IsCsg(ExtraFlags) ) )
+#endif
 					Result = 0;
 
 			// Loop with back.
 			iParent = iNode;
+#ifdef PLATFORM_DREAMCAST
+			iNode   = (INT)Node.iBack;
+#else
 			iNode   = Node.iBack;
+#endif
 			Outside = Outside && !Node.IsCsg(ExtraFlags);
 			if( Dist > PushOut )
 				goto NoBlock;
 		}
-		if( !Outside && Model.Nodes->Element(iParent).iCollisionBound!=INDEX_NONE )
+#ifdef PLATFORM_DREAMCAST
+		if( !Outside && (INT)Model.Nodes(iParent).iCollisionBound!=INDEX_NONE )
+#else
+		if( !Outside && Model.Nodes(iParent).iCollisionBound!=INDEX_NONE )
+#endif
 		{
-			// Reached a solid leaf, so setup hulls.
-			SetupHulls(Model.Nodes->Element(iParent));
-
-			// Clip it.
+#if 0
+			while( iParent != INDEX_NONE )
+			{
+				FBspNode& Parent = Model->Nodes->Element(iParent);
+				NewSetupHulls( Parent );
+				CLIP_COLLISION_PRIMITIVE;
+				iParent = Parent.iPlane;
+			}
+#else
+			// Reached a solid leaf, so setup hulls and clip it.
+			SetupHulls(Model.Nodes(iParent));
 			CLIP_COLLISION_PRIMITIVE;
-
+#endif
 			// We hit.
 			Result = 0;
 		}
@@ -295,7 +332,7 @@ UBOOL UModel::PointCheck
 	Hit.Actor     = Owner;
 	Hit.Time      = 0.0;
 	UBOOL Outside = RootOutside;
-	if( Nodes->Num() )
+	if( Nodes.Num() )
 	{
 		if( Extent != FVector(0,0,0) )
 		{
@@ -313,15 +350,59 @@ UBOOL UModel::PointCheck
 			do
 			{
 				iPrevNode = iNode;
-				const FBspNode &Node = Nodes->Element(iNode);
+				const FBspNode& Node = Nodes(iNode);
 				IsFront = Node.Plane.TransformPlaneByOrtho(Coords).PlaneDot(Location) > 0.0;
 				Outside = Node.ChildOutside( IsFront, Outside );
+#ifdef PLATFORM_DREAMCAST
+				iNode   = (INT)Node.iChild[IsFront];
+#else
 				iNode   = Node.iChild[IsFront];
+#endif
 			} while( iNode != INDEX_NONE );
 			Hit.Item = iPrevNode*2 + IsFront;
 		}
 	}
 	return Outside;
+	unguard;
+}
+
+/*---------------------------------------------------------------------------------------
+   Fast line check.
+---------------------------------------------------------------------------------------*/
+
+// Fast line check.
+FBspNode* GLineCheckNodes;
+static BYTE LineCheckInner( INT iNode, FVector End, FVector Start, BYTE Outside )
+{
+	while( iNode != INDEX_NONE )
+	{
+		const FBspNode&	Node = GLineCheckNodes[iNode];
+		FLOAT Dist1	         = Node.Plane.PlaneDot(Start);
+		FLOAT Dist2	         = Node.Plane.PlaneDot(End  );
+		BYTE  NotCsg         = Node.NodeFlags & NF_NotCsg;
+		INT   G1             = *(INT*)&Dist1 >= 0;
+		INT   G2             = *(INT*)&Dist2 >= 0;
+		if( G1!=G2 )
+		{
+			FVector Middle;
+			FLOAT Alpha = Dist1/(Dist1-Dist2);
+			Middle.X    = Start.X + (End.X-Start.X) * Alpha;
+			Middle.Y    = Start.Y + (End.Y-Start.Y) * Alpha;
+			Middle.Z    = Start.Z + (End.Z-Start.Z) * Alpha;
+			if( !LineCheckInner(Node.iChild[G2],Middle,End,G2^((G2^Outside) & NotCsg)) )
+				return 0;
+			End = Middle;
+		}
+		Outside = G1^((G1^Outside)&NotCsg);
+		iNode   = Node.iChild[G1];
+	}
+	return Outside;
+}
+BYTE UModel::FastLineCheck( FVector End, FVector Start )
+{
+	guard(UModel::FastLineCheck);
+	GLineCheckNodes = &Nodes(0);
+	return Nodes.Num() ? LineCheckInner(0,End,Start,RootOutside) : RootOutside;
 	unguard;
 }
 
@@ -349,7 +430,7 @@ UBOOL LineCheck
 	guardSlow(LineCheck);
 	while( iNode != INDEX_NONE )
 	{
-		const FBspNode*	Node = &Model.Nodes->Element(iNode);
+		const FBspNode*	Node = &Model.Nodes(iNode);
 
 		// Check side-of-plane for both points.
 		FLOAT Dist1	= Coords ? Node->Plane.TransformPlaneByOrtho(*Coords).PlaneDot(Start) : Node->Plane.PlaneDot(Start);
@@ -360,13 +441,21 @@ UBOOL LineCheck
 		{
 			// Both points are in front.
 			Outside |= Node->IsCsg(InNodeFlags & ~NF_BrightCorners);
+#ifdef PLATFORM_DREAMCAST
+			iNode    = (INT)Node->iFront;
+#else
 			iNode    = Node->iFront;
+#endif
 		}
 		else if( Dist1 < 0.001 && Dist2 < 0.001 )
 		{
 			// Both points are in back.
 			Outside &= !Node->IsCsg(InNodeFlags & ~NF_BrightCorners);
+#ifdef PLATFORM_DREAMCAST
+			iNode    = (INT)Node->iBack;
+#else
 			iNode    = Node->iBack;
+#endif
 		}
 		else
 		{
@@ -381,7 +470,11 @@ UBOOL LineCheck
 			// Loop with back part.
 			Outside = Node->ChildOutside( 1-FrontFirst, Outside, InNodeFlags );
 			iHit    = iNode;
+#ifdef PLATFORM_DREAMCAST
+			iNode   = (INT)Node->iChild[1-FrontFirst];
+#else
 			iNode   = Node->iChild[1-FrontFirst];
+#endif
 			Start   = Middle;
 		}
 	}
@@ -391,7 +484,7 @@ UBOOL LineCheck
 		if( GOutOfCorner || !(InNodeFlags&NF_BrightCorners) )
 		{
 			Hit.Location  = Start;
-			Hit.Normal    = Model.Nodes->Element(iHit).Plane;
+			Hit.Normal    = Model.Nodes(iHit).Plane;
 			Hit.Primitive = &Model;
 			Hit.Item      = iHit;		
 		}
@@ -464,7 +557,7 @@ struct FBoxLineCheckInfo : public FBoxCheckInfo
 		while( iNode != INDEX_NONE )
 		{
 			// Compute distance between start and end points and this node's plane.
-			const FBspNode& Node       = Model.Nodes->Element(iNode);
+			const FBspNode& Node       = Model.Nodes(iNode);
 			FPlane          Plane      = Owner ? Node.Plane.TransformPlaneByOrtho(Coords) : Node.Plane;
 			FLOAT           D0         = Plane.PlaneDot(Start);
 			FLOAT           D1         = Plane.PlaneDot(End);
@@ -474,17 +567,29 @@ struct FBoxLineCheckInfo : public FBoxCheckInfo
 
 			// Traverse down nearest side then furthest side.
 			if( Use[FrontFirst] )
+#ifdef PLATFORM_DREAMCAST
+				BoxLineCheck( iNode, (INT)Node.iChild[FrontFirst], FrontFirst, Node.ChildOutside(FrontFirst, Outside) );
+#else
 				BoxLineCheck( iNode, Node.iChild[FrontFirst], FrontFirst, Node.ChildOutside(FrontFirst, Outside) );
+#endif
 			if( !Use[1-FrontFirst] )
 				return;
 
 			iParent = iNode;
+#ifdef PLATFORM_DREAMCAST
+			iNode   = (INT)Node.iChild[ 1-FrontFirst ];
+#else
 			iNode   = Node.iChild[ 1-FrontFirst ];
+#endif
 			Outside = Node.ChildOutside( 1-FrontFirst, Outside );
 			IsFront = !FrontFirst;
 		}
-		const FBspNode& Parent = Model.Nodes->Element(iParent);
+		const FBspNode& Parent = Model.Nodes(iParent);
+#ifdef PLATFORM_DREAMCAST
+		if( Outside==0 && (INT)Parent.iCollisionBound!=INDEX_NONE )
+#else
 		if( Outside==0 && Parent.iCollisionBound!=INDEX_NONE )
+#endif
 		{
 			// Init.
 			SetupHulls(Parent);
@@ -531,23 +636,19 @@ UBOOL UModel::LineCheck
 	guard(UModel::LineCheck);
 
 	// Perform the trace.
-	if( Nodes->Num() )
+	if( Nodes.Num() )
 	{
 		if( Extent == FVector(0,0,0) )
 		{
 			// Perform simple line trace.
 			GOutOfCorner = 0;
-			UBOOL Outside;
+			UBOOL Outside = 0;
 			if( Owner )
 			{
-				// shut up compiler
-				const FCoords CheckCoords = Owner->ToWorld();
-				Outside = ::LineCheck( Hit, *this, &CheckCoords, 0, 0, End, Start, RootOutside, ExtraNodeFlags );
+				FCoords C = Owner->ToWorld();
+				Outside = ::LineCheck( Hit, *this, &C, 0, 0, End, Start, RootOutside, ExtraNodeFlags );
 			}
-			else
-			{
-				Outside = ::LineCheck( Hit, *this, NULL, 0, 0, End, Start, RootOutside, ExtraNodeFlags );
-			}
+			else Outside = ::LineCheck( Hit, *this, NULL, 0, 0, End, Start, RootOutside, ExtraNodeFlags );
 			if( !Outside )
 			{
 				FVector V       = End-Start;
@@ -595,21 +696,29 @@ FPointRegion UModel::PointRegion( AZoneInfo* Zone, FVector Location ) const
 	check(Zone!=NULL);
 
 	FPointRegion Result( Zone, INDEX_NONE, 0 );
-	if( Nodes->Num() ) 
+	if( Nodes.Num() ) 
 	{
 		UBOOL Outside=RootOutside, IsFront=0;
 		INT iNode=0, iParent=0;
 		while( iNode != INDEX_NONE )
 		{
-			const FBspNode& Node = Nodes->Element(iNode);
+			const FBspNode& Node = Nodes(iNode);
 			IsFront = Node.Plane.PlaneDot(Location) >= 0.0;
 			Outside = Node.ChildOutside(IsFront,Outside);
 			iParent = iNode;
+#ifdef PLATFORM_DREAMCAST
+			iNode   = (INT)Node.iChild[IsFront];
+#else
 			iNode   = Node.iChild[IsFront];
+#endif
 		}
-		Result.iLeaf      = Nodes->Element(iParent).iLeaf[IsFront];
-		Result.ZoneNumber = Nodes->NumZones ? Nodes->Element(iParent).iZone[IsFront] : 0;
-		Result.Zone       = Nodes->Zones[Result.ZoneNumber].ZoneActor ? Nodes->Zones[Result.ZoneNumber].ZoneActor : Zone;
+#ifdef PLATFORM_DREAMCAST
+		Result.iLeaf      = (INT)Nodes(iParent).iLeaf[IsFront];
+#else
+		Result.iLeaf      = Nodes(iParent).iLeaf[IsFront];
+#endif
+		Result.ZoneNumber = NumZones ? Nodes(iParent).iZone[IsFront] : 0;
+		Result.Zone       = Zones[Result.ZoneNumber].ZoneActor ? Zones[Result.ZoneNumber].ZoneActor : Zone;
 	}
 	return Result;
 	unguard;
@@ -636,7 +745,66 @@ static FLOAT FindNearestVertex
 	FLOAT ResultRadius = -1.0;
 	while( iNode != INDEX_NONE )
 	{
-		const FBspNode	*Node	= &Model.Nodes->Element(iNode);
+		const FBspNode	*Node	= &Model.Nodes(iNode);
+#ifdef PLATFORM_DREAMCAST
+		INT			    iBack   = (INT)Node->iBack;
+		FLOAT PlaneDist = Node->Plane.PlaneDot( SourcePoint );
+		if( PlaneDist>=-MinRadius && (INT)Node->iFront!=INDEX_NONE )
+		{
+			// Check front.
+			FLOAT TempRadius = FindNearestVertex (Model,SourcePoint,DestPoint,MinRadius,(INT)Node->iFront,pVertex);
+			if (TempRadius >= 0.0) {ResultRadius = TempRadius; MinRadius = TempRadius;};
+		}
+		if( PlaneDist>-MinRadius && PlaneDist<=MinRadius )
+		{
+			// Check this node's poly's vertices.
+			while( iNode != INDEX_NONE )
+			{
+				// Loop through all coplanars.
+				Node                    = &Model.Nodes(iNode);
+#ifdef PLATFORM_DREAMCAST
+				const FBspSurf* Surf    = &Model.Surfs((INT)Node->iSurf);
+#else
+				const FBspSurf* Surf    = &Model.Surfs((INT)Node->iSurf);
+#endif
+				const FVector *Base	    = &Model.Points(Surf->pBase);
+				FLOAT TempRadiusSquared	= FDistSquared( SourcePoint, *Base );
+
+				if( TempRadiusSquared < Square(MinRadius) )
+				{
+					pVertex = Surf->pBase;
+					ResultRadius = MinRadius = appSqrt(TempRadiusSquared);
+					DestPoint = *Base;
+				}
+
+				const FVert *VertPool = &Model.Verts(Node->iVertPool);
+				for (BYTE B=0; B<Node->NumVertices; B++)
+				{
+#ifdef PLATFORM_DREAMCAST
+					const FVector *Vertex   = &Model.Points((INT)VertPool->pVertex);
+					FLOAT TempRadiusSquared = FDistSquared( SourcePoint, *Vertex );
+					if( TempRadiusSquared < Square(MinRadius) )
+					{
+						pVertex      = (INT)VertPool->pVertex;
+#else
+					const FVector *Vertex   = &Model.Points(VertPool->pVertex);
+					FLOAT TempRadiusSquared = FDistSquared( SourcePoint, *Vertex );
+					if( TempRadiusSquared < Square(MinRadius) )
+					{
+						pVertex      = VertPool->pVertex;
+#endif
+						ResultRadius = MinRadius = appSqrt(TempRadiusSquared);
+						DestPoint    = *Vertex;
+					}
+					VertPool++;
+				}
+				iNode = (INT)Node->iPlane;
+			}
+		}
+		if( PlaneDist > MinRadius )
+			break;
+		iNode = iBack;
+#else
 		INT			    iBack   = Node->iBack;
 		FLOAT PlaneDist = Node->Plane.PlaneDot( SourcePoint );
 		if( PlaneDist>=-MinRadius && Node->iFront!=INDEX_NONE )
@@ -651,9 +819,9 @@ static FLOAT FindNearestVertex
 			while( iNode != INDEX_NONE )
 			{
 				// Loop through all coplanars.
-				Node                    = &Model.Nodes->Element(iNode);
-				const FBspSurf* Surf    = &Model.Surfs->Element(Node->iSurf);
-				const FVector *Base	    = &Model.Points->Element(Surf->pBase);
+				Node                    = &Model.Nodes	(iNode);
+				const FBspSurf* Surf    = &Model.Surfs	(Node->iSurf);
+				const FVector *Base	    = &Model.Points	(Surf->pBase);
 				FLOAT TempRadiusSquared	= FDistSquared( SourcePoint, *Base );
 
 				if( TempRadiusSquared < Square(MinRadius) )
@@ -663,10 +831,10 @@ static FLOAT FindNearestVertex
 					DestPoint = *Base;
 				}
 
-				const FVert *VertPool = &Model.Verts->Element(Node->iVertPool);
+				const FVert* VertPool = &Model.Verts(Node->iVertPool);
 				for (BYTE B=0; B<Node->NumVertices; B++)
 				{
-					const FVector *Vertex   = &Model.Points->Element(VertPool->pVertex);
+					const FVector *Vertex   = &Model.Points(VertPool->pVertex);
 					FLOAT TempRadiusSquared = FDistSquared( SourcePoint, *Vertex );
 					if( TempRadiusSquared < Square(MinRadius) )
 					{
@@ -682,6 +850,7 @@ static FLOAT FindNearestVertex
 		if( PlaneDist > MinRadius )
 			break;
 		iNode = iBack;
+#endif
 	}
 	return ResultRadius;
 }
@@ -699,7 +868,7 @@ FLOAT UModel::FindNearestVertex
 ) const
 {
 	guard(UModel::FindNearestVertex);
-	return Nodes->Num() ? ::FindNearestVertex( *this,SourcePoint,DestPoint,MinRadius,0,pVertex ) : -1.0;
+	return Nodes.Num() ? ::FindNearestVertex( *this,SourcePoint,DestPoint,MinRadius,0,pVertex ) : -1.0;
 	unguard;
 }
 
@@ -712,32 +881,34 @@ FLOAT UModel::FindNearestVertex
 //
 void PrecomputeSphereFilter( UModel& Model, INT iNode, const FPlane& Sphere )
 {
-	while( iNode != INDEX_NONE )
+	do
 	{
-		FBspNode* Node = &Model.Nodes->Element( iNode );
-		FLOAT     Dist = Node->Plane.PlaneDot( Sphere );
-
+		FBspNode* Node   = &Model.Nodes( iNode );
 		Node->NodeFlags &= ~(NF_IsFront | NF_IsBack);
+		FLOAT Dist       = Node->Plane.PlaneDot( Sphere );
 		if( Dist < -Sphere.W )
 		{
-			// All back.
 			Node->NodeFlags |= NF_IsBack;
+#ifdef PLATFORM_DREAMCAST
+			iNode            = (INT)Node->iBack;
+#else
 			iNode            = Node->iBack;
-		}
-		else if( Dist > Sphere.W )
-		{	
-			// All front.
-			Node->NodeFlags |= NF_IsFront;
-			iNode            = Node->iFront;
+#endif
 		}
 		else
-		{
-			// Both front and back.
-			if( Node->iBack != INDEX_NONE )
+		{	
+			if( Dist > Sphere.W )
+				Node->NodeFlags |= NF_IsFront;
+			else if( Node->iBack != INDEX_NONE )
 				PrecomputeSphereFilter( Model, Node->iBack, Sphere );
-			iNode = Node->iFront;
+#ifdef PLATFORM_DREAMCAST
+			iNode            = (INT)Node->iFront;
+#else
+			iNode            = Node->iFront;
+#endif
 		}
 	}
+	while( iNode != INDEX_NONE );
 }
 
 //
@@ -749,11 +920,11 @@ void PrecomputeSphereFilter( UModel& Model, INT iNode, const FPlane& Sphere )
 // after precomputing the filter as long as you're sure the sphere completely
 // encloses the object whose filter you're precomputing.
 //
-void UModel::PrecomputeSphereFilter( const FPlane &Sphere )
+void UModel::PrecomputeSphereFilter( const FPlane& Sphere )
 {
 	guard(UModel::PrecomputeSphereFilter);
 
-	if( Nodes->Num() )
+	if( Nodes.Num() )
 		::PrecomputeSphereFilter( *this, 0, Sphere );
 
 	unguard;

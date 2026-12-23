@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnActor.cpp: AActor implementation
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -14,6 +14,7 @@
 -----------------------------------------------------------------------------*/
 
 IMPLEMENT_CLASS(AActor);
+IMPLEMENT_CLASS(ALight);
 IMPLEMENT_CLASS(AWeapon);
 IMPLEMENT_CLASS(ALevelInfo);
 IMPLEMENT_CLASS(AGameInfo);
@@ -43,6 +44,591 @@ IMPLEMENT_CLASS(ASavedMove);
 IMPLEMENT_CLASS(ACarcass);
 IMPLEMENT_CLASS(ALiftCenter);
 IMPLEMENT_CLASS(ALiftExit);
+IMPLEMENT_CLASS(AInfo);
+IMPLEMENT_CLASS(AReplicationInfo);
+IMPLEMENT_CLASS(APlayerReplicationInfo);
+IMPLEMENT_CLASS(AInternetInfo);
+IMPLEMENT_CLASS(AStatLog);
+IMPLEMENT_CLASS(AStatLogFile);
+IMPLEMENT_CLASS(AGameReplicationInfo);
+IMPLEMENT_CLASS(ULevelSummary);
+IMPLEMENT_CLASS(Alocationid);
+IMPLEMENT_CLASS(ADecal);
+IMPLEMENT_CLASS(ASpawnNotify);
+
+/*-----------------------------------------------------------------------------
+	Replication.
+-----------------------------------------------------------------------------*/
+
+UBOOL NEQ(BYTE A,BYTE B,UPackageMap* Map) {return A!=B;}
+UBOOL NEQ(INT A,INT B,UPackageMap* Map) {return A!=B;}
+UBOOL NEQ(BITFIELD A,BITFIELD B,UPackageMap* Map) {return A!=B;}
+UBOOL NEQ(FLOAT& A,FLOAT& B,UPackageMap* Map) {return *(INT*)&A!=*(INT*)&B;}
+UBOOL NEQ(FVector& A,FVector& B,UPackageMap* Map) {return ((INT*)&A)[0]!=((INT*)&B)[0] || ((INT*)&A)[1]!=((INT*)&B)[1] || ((INT*)&A)[2]!=((INT*)&B)[2];}
+UBOOL NEQ(FRotator& A,FRotator& B,UPackageMap* Map) {return A.Pitch!=B.Pitch || A.Yaw!=B.Yaw || A.Roll!=B.Roll;}
+UBOOL NEQ(UObject* A,UObject* B,UPackageMap* Map) {return (Map->CanSerializeObject(A)?A:NULL)!=B;}
+UBOOL NEQ(FName& A,FName B,UPackageMap* Map) {return *(INT*)&A!=*(INT*)&B;}
+UBOOL NEQ(FColor& A,FColor& B,UPackageMap* Map) {return *(INT*)&A!=*(INT*)&B;}
+UBOOL NEQ(FPlane& A,FPlane& B,UPackageMap* Map) {return
+((INT*)&A)[0]!=((INT*)&B)[0] || ((INT*)&A)[1]!=((INT*)&B)[1] ||
+((INT*)&A)[2]!=((INT*)&B)[2] || ((INT*)&A)[3]!=((INT*)&B)[3];}
+UBOOL NEQ(FString A,FString B,UPackageMap* Map) {return A!=B;}
+
+#define DOREP(c,v) \
+	if( NEQ(v,((A##c*)Recent)->v,Map) ) \
+	{ \
+		static UProperty* sp##v = FindObjectChecked<UProperty>(A##c::StaticClass(),TEXT(#v)); \
+		*Ptr++ = sp##v->RepIndex; \
+	}
+#define DOREPARRAY(c,v) \
+	static UProperty* sp##v = FindObjectChecked<UProperty>(A##c::StaticClass(),TEXT(#v)); \
+	for( INT i=0; i<ARRAY_COUNT(v); i++ ) \
+		if( NEQ(v[i],((A##c*)Recent)->v[i],Map) ) \
+			*Ptr++ = sp##v->RepIndex+i;
+
+INT* AActor::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(AActor::GetOptimizedRepList);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			DOREP(Actor,Owner);
+			DOREP(Actor,Role);
+			DOREP(Actor,RemoteRole);
+			DOREP(Actor,bCollideActors);
+			DOREP(Actor,bCollideWorld);
+			DOREP(Actor,LightType);
+			DOREP(Actor,bHidden);
+			DOREP(Actor,bOnlyOwnerSee);
+			DOREP(Actor,Texture);
+			DOREP(Actor,DrawScale);
+			DOREP(Actor,PrePivot);
+			DOREP(Actor,DrawType);
+			DOREP(Actor,AmbientGlow);
+			DOREP(Actor,Fatness);
+			DOREP(Actor,ScaleGlow);
+			DOREP(Actor,bUnlit);
+			DOREP(Actor,Style);
+			if( bNetOwner )
+			{
+				DOREP(Actor,bNetOwner);
+				DOREP(Actor,Inventory);
+			}
+			if( bReplicateInstigator && RemoteRole>=ROLE_SimulatedProxy )
+			{
+				DOREP(Actor,Instigator);
+			}
+			if  ( !bNetOwner || !bClientAnim )
+			{
+				DOREP(Actor,AmbientSound);
+			}
+
+			if( (AmbientSound!=NULL) && (!bNetOwner || !bClientAnim) )
+			{
+				DOREP(Actor,SoundRadius);
+				DOREP(Actor,SoundVolume);
+				DOREP(Actor,SoundPitch);
+			}
+			if( bCollideActors || bCollideWorld )
+			{
+				DOREP(Actor,bProjTarget);
+				DOREP(Actor,bBlockActors);
+				DOREP(Actor,bBlockPlayers);
+				DOREP(Actor,CollisionRadius);
+				DOREP(Actor,CollisionHeight);
+			}
+			if( !bCarriedItem && (bNetInitial || bSimulatedPawn || RemoteRole<ROLE_SimulatedProxy) )
+			{
+				DOREP(Actor,Location);
+			}
+			if( !bCarriedItem && (DrawType==DT_Mesh || DrawType==DT_Brush) && (bNetInitial || bSimulatedPawn || RemoteRole<ROLE_SimulatedProxy) )
+			{
+				DOREP(Actor,Rotation);
+			}
+			if( DrawType==DT_Mesh )
+			{
+				DOREP(Actor,Mesh);
+				DOREP(Actor,bMeshEnviroMap);
+				DOREP(Actor,Skin);
+				DOREPARRAY(Actor,MultiSkins);
+				if( ((RemoteRole<=ROLE_SimulatedProxy) && (!bNetOwner || !bClientAnim)) || bDemoRecording )
+				{
+					DOREP(Actor,AnimSequence);
+					DOREP(Actor,SimAnim);
+					DOREP(Actor,AnimMinRate);
+					DOREP(Actor,bAnimNotify);
+				}
+			}
+			else if( DrawType==DT_Sprite )
+			{
+				if( !bHidden && (!bOnlyOwnerSee || bNetOwner) )
+				{
+					DOREP(Actor,Sprite);
+				}
+			}
+			if( DrawType==DT_Brush )
+			{
+				DOREP(Actor,Brush);
+			}
+			if( LightType!=LT_None )
+			{
+				DOREP(Actor,LightEffect);
+				DOREP(Actor,LightBrightness);
+				DOREP(Actor,LightHue);
+				DOREP(Actor,LightSaturation);
+				DOREP(Actor,LightRadius);
+				DOREP(Actor,LightPeriod);
+				DOREP(Actor,LightPhase);
+				DOREP(Actor,VolumeBrightness);
+				DOREP(Actor,VolumeRadius);
+				DOREP(Actor,bSpecialLit);
+			}
+			if( RemoteRole==ROLE_SimulatedProxy )
+			{
+				DOREP(Actor,Base);
+				if( bNetInitial )
+				{
+					if( !bSimulatedPawn )
+					{
+						DOREP(Actor,Physics);
+						DOREP(Actor,Acceleration);
+						DOREP(Actor,bBounce);
+					}
+					if( Physics==PHYS_Rotating )
+					{
+						DOREP(Actor,bFixedRotationDir);
+						DOREP(Actor,bRotateToDesired);
+						DOREP(Actor,RotationRate);
+						DOREP(Actor,DesiredRotation);
+					}
+				}
+			}
+			else if ( bSimFall )
+			{
+				DOREP(Actor,Physics);
+				DOREP(Actor,Acceleration);
+				DOREP(Actor,bBounce);
+			}
+
+			if( bSimFall || bIsMover || (RemoteRole==ROLE_SimulatedProxy && (bNetInitial || bSimulatedPawn)) )
+			{
+				DOREP(Actor,Velocity);
+			}
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* APawn::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(APawn::GetOptimizedRepList);
+	Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			DOREP(Pawn,Weapon);
+			DOREP(Pawn,PlayerReplicationInfo);
+			DOREP(Pawn,Health);
+			DOREP(Pawn,bCanFly);
+			if( bNetOwner )
+			{
+				 DOREP(Pawn,bIsPlayer);
+				 DOREP(Pawn,carriedDecoration);
+				 DOREP(Pawn,SelectedItem);
+				 DOREP(Pawn,GroundSpeed);
+				 DOREP(Pawn,WaterSpeed);
+				 DOREP(Pawn,AirSpeed);
+				 DOREP(Pawn,AccelRate);
+				 DOREP(Pawn,JumpZ);
+				 DOREP(Pawn,AirControl);
+				 DOREP(Pawn,bBehindView);
+				 DOREP(Pawn,MoveTarget);
+			}
+		}
+		if( (bNetOwner && bIsPlayer && bNetInitial) || bDemoRecording )
+		{
+			DOREP(Pawn,ViewRotation);
+		}
+		if( bDemoRecording )
+		{
+			DOREP(Pawn,EyeHeight);
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* APlayerPawn::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(APlayerPawn::GetOptimizedRepList);
+	Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			if( bNetOwner )
+			{
+				DOREP(PlayerPawn,ViewTarget);
+				DOREP(PlayerPawn,ScoringType);
+				DOREP(PlayerPawn,HUDType);
+				DOREP(PlayerPawn,GameReplicationInfo);
+				DOREP(PlayerPawn,bFixedCamera);
+				DOREP(PlayerPawn,bNeverAutoSwitch);
+				DOREP(PlayerPawn,bCheatsEnabled);
+				{
+					FRotator TempTargetViewRotation = TargetViewRotation;
+					FRotator TempRecentTargetViewRotation = ((APlayerPawn*)Recent)->TargetViewRotation;
+					if( NEQ(TempTargetViewRotation,TempRecentTargetViewRotation,Map) )
+					{
+						static UProperty* spTargetViewRotation = FindObjectChecked<UProperty>(APlayerPawn::StaticClass(),TEXT("TargetViewRotation"));
+						*Ptr++ = spTargetViewRotation->RepIndex;
+					}
+				}
+				DOREP(PlayerPawn,TargetEyeHeight);
+				DOREP(PlayerPawn,TargetWeaponViewOffset);
+			}
+			if( bDemoRecording )
+			{
+				DOREP(PlayerPawn,DemoViewPitch);
+				DOREP(PlayerPawn,DemoViewYaw);
+			}
+		}
+		else
+		{
+			DOREP(PlayerPawn,Password);
+			DOREP(PlayerPawn,bReadyToPlay);
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* AMover::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(AMover::GetOptimizedRepList);
+	Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			DOREP(Mover,SimOldPos);
+			DOREP(Mover,SimOldRotPitch);
+			DOREP(Mover,SimOldRotYaw);
+			DOREP(Mover,SimOldRotRoll);
+			DOREP(Mover,SimInterpolate);
+			DOREP(Mover,RealPosition);
+			DOREP(Mover,RealRotation);
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* AZoneInfo::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(AZoneInfo::GetOptimizedRepList);
+	Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			DOREP(ZoneInfo,ZoneGravity);
+			DOREP(ZoneInfo,ZoneVelocity);
+			DOREP(ZoneInfo,AmbientBrightness);
+			DOREP(ZoneInfo,AmbientHue);
+			DOREP(ZoneInfo,AmbientSaturation);
+			DOREP(ZoneInfo,TexUPanSpeed);
+			DOREP(ZoneInfo,TexVPanSpeed);
+			DOREP(ZoneInfo,bReverbZone);
+			DOREP(ZoneInfo,FogColor);
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* APlayerReplicationInfo::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(APlayerReplicationInfo::GetOptimizedRepList);
+	if ( bNetInitial )
+		Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			DOREP(PlayerReplicationInfo,PlayerName);
+			DOREP(PlayerReplicationInfo,OldName);
+			DOREP(PlayerReplicationInfo,PlayerID);
+			DOREP(PlayerReplicationInfo,TeamName);
+			DOREP(PlayerReplicationInfo,Team);
+			DOREP(PlayerReplicationInfo,TeamID);
+			DOREP(PlayerReplicationInfo,Score);
+			DOREP(PlayerReplicationInfo,Deaths);
+			DOREP(PlayerReplicationInfo,VoiceType);
+			DOREP(PlayerReplicationInfo,HasFlag);
+			DOREP(PlayerReplicationInfo,Ping);
+			DOREP(PlayerReplicationInfo,PacketLoss);
+			DOREP(PlayerReplicationInfo,bIsFemale);
+			DOREP(PlayerReplicationInfo,bIsABot);
+			DOREP(PlayerReplicationInfo,bFeigningDeath);
+			DOREP(PlayerReplicationInfo,bIsSpectator);
+			DOREP(PlayerReplicationInfo,bWaitingPlayer);
+			DOREP(PlayerReplicationInfo,bAdmin);
+			DOREP(PlayerReplicationInfo,TalkTexture);
+			DOREP(PlayerReplicationInfo,PlayerZone);
+			DOREP(PlayerReplicationInfo,PlayerLocation);
+			DOREP(PlayerReplicationInfo,StartTime);
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* AGameReplicationInfo::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(AGameReplicationInfo::GetOptimizedRepList);
+	Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			DOREP(GameReplicationInfo,GameName);
+			DOREP(GameReplicationInfo,GameClass);
+			DOREP(GameReplicationInfo,bTeamGame);
+			DOREP(GameReplicationInfo,ServerName);
+			DOREP(GameReplicationInfo,ShortName);
+			DOREP(GameReplicationInfo,AdminName);
+			DOREP(GameReplicationInfo,AdminEmail);
+			DOREP(GameReplicationInfo,Region);
+			DOREP(GameReplicationInfo,MOTDLine1);
+			DOREP(GameReplicationInfo,MOTDLine2);
+			DOREP(GameReplicationInfo,MOTDLine3);
+			DOREP(GameReplicationInfo,MOTDLine4);
+			DOREP(GameReplicationInfo,RemainingMinute);
+			DOREP(GameReplicationInfo,NumPlayers);
+			DOREP(GameReplicationInfo,bStopCountDown);
+			DOREP(GameReplicationInfo,GameEndedComments);
+			if ( bNetInitial )
+			{
+				DOREP(GameReplicationInfo,RemainingTime);
+				DOREP(GameReplicationInfo,ElapsedTime);
+			}
+		}
+	}
+	return Ptr;
+	unguard;
+}
+INT* AInventory::GetOptimizedRepList( BYTE* Recent, FPropertyRetirement* Retire, INT* Ptr, UPackageMap* Map )
+{
+	guard(AInventory::GetOptimizedRepList);
+
+	if ( bAlwaysRelevant && !bNetInitial ) // only inventory pickups should be like this
+	{
+			DOREP(Actor,bHidden);
+			return Ptr;
+	}
+	Ptr = Super::GetOptimizedRepList(Recent,Retire,Ptr,Map);
+	if( StaticClass()->ClassFlags & CLASS_NativeReplication )
+	{
+		if( Role==ROLE_Authority )
+		{
+			if( bNetOwner )
+			{
+				DOREP(Inventory,bIsAnArmor);
+				DOREP(Inventory,Charge);
+				DOREP(Inventory,bActivatable);
+				DOREP(Inventory,bActive);
+				DOREP(Inventory,PlayerViewOffset);
+				DOREP(Inventory,PlayerViewMesh);
+				DOREP(Inventory,PlayerViewScale);
+			}
+			else if ( (RemoteRole == ROLE_SimulatedProxy) && AmbientSound )
+				DOREP(Actor,Location);
+			DOREP(Inventory,FlashCount);
+			DOREP(Inventory,bSteadyFlash3rd);
+			DOREP(Inventory,ThirdPersonMesh);
+			DOREP(Inventory,ThirdPersonScale);
+		}
+	}
+	return Ptr;
+	unguard;
+}
+UBOOL AInventory::ShouldDoScriptReplication()
+{
+	return !bAlwaysRelevant || bNetInitial;
+}
+
+/*-----------------------------------------------------------------------------
+	AActor networking implementation.
+-----------------------------------------------------------------------------*/
+
+//
+// Static variables for networking.
+//
+static FVector   SavedLocation;
+static FRotator  SavedRotation;
+static AActor*   SavedBase;
+static DWORD     SavedCollision;
+static FLOAT	 SavedRadius;
+static FLOAT     SavedHeight;
+static FPlane    SavedSimAnim;
+static FVector	 SavedSimInterpolate;
+
+//
+// Skins.
+//
+UTexture* AActor::GetSkin( INT Index )
+{
+	if( Index < ARRAY_COUNT(MultiSkins) )
+		return MultiSkins[Index];
+	return NULL;
+}
+
+//
+// Net priority.
+//
+FLOAT AActor::GetNetPriority( AActor* Sent, FLOAT Time, FLOAT Lag )
+{
+	guardSlow(AActor::GetNetPriority);
+	return NetPriority * Time;
+	unguardSlow;
+}
+
+//
+// Always called immediately before properties are received from the remote.
+//
+void AActor::PreNetReceive()
+{
+	guard(AActor::PreNetReceive);
+	SavedLocation   = Location;
+	SavedRotation   = Rotation;
+	SavedBase       = Base;
+	SavedCollision  = bCollideActors;
+	SavedRadius		= CollisionRadius;
+	SavedHeight     = CollisionHeight;
+	SavedSimAnim    = SimAnim;
+	if( IsA(AMover::StaticClass()) )
+		SavedSimInterpolate = ((AMover*)this)->SimInterpolate;
+	if( bCollideActors )
+		GetLevel()->Hash->RemoveActor( this );
+	unguard;
+}
+
+//
+// Always called immediately after properties are received from the remote.
+//
+void AActor::PostNetReceive()
+{
+	guard(AActor::PostNetReceive);
+	Exchange ( Location,        SavedLocation  );
+	Exchange ( Rotation,        SavedRotation  );
+	Exchange ( Base,            SavedBase      );
+	ExchangeB( bCollideActors,  SavedCollision );
+	Exchange ( CollisionRadius, SavedRadius    );
+	Exchange ( CollisionHeight, SavedHeight    );
+	if( bCollideActors )
+		GetLevel()->Hash->AddActor( this );
+	if( IsA(AMover::StaticClass()) )
+	{
+		AMover* Mover = Cast<AMover>( this );
+		if( SavedSimInterpolate != Mover->SimInterpolate )
+		{
+			Mover->OldPos = Mover->SimOldPos;
+			Mover->OldRot.Yaw = Mover->SimOldRotYaw;
+			Mover->OldRot.Pitch = Mover->SimOldRotPitch;
+			Mover->OldRot.Roll = Mover->SimOldRotRoll;
+			Mover->PhysAlpha = Mover->SimInterpolate.X * 0.01;
+			Mover->PhysRate = Mover->SimInterpolate.Y * 0.01;
+			INT keynums = (INT) Mover->SimInterpolate.Z;
+			Mover->KeyNum = keynums & 255;
+			Mover->PrevKeyNum = keynums >> 8;
+			Mover->setPhysics(PHYS_MovingBrush);
+			Mover->bInterpolating   = true;
+			/*FRotator ApproxRot = Mover->BaseRot + Mover->KeyRot[Mover->KeyNum];
+			ApproxRot.Roll = ApproxRot.Roll & 65280;
+			ApproxRot.Pitch = ApproxRot.Pitch & 65280;
+			ApproxRot.Yaw = ApproxRot.Yaw & 65280;
+			if ( ApproxRot == Mover->OldRot )
+				Mover->OldRot = Mover->BaseRot + Mover->KeyRot[Mover->KeyNum];*/
+		}
+	}
+	if( IsA(APlayerPawn::StaticClass()) && GetLevel()->DemoRecDriver && GetLevel()->DemoRecDriver->ServerConnection )
+	{
+		APlayerPawn* PlayerPawn = Cast<APlayerPawn>( this );
+		PlayerPawn->ViewRotation.Pitch = PlayerPawn->DemoViewPitch;
+		PlayerPawn->ViewRotation.Yaw = PlayerPawn->DemoViewYaw;
+	}
+	if( SimAnim != SavedSimAnim )
+	{
+		AnimFrame = SimAnim.X * 0.0001;
+		AnimRate  = SimAnim.Y * 0.0002;
+		TweenRate = SimAnim.Z * 0.001;
+		AnimLast  = SimAnim.W * 0.0001;
+		if( AnimLast < 0 )
+		{
+			AnimLast *= -1;
+			bAnimLoop = 1;
+			if( IsA(APawn::StaticClass()) && AnimMinRate<0.5 )
+				AnimMinRate = 0.5;
+		}
+		else bAnimLoop = 0;
+	}
+	if( Location!=SavedLocation )
+	{
+		if( IsA(APawn::StaticClass()) && (Role == ROLE_SimulatedProxy) 
+			&& !Velocity.IsNearlyZero() && ((Location - SavedLocation).SizeSquared() < 10000) )
+		{
+			// smooth out movement of other players to account for frame rate induced jitter
+			// look at whether location is a reasonable approximation already (<100 error)
+			// if so only partially correct
+			
+			FLOAT StartError = (Location - SavedLocation).SizeSquared();
+			if ( StartError > 1600 )
+			{
+				// if error > 40 try moving smoothly closer
+				moveSmooth(0.35 * (SavedLocation - Location));
+				// if error not reduced enough, set to new loc
+				if ( (Location - SavedLocation).SizeSquared() > 0.75 * StartError )
+					GetLevel()->FarMoveActor( this, Location + 0.5 * (SavedLocation - Location), 0, 1 );
+			}
+			else
+				GetLevel()->FarMoveActor( this, Location + 0.15 * (SavedLocation - Location), 0, 1 );
+		}
+		else
+			GetLevel()->FarMoveActor( this, SavedLocation, 0, 1 );
+	}
+	if( Rotation!=SavedRotation )
+	{
+		FCheckResult Hit;
+		GetLevel()->MoveActor( this, FVector(0,0,0), SavedRotation, Hit, 0, 0, 0, 1 );
+	}
+	if( CollisionRadius!=SavedRadius || CollisionHeight!=SavedHeight )
+	{
+		SetCollisionSize( SavedRadius, SavedHeight );
+	}
+	if( bCollideActors!=SavedCollision )
+	{
+		SetCollision( SavedCollision, bBlockActors, bBlockPlayers );
+	}
+	if( Base!=SavedBase )
+	{
+		// Base changed.
+		eventBump( SavedBase );
+		if( SavedBase )
+			SavedBase->eventBump( this );
+		SetBase( SavedBase );
+	}
+	bJustTeleported = 0;
+	if (IsA(APlayerReplicationInfo::StaticClass()) && Level->NetMode == NM_Client)
+	{
+		APlayerReplicationInfo* PRI = Cast<APlayerReplicationInfo>( this );
+		if( GetLevel()->NetDriver &&
+			GetLevel()->Engine->Client->Viewports(0)->Actor &&
+			GetLevel()->Engine->Client->Viewports(0)->Actor->PlayerReplicationInfo == this
+		)
+			PRI->Ping -= (INT) ((GetLevel()->NetDriver->ServerConnection->AverageFrameTime * 1000) / 2);
+		if( PRI->Ping < 0 )
+			PRI->Ping = 0;
+	}
+	unguard;
+}
 
 /*-----------------------------------------------------------------------------
 	APlayerPawn implementation.
@@ -71,33 +657,39 @@ void APlayerPawn::SetPlayer( UPlayer* InPlayer )
 	eventPossess();
 
 	// Debug message.
-	// Name the player, not just the object: `PlayerName` is what the Player Setup menu shows and what a
-	// coop server sees.
-	debugf( NAME_Log, "Possessed PlayerPawn: %s [ufront/profile] PlayerName='%s'", GetFullName(), PlayerName );
+	debugf( NAME_Log, TEXT("Possessed PlayerPawn: %s"), GetFullName() );
 
 	unguard;
 }
 
-/*-----------------------------------------------------------------------------
-	ALevelInfo.
------------------------------------------------------------------------------*/
-
-void ALevelInfo::execGetAddressURL( FFrame& Stack, BYTE*& Result )
+bool APlayerPawn::ClearScreen()
 {
-	guardSlow(ALevelInfo::execGetAddressURL);
-
-	P_FINISH;
-
-	FString Str;
-	XLevel->URL.String(Str);
-	appStrncpy( (char*)Result, *Str, 240 );
-	char* Tmp = appStrchr( (char*)Result, '?' );
-	if( Tmp )
-		*Tmp = 0;
-
-	unguardexecSlow;
+	return false;
 }
-AUTOREGISTER_INTRINSIC( ALevelInfo, INDEX_NONE, execGetAddressURL );
+bool APlayerPawn::RecomputeLighting()
+{
+	return false;
+}
+bool APlayerPawn::CanSee( const AActor* Actor )
+{
+	return false;
+}
+INT APlayerPawn::GetViewZone( INT iViewZone, const UModel* Model )
+{
+	return iViewZone;
+}
+bool APlayerPawn::IsZoneVisible( INT iZone )
+{
+	return true;
+}
+bool APlayerPawn::IsSurfVisible( const FBspNode* Node, INT iZone, const FBspSurf* Poly )
+{
+	return true;
+}
+bool APlayerPawn::IsActorVisible( const AActor* Actor )
+{
+	return true;
+}
 
 /*-----------------------------------------------------------------------------
 	AZoneInfo.
@@ -116,11 +708,37 @@ void AZoneInfo::PostEditChange()
 	AActor.
 -----------------------------------------------------------------------------*/
 
-void AActor::ProcessEvent( UFunction* Function, void* Parms )
+void AActor::Destroy()
+{
+	guard(AActor::Destroy);
+	if( RenderInterface )
+	{
+		RenderInterface->RemoveFromRoot();
+		RenderInterface->ConditionalDestroy();
+		RenderInterface = NULL;
+	}
+	UObject::Destroy();
+	unguard;
+}
+
+void AActor::PostLoad()
+{
+	guard(AActor::PostLoad);
+	Super::PostLoad();
+	if( GetClass()->ClassFlags & CLASS_Localized )
+		LoadLocalized();
+	if( Brush )
+		Brush->SetFlags( RF_Transactional );
+	if( Brush && Brush->Polys )
+		Brush->Polys->SetFlags( RF_Transactional );
+	unguard;
+}
+
+void AActor::ProcessEvent( UFunction* Function, void* Parms, void* Result )
 {
 	guardSlow(AActor::ProcessEvent);
 	if( Level->bBegunPlay )
-		Super::ProcessEvent( Function, Parms );
+		Super::ProcessEvent( Function, Parms, Result );
 	unguardSlow;
 }
 
@@ -189,7 +807,7 @@ void AActor::SetCollisionSize( FLOAT NewRadius, FLOAT NewHeight )
 UBOOL AActor::IsOverlapping( const AActor* Other ) const
 {
 	guardSlow(AActor::IsOverlapping);
-	debug(Other!=NULL);
+	checkSlow(Other!=NULL);
 
 	if( !IsBrush() && !Other->IsBrush() && Other!=Level )
 	{
@@ -221,8 +839,7 @@ static UBOOL TouchTo( AActor* Actor, AActor* Other )
 	check(Actor!=Other);
 
 	INT Available=-1;
-	INT i;
-	for( i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
+	for( INT i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
 	{
 		if( Actor->Touching[i] == NULL )
 		{
@@ -238,7 +855,7 @@ static UBOOL TouchTo( AActor* Actor, AActor* Other )
 	if( Available == -1 )
 	{
 		// Try to prune touches.
-		for( i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
+		for( INT i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
 		{
 			check(Actor->Touching[i]->IsValid());
 			if( Actor->Touching[i]->Physics == PHYS_None )
@@ -247,12 +864,12 @@ static UBOOL TouchTo( AActor* Actor, AActor* Other )
 				Available = i;
 			}
 		}
-		if ( (Available == -1) && Other->IsA(APawn::StaticClass) )
+		if ( (Available == -1) && Other->IsA(APawn::StaticClass()) )
 		{
 			// try to prune in favor of 1. players, 2. other pawns
-			for( i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
+			for( INT i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
 			{
-				if( !Actor->Touching[i]->IsA(APawn::StaticClass) )
+				if( !Actor->Touching[i]->IsA(APawn::StaticClass()) )
 				{
 					Actor->EndTouch( Actor->Touching[i], 0 );
 					Available = i;
@@ -260,9 +877,9 @@ static UBOOL TouchTo( AActor* Actor, AActor* Other )
 				}
 			}
 			if ( (Available == -1) && ((APawn *)Other)->bIsPlayer )
-				for( i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
+				for( INT i=0; i<ARRAY_COUNT(Actor->Touching); i++ )
 				{
-					if( !Actor->Touching[i]->IsA(APawn::StaticClass) || !((APawn *)Actor->Touching[i])->bIsPlayer )
+					if( !Actor->Touching[i]->IsA(APawn::StaticClass()) || !((APawn *)Actor->Touching[i])->bIsPlayer )
 					{
 						Actor->EndTouch( Actor->Touching[i], 0 );
 						Available = i;
@@ -320,8 +937,7 @@ void AActor::EndTouch( AActor* Other, UBOOL NoNotifySelf )
 	check(Other!=this);
 
 	// Notify Actor.
-	int i;
-	for( i=0; i<ARRAY_COUNT(Touching); i++ )
+	for( int i=0; i<ARRAY_COUNT(Touching); i++ )
 	{
 		if( Touching[i] == Other )
 		{
@@ -333,7 +949,7 @@ void AActor::EndTouch( AActor* Other, UBOOL NoNotifySelf )
 	}
 
 	// Notify TouchActor.
-	for( i=0; i<ARRAY_COUNT(Other->Touching); i++ )
+	for( INT i=0; i<ARRAY_COUNT(Other->Touching); i++ )
 	{
 		if( Other->Touching[i] == this )
 		{
@@ -356,10 +972,6 @@ void AActor::Serialize( FArchive& Ar )
 {
 	guard(AActor::Serialize);
 	Super::Serialize( Ar );
-	if( Ar.Ver()<57 )//oldver
-		InitialState = GObj.GetTempState();
-	if( Ar.Ver()<58 )
-		Group = GObj.GetTempGroup();
 	unguard;
 }
 
@@ -392,7 +1004,7 @@ void AActor::SetOwner( AActor *NewOwner )
 void AActor::SetBase( AActor* NewBase, int bNotifyActor )
 {
 	guard(AActor::SetBase);
-	//debugf("SetBase %s -> %s",GetName(),NewBase ? NewBase->GetName() : "NULL");
+	//debugf("SetBase %s -> %s",GetName(),NewBase ? NewBase->GetName() : TEXT("NULL"));
 
 	// Verify no recursion.
 	for( AActor* Loop=NewBase; Loop!=NULL; Loop=Loop->Base )

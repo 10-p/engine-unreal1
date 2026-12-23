@@ -1,11 +1,11 @@
 project(WebRTCDrv)
 
-# The UE1 WebRTC net driver (Emscripten/browser multiplayer). Its transport is the glue's ue_net_* ABI
-# (vendor/glue/ue_abi.h, a shim baked in at link time), not BSD sockets.
+# The WebRTC net driver (browser multiplayer, Emscripten only): its transport is the glue ABI
+# (vendor/glue), not BSD sockets.
 set(SRC_FILES
   "WebRTCDrv.cpp"
-  # The synthetic LAN that makes the stock "Find Local Servers" menu work over WebRTC. IpDrv's AUdpLink
-  # calls into it (one-way; see WebRTCLan.h), so this package's root is a PUBLIC include dir below.
+  # The synthetic LAN that lets the stock server browser work over WebRTC. IpDrv's AUdpLink calls
+  # into it (one-way; see WebRTCLan.h), so this package's root is a PUBLIC include dir below.
   "WebRTCLan.cpp"
 )
 
@@ -17,7 +17,7 @@ target_include_directories(${PROJECT_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/Inc
   PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/Src
-  ${CMAKE_SOURCE_DIR}/../vendor/glue
+  ${CMAKE_SOURCE_DIR}/../vendor/glue   # ue_abi.h
 )
 
 target_link_libraries(${PROJECT_NAME} Engine Core)

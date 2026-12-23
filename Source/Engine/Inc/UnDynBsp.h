@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnDynBsp.h: Unreal dynamic Bsp object support
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -18,12 +18,12 @@ class FMovingBrushTrackerBase
 public:
 	// Constructors/destructors.
 	virtual ~FMovingBrushTrackerBase() {};
-	
+
 	// Public operations:
-	virtual void Update( AActor *Actor ) = 0;
-	virtual void Flush( AActor *Actor ) = 0;
-	virtual int SurfIsDynamic( INT iSurf ) = 0;
-	virtual void Exit() = 0;
+	virtual void Update( AActor* Actor )=0;
+	virtual void Flush( AActor* Actor )=0;
+	virtual UBOOL SurfIsDynamic( INT iSurf )=0;
+	virtual void CountBytes( FArchive& Ar )=0;
 };
 ENGINE_API FMovingBrushTrackerBase* GNewBrushTracker( ULevel* Level );
 

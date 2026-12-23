@@ -1,9 +1,10 @@
 /*=============================================================================
 	UnCanvas.cpp: Unreal canvas rendering.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney
+	* 31/3/99 Updated revision history - Jack Porter
 =============================================================================*/
 
 #include "EnginePrivate.h"
@@ -13,6 +14,9 @@ Revision history:
 	UCanvas scaled sprites.
 -----------------------------------------------------------------------------*/
 
+//
+// Draw arbitrary aligned rectangle.
+//
 void UCanvas::DrawTile
 (
 	UTexture*		Texture,
@@ -54,14 +58,21 @@ void UCanvas::DrawTile
 
 	// Draw it.
 	FTextureInfo Info;
-	Texture->GetInfo( Info, Viewport->CurrentTime );
-	U *= Info.UScale; UL *= Info.UScale;
-	V *= Info.VScale; VL *= Info.VScale;
+	if( !GIsEditor )
+		Texture = Texture->Get( Viewport->CurrentTime );
+	PolyFlags |= Texture->PolyFlags & PF_Masked;
+	Texture->LockForDraw( Info, Viewport->CurrentTime, -1, Viewport->RenDev, PolyFlags );
+	FLOAT UF = Info.UScale * Info.USize / Texture->USize; U *= UF; UL *= UF;
+	FLOAT VF = Info.VScale * Info.VSize / Texture->VSize; V *= VF; VL *= VF;
 	Viewport->RenDev->DrawTile( Frame, Info, X, Y, XL, YL, U, V, UL, VL, SpanBuffer, Z, Color, Fog, PolyFlags );
+	Texture->Unlock( Info );
 
 	unguard;
 }
 
+//
+// Draw titling pattern.
+//
 void UCanvas::DrawPattern
 (
 	UTexture*		Texture,
@@ -108,227 +119,314 @@ void UCanvas::DrawIcon
 }
 
 /*-----------------------------------------------------------------------------
-	UCanvas text drawing.
+	Clip window.
 -----------------------------------------------------------------------------*/
 
-//
-// Calculate the length of a string built from a font, starting at a specified
-// position and counting up to the specified number of characters (-1 = infinite).
-//
-void UCanvas::StrLen
-(
-	UFont*		Font,
-	INT&		XL, 
-	INT&		YL, 
-	const char*	Text,
-	INT			iStart,
-	INT			NumChars
-)
+void UCanvas::SetClip( INT X, INT Y, INT XL, INT YL )
 {
-	guard(UCanvas::StrLen);
+	guard(UCanvas::SetClip);
 
-	XL = YL = 0;
-	for( const char* c=Text+iStart; *c && NumChars>0; c++,NumChars-- )
-	{
-		if( *c < Font->Characters.Num() )
-		{
-			XL += Font->Characters(*c).USize + SpaceX;
-			YL = ::Max(YL,Font->Characters(*c).VSize);
-		}
-	}
-	YL += SpaceY;
+	CurX  = 0;
+	CurY  = 0;
+	OrgX  = X;
+	OrgY  = Y;
+	ClipX = XL;
+	ClipY = YL;
 
 	unguard;
 }
+
+/*-----------------------------------------------------------------------------
+	UCanvas basic text functions.
+-----------------------------------------------------------------------------*/
+
+//
+// Draw a character.
+//
+static inline void DrawChar
+(
+	DWORD			Flags,
+	UCanvas*		Canvas,
+	FTextureInfo&	Info,
+	INT				X,
+	INT				Y,
+	INT				XL,
+	INT				YL,
+	INT				U, 
+	INT				V, 
+	INT				UL, 
+	INT				VL, 
+	FPlane			Color
+)
+{
+	guardSlow(DrawChar);
+
+	// Reject.
+	FSceneNode* Frame=Canvas->Frame;
+	if( !(Flags & PF_Invisible) && X+XL>0 && Y+YL>0 && X<Frame->X && Y<Frame->Y && XL>0 && YL>0 )
+	{
+		// Clip.
+		if( X<0 )
+			{INT C=X*UL/XL; U-=C; UL+=C; XL+=X; X=0;}
+		if( Y<0 )
+			{INT C=Y*VL/YL; V-=C; VL+=C; YL+=Y; Y=0;}
+		if( XL>Frame->X-X )
+			{UL+=(Frame->X-X-XL)*UL/XL; XL=Frame->X-X;}
+		if( YL>Frame->Y-Y )
+			{VL+=(Frame->Y-Y-YL)*VL/YL; YL=Frame->Y-Y;}
+
+		// Draw.
+		Frame->Viewport->RenDev->DrawTile( Frame, Info, X, Y, UL, VL, U, V, UL, VL, NULL, Canvas->Z, Color, FPlane(0,0,0,0), Flags );
+	}
+	unguardSlow;
+}
+
+//
+// Draw a string of characters.
+// - returns pixels drawn
+//
+static inline INT DrawString
+(
+	DWORD			Flags, 
+	UCanvas*		Canvas, 
+	UFont*			Font, 
+	INT				DrawX, 
+	INT				DrawY,
+	const TCHAR*	Text, 
+	FPlane			Color, 
+	UBOOL			bClip, 
+	UBOOL			bHandleApersand
+)
+{
+	guardSlow(DrawString);
+
+	// Font texture pages.
+	FTextureInfo Infos[5];
+	Infos[0].Texture=Infos[1].Texture=Infos[2].Texture=Infos[3].Texture=Infos[4].Texture=NULL;
+
+	// Draw all characters in string.
+	INT LineX = 0;
+	INT bDrawUnderline = 0;
+	INT UnderlineWidth = 0;
+	for( INT i=0; Text[i]; i++ )
+	{
+		INT bUnderlineNext = 0;
+		INT Ch = (TCHARU)Text[i];
+
+		// Handle ampersand underlining.
+		if( bHandleApersand )
+		{
+			if( bDrawUnderline )
+				Ch = (TCHARU)('_');
+			if( Text[i]=='&' )
+			{
+				if( !Text[i+1] )
+					break; 
+				if( Text[i+1]!='&' )
+				{
+					bUnderlineNext = 1;
+					Ch = (TCHARU)Text[i+1];
+				}
+			}
+		}
+
+		// Process character if it's valid.
+		INT NewPage = Ch / Font->CharactersPerPage;
+		UTexture* Tex;
+		if( NewPage<Font->Pages.Num() && (Tex=Font->Pages(NewPage).Texture)!=NULL )
+		{
+			INT        Index    = Ch - NewPage*Font->CharactersPerPage;
+			FFontPage& PageInfo = Font->Pages(NewPage);
+			if( Index<PageInfo.Characters.Num() )
+			{
+				// Get proper font page.
+				FTextureInfo& Info = Infos[Min<INT>( NewPage, 4 )];
+				if( Info.Texture!=Tex )
+				{
+					if( Info.Texture )
+						Info.Texture->Unlock( Info );
+					Tex->LockForDraw( Info, Canvas->Viewport->CurrentTime, 0, Canvas->Viewport->RenDev, Flags );
+				}
+				FFontCharacter& Char = PageInfo.Characters(Index);
+
+				// Compute character width.
+				INT CharWidth;
+				if( bDrawUnderline )
+					CharWidth = Min(UnderlineWidth, Char.USize);
+				else
+					CharWidth = Char.USize;
+
+				// Prepare for clipping.
+				INT X      = LineX + DrawX;
+				INT Y      = DrawY;
+				INT CU     = Char.StartU;
+				INT CV     = Char.StartV;
+				INT CUSize = CharWidth;
+				INT CVSize = Char.VSize;
+
+				// Draw if it passes clip test.
+				if
+				(	(!bClip)
+				||	(X+CUSize>0 && X<=Canvas->ClipX && Y+CVSize>0 && Y<=Canvas->ClipY) )
+				{
+					if( bClip )
+					{
+						if( X        < 0.f           ) { CU-=X; CUSize+=X; X=0;  }
+						if( Y        < 0.f           ) { CV-=Y; CVSize+=Y; Y=0;  }
+						if( X+CUSize > Canvas->ClipX ) { CUSize=(INT) (Canvas->ClipX-X); }
+						if( Y+CVSize > Canvas->ClipY ) { CVSize=(INT) (Canvas->ClipY-Y); } 
+					}
+					DrawChar( Flags, Canvas, Info, (INT) (Canvas->OrgX+X), (INT) (Canvas->OrgY+Y), CUSize, CVSize, CU, CV, CUSize, CVSize, Color );
+				}
+
+				// Update underline status.
+				if( bDrawUnderline )
+					CharWidth = UnderlineWidth;
+
+				if( !bUnderlineNext )
+					LineX += (INT) (CharWidth + Canvas->SpaceX);
+				else
+					UnderlineWidth = Char.USize;
+
+				bDrawUnderline = bUnderlineNext;
+			}
+		}
+	}
+
+	// Unlock font pages.
+	for( INT i=0; i<5; i++ )
+		if( Infos[i].Texture )
+			Infos[i].Texture->Unlock( Infos[i] );
+
+	return LineX;
+	unguardSlow;
+}
+
+//
+// Get a character's dimensions.
+//
+static inline void GetCharSize( UFont* Font, TCHAR InCh, INT& Width, INT& Height )
+{
+	guardSlow(GetCharSize);
+	Width = 0;
+	Height = 0;
+	INT Ch    = (TCHARU)InCh;
+	INT Page  = Ch / Font->CharactersPerPage;
+	INT Index = Ch - Page * Font->CharactersPerPage;
+	if( Page<Font->Pages.Num() && Index<Font->Pages(Page).Characters.Num() )
+	{
+		FFontCharacter& Char = Font->Pages(Page).Characters(Index);
+		Width = Char.USize;
+		Height = Char.VSize;
+	}
+	unguardSlow;
+}
+
+//
+// Compute size and optionally print text with word wrap.
+//!!For the next generation, redesign to ignore CurX,CurY.
+//
+void VARARGS UCanvas::WrappedPrint( ERenderStyle Style, INT& XL, INT& YL, UFont* Font, UBOOL Center, const TCHAR* Text )
+{
+	guard(UCanvas::WrappedPrint);
+	if( ClipX<0 || ClipY<0 )
+		return;
+	if( (Font==LargeFont || Font==BigFont) && appStricmp(UObject::GetLanguage(),TEXT("INT")) )
+		Font = MedFont;//BigFont;!!
+	check(Font);
+	FPlane DrawColor = Color.Plane();
+
+	// Generate flags.
+	DWORD PolyFlags
+	=	(PF_NoSmooth | PF_Masked | PF_RenderHint)
+	|(	(Style==STY_None       ) ? PF_Invisible
+	:	(Style==STY_Translucent) ? PF_Translucent
+	:	(Style==STY_Modulated  ) ? PF_Modulated
+	:	                           0);
+
+	// Process each word until the current line overflows.
+	XL = YL = 0;
+	do
+	{
+		INT iCleanWordEnd=0, iTestWord;
+		INT TestXL=(INT)CurX, CleanXL=0;
+		INT TestYL=0,    CleanYL=0;
+		UBOOL GotWord=0;
+		for( iTestWord=0; Text[iTestWord]!=0 && Text[iTestWord]!='\n'; )
+		{
+			INT ChW, ChH;
+			GetCharSize(Font, Text[iTestWord], ChW, ChH);
+			TestXL              += (INT) (ChW + SpaceX);
+			TestYL               = Max( TestYL, ChH + (INT)SpaceY );
+			if( TestXL>ClipX )
+				break;
+			iTestWord++;
+			UBOOL WordBreak = Text[iTestWord]==' ' || Text[iTestWord]=='\n' || Text[iTestWord]==0;
+			if( WordBreak || !GotWord )
+			{
+				iCleanWordEnd = iTestWord;
+				CleanXL       = TestXL;
+				CleanYL       = TestYL;
+				GotWord       = GotWord || WordBreak;
+			}
+		}
+		if( iCleanWordEnd==0 )
+			break;
+
+		// Sucessfully split this line, now draw it.
+		if( Style!=STY_None && OrgY+CurY<Frame->Y && OrgY+CurY+CleanYL>0 )
+		{
+			FString TextLine(Text);
+			INT LineX = Center ? (INT) (CurX+(ClipX-CleanXL)/2) : (INT) (CurX);
+			LineX += DrawString( PolyFlags, this, Font, LineX, (INT) CurY, *(TextLine.Left(iCleanWordEnd)), DrawColor, 0, 0 );
+			CurX = LineX;
+		}
+
+		// Update position.
+		CurX  = 0;
+		CurY += CleanYL;
+		YL   += CleanYL;
+		XL    = Max(XL,CleanXL);
+		Text += iCleanWordEnd;
+
+		// Skip whitespace after word wrap.
+		while( *Text==' ' )
+			Text++;
+	}
+	while( *Text );
+
+	unguardf(( TEXT("(%s)"), Text ));
+}
+
+/*-----------------------------------------------------------------------------
+	UCanvas derived text functions.
+-----------------------------------------------------------------------------*/
 
 //
 // Calculate the size of a string built from a font, word wrapped
 // to a specified region.
 //
-void UCanvas::WrappedStrLen
-(
-	UFont*		Font,
-	INT&		XL, 
-	INT&		YL, 
-	INT			MaxWidth, 
-	const char*	Text
-)
+void UCanvas::WrappedStrLenf( UFont* Font, INT& XL, INT& YL, const TCHAR* Fmt, ... )
 {
-	guard(UCanvas::WrappedStrLen);
-	check(Font);
+	TCHAR Text[4096];
+	GET_VARARGS( Text, ARRAY_COUNT(Text), Fmt );
 
-	int iLine=0;
-	int TestXL,TestYL;
-	XL = YL = 0;
-
-	// Process each output line.
-	while( Text[iLine] )
-	{
-		// Process each word until the current line overflows.
-		int iWord, iTestWord=iLine;
-		do
-		{
-			iWord = iTestWord;
-			if( !Text[iTestWord] )
-				break;
-			while( Text[iTestWord] && Text[iTestWord]!=' ' )
-				iTestWord++;
-			while( Text[iTestWord]==' ' )
-				iTestWord++;
-			StrLen( Font, TestXL, TestYL, Text, iLine, iTestWord-iLine );
-		} while( TestXL <= MaxWidth );
-		
-		if( iWord == iLine )
-		{
-			// The text didn't fit word-wrapped onto this line, so chop it.
-			int iTestWord = iLine;
-			do
-			{
-				iWord = iTestWord;
-				if( !Text[iTestWord] )
-					break;
-				iTestWord++;
-				StrLen( Font, TestXL, TestYL, Text, iLine, iTestWord-iLine );
-			} while( TestXL <= MaxWidth );
-			
-			// Word wrap failed because window is too small to hold a single character.
-			if( iWord == iLine )
-				return;
-		}
-
-		// Sucessfully split this line.
-		StrLen( Font, TestXL, TestYL, Text, iLine, iWord-iLine );
-		check(TestXL<=MaxWidth);
-		YL += TestYL;
-		if( TestXL > XL )
-			XL = TestXL;
-
-		// Go to the next line.
-		while( Text[iWord]==' ' )
-			iWord++;
-		
-		iLine = iWord;
-	}
-	unguard;
-}
-
-//
-// Font printing.
-//
-static inline void DrawChar( UCanvas* Canvas, FTextureInfo& Info, INT X, INT Y, INT XL, INT YL, INT U, INT V, INT UL, INT VL, FPlane Color )
-{
-	// Reject.
-	FSceneNode* Frame=Canvas->Frame;
-	if( X+XL<=0.0 || Y+YL<=0 || X>=Frame->FX || Y>=Frame->FY )
-		return;
-
-	// Clip.
-	if( X<0.f )
-		{FLOAT C=X*UL/XL; U-=C; UL+=C; XL+=X; X=0.f;}
-	if( Y<0.f )
-		{FLOAT C=Y*VL/YL; V-=C; VL+=C; YL+=Y; Y=0.f;}
-	if( XL>Frame->FX-X )
-		{UL+=(Frame->FX-X-XL)*UL/XL; XL=Frame->FX-X;}
-	if( YL>Frame->FY-Y )
-		{VL+=(Frame->FY-Y-YL)*VL/YL; YL=Frame->FY-Y;}
-
-	// Draw.
-	Frame->Viewport->RenDev->DrawTile( Frame, Info, X, Y, UL, VL, U, V, UL, VL, NULL, Canvas->Z, Color, FPlane(0,0,0,0), PF_NoSmooth | PF_Masked | PF_RenderHint );
-}
-void VARARGS UCanvas::Printf
-(
-	UFont*		Font,
-	INT			X,
-	INT			Y,
-	const char* Fmt,
-	...
-)
-{
-	char Text[4096];
-	GET_VARARGS( Text, Fmt );
-
-	guard(UCanvas::Printf);
-	check(Font);
-
-	FTextureInfo Info;
-	Font->GetInfo( Info, Viewport->CurrentTime );
-	FPlane DrawColor = Color.Plane();
-	for( BYTE* c=(BYTE*)&Text[0]; *c; c++ )
-	{
-		//const char* C=LocalizeGeneral("Copyright","Core");
-		//while( *C ) 
-		//	debugf("%i",*C);
-		FFontCharacter& Char = Font->Characters( *c );
-		DrawChar( this, Info, OrgX+X, OrgY+Y, Char.USize, Char.VSize, Char.StartU, Char.StartV, Char.USize, Char.VSize, DrawColor );
-		X += Char.USize + SpaceX;
-	}
+	guard(UCanvas::WrappedStrLenf);
+	WrappedPrint( STY_None, XL, YL, Font, 0, Text );
 	unguard;
 }
 
 //
 // Wrapped printf.
 //
-void VARARGS UCanvas::WrappedPrintf( UFont* Font, UBOOL Center, const char* Fmt, ... )
+void VARARGS UCanvas::WrappedPrintf( UFont* Font, UBOOL Center, const TCHAR* Fmt, ... )
 {
-	char Text[4096];
-	GET_VARARGS(Text,Fmt);
+	TCHAR Text[4096];
+	GET_VARARGS( Text, ARRAY_COUNT(Text), Fmt );
 
 	guard(UCanvas::WrappedPrintf);
-	check(Font);
-
-	int iLine=0;
-	int TestXL, TestYL;
-
-	// Process each output line.
-	while( Text[iLine] )
-	{
-		// Process each word until the current line overflows.
-		int iWord, iTestWord=iLine;
-		do
-		{
-			iWord = iTestWord;
-			if( !Text[iTestWord] )
-				break;
-			while( Text[iTestWord] && Text[iTestWord]!=' ' ) 
-				iTestWord++;
-			while( Text[iTestWord]==' ' )
-				iTestWord++;
-			StrLen( Font, TestXL, TestYL, Text, iLine, iTestWord-iLine );
-		} while( TestXL <= ClipX );
-
-		// If the text didn't fit word-wrapped onto this line, chop it.
-		if( iWord==iLine )
-		{
-			int iTestWord = iLine;
-			do
-			{
-				iWord = iTestWord;
-				if( !Text[iTestWord] )
-					break;
-				iTestWord++;
-				StrLen( Font, TestXL, TestYL, Text, iLine, iTestWord-iLine );
-			} while( TestXL <= ClipX );
-			if( iWord==iLine ) 
-			{
-				// Word wrap failed.
-				return;
-			}
-		}
-
-		// Sucessfully split this line, now draw it.
-		char Temp[256];
-		appStrcpy( Temp, &Text[iLine] );
-		Temp[iWord-iLine]=0;
-		StrLen( Font, TestXL, TestYL, Text, iLine, iWord-iLine );
-		check(TestXL<=ClipX);
-		Printf( Font, Center ? CurX+(ClipX-TestXL)/2 : CurX, CurY, "%s", Temp );
-		CurY += TestYL;
-
-		// Go to the next line.
-		while( Text[iWord]==' ' )
-			iWord++;
-		iLine = iWord;
-	}
+	INT XL=0, YL=0;
+	WrappedPrint( STY_Normal, XL, YL, Font, Center, Text );
 	unguard;
 }
 
@@ -347,37 +445,61 @@ void UCanvas::Update( FSceneNode* InFrame )
 	guard(UCanvas::Update);
 
 	// Call UnrealScript to reset.
-	ProcessEvent( FindFunctionChecked("Reset"), NULL );
+	eventReset();
 
 	// Copy size parameters from viewport.
 	Frame = InFrame;
-	X = ClipX = Frame->X;
-	Y = ClipY = Frame->Y;
+	ClipX = Frame->X;
+	X = (INT) ClipX;
+	ClipY = Frame->Y;
+	Y = (INT) ClipY;
 
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	UCanvas intrinsics.
+	UCanvas natives.
 -----------------------------------------------------------------------------*/
 
-void UCanvas::execDrawText( FFrame& Stack, BYTE*& Result )
+void UCanvas::execStrLen( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execStrLen);
+
+	P_GET_STR(InText);
+	P_GET_FLOAT_REF(XL);
+	P_GET_FLOAT_REF(YL);
+	P_FINISH;
+
+	INT XLi, YLi;
+	INT OldCurX, OldCurY;
+	OldCurX = (INT) CurX;
+	OldCurY = (INT) CurY;
+	CurX = 0;
+	CurY = 0;
+	WrappedStrLenf( Font, XLi, YLi, TEXT("%s"), *InText );
+	CurY = OldCurY;
+	CurX = OldCurX;
+	*XL = XLi;
+	*YL = YLi;
+
+	unguard;
+}
+IMPLEMENT_FUNCTION( UCanvas, 464, execStrLen );
+
+void UCanvas::execDrawText( FFrame& Stack, RESULT_DECL )
 {
 	guard(UCanvas::execDrawText);
-	P_GET_STRING(Text);
-	P_GET_UBOOL_OPT(CR,1);
+	P_GET_STR(InText);
+	P_GET_UBOOL_OPTX(CR,1);
 	P_FINISH;
 	if( !Font )
 	{
-		Stack.ScriptWarn( 0, "DrawText: No font" );
+		Stack.Logf( TEXT("DrawText: No font") );
 		return;
 	}
-
-	//debugf( "DrawText: '%s' %i", Text, CR );
+	INT XL=0, YL=0;
 	if( Style!=STY_None )
-		WrappedPrintf( Font, bCenter, "%s", Text );
-	INT XL, YL;
-	WrappedStrLen( Font, XL, YL, ClipX, Text );
+		WrappedPrint( (ERenderStyle)Style, XL, YL, Font, bCenter, *InText );
 	CurX += XL;
 	CurYL = Max(CurYL,(FLOAT)YL);
 	if( CR )
@@ -389,9 +511,9 @@ void UCanvas::execDrawText( FFrame& Stack, BYTE*& Result )
 
 	unguardexec;
 }
-AUTOREGISTER_INTRINSIC( UCanvas, 465, execDrawText );
+IMPLEMENT_FUNCTION( UCanvas, 465, execDrawText );
 
-void UCanvas::execDrawTile( FFrame& Stack, BYTE*& Result )
+void UCanvas::execDrawTile( FFrame& Stack, RESULT_DECL )
 {
 	guard(UCanvas::execDrawTile);
 	P_GET_OBJECT(UTexture,Tex);
@@ -404,15 +526,14 @@ void UCanvas::execDrawTile( FFrame& Stack, BYTE*& Result )
 	P_FINISH;
 	if( !Tex )
 	{
-		Stack.ScriptWarn( 0, "DrawTile: Missing Texture" );
+		Stack.Logf( TEXT("DrawTile: Missing Texture") );
 		return;
 	}
-	//debugf( "DrawTile: %s %f %f %f %f %f %f", Tex->GetPathName(), XL, YL, U0, V0, U1, V1 );
 	if( Style!=STY_None ) DrawTile
 	(
 		Tex,
 		OrgX+CurX,
-		OrgX+CurY,
+		OrgY+CurY,
 		XL,
 		YL,
 		U,
@@ -423,13 +544,314 @@ void UCanvas::execDrawTile( FFrame& Stack, BYTE*& Result )
 		Z,
 		Color.Plane(),
 		FPlane(0,0,0,0),
-		PF_TwoSided | (Style==STY_Masked ? PF_Masked : Style==STY_Translucent ? PF_Translucent : Style==STY_Modulated ? PF_Modulated : 0) | (bNoSmooth ? PF_NoSmooth : 0)
+		PF_TwoSided | (Style==STY_Translucent ? PF_Translucent : Style==STY_Modulated ? PF_Modulated : 0) | (bNoSmooth ? PF_NoSmooth : 0)
 	);
 	CurX += XL + SpaceX;
 	CurYL = Max(CurYL,YL);
 	unguardexec;
 }
-AUTOREGISTER_INTRINSIC( UCanvas, 466, execDrawTile );
+IMPLEMENT_FUNCTION( UCanvas, 466, execDrawTile );
+
+void UCanvas::execDrawActor( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execDrawActor);
+	P_GET_OBJECT(AActor, Actor);
+	P_GET_UBOOL(WireFrame);
+	P_GET_UBOOL_OPTX(ClearZ, 0);
+	P_FINISH;
+
+	INT OldRendMap;
+	OldRendMap = Viewport->Actor->RendMap;
+	if( WireFrame )
+		Viewport->Actor->RendMap = REN_Wire;
+	Actor->bHidden = 0;
+	if( ClearZ )
+		Viewport->RenDev->ClearZ( Frame );
+
+	// AutoFOV, overlay pass: v400 draws the first-person viewmodel when the HUD calls Canvas.DrawActor from
+	// eventRenderOverlays, reusing the world frame. URender::DrawWorld pins the actor's FovAngle to the base
+	// angle during eventRenderOverlays (where the weapon is placed), so the corrected angle it is projected
+	// with is recomputed here from the inputs UGameEngine::Draw used.
+	//
+	// Writing the angle and refreshing the frame is all the invalidation needed: every driver dirty-compares
+	// Viewport->Actor->FovAngle before rebuilding its projection. Not SetSceneNode(NULL): XOpenGLDrv and UTGLR
+	// dereference the frame without a check.
+	FLOAT SavedWeaponFov = Viewport->Actor->FovAngle;
+	FLOAT EffectiveFov   = ufrontEffectiveFov( GAutoFovFrameBase, Viewport->SizeX, Viewport->SizeY, 0 );
+	FLOAT WeaponFov      = ufrontWeaponFov( GAutoFovFrameBase, EffectiveFov );
+	UBOOL bWeaponFovPass = Abs( WeaponFov - SavedWeaponFov ) > 0.01f;
+
+	// The `[AutoFOV] weapon` line, which the E2E reads:
+	//   placeFov — the FOV script saw while it placed the weapon: the base, at every aspect.
+	//   drawFov  — the FOV the weapon is projected with: it widens with the viewport.
+	//   dist     — how far in front of the eye the weapon sits: the FOV-dependent part of Inventory.uc's
+	//              CalcDrawOffset, `(0.9/FOVAngle * PlayerViewOffset) >> ViewRotation + EyeHeight + WalkBob`,
+	//              with the last two terms subtracted so it does not move while landing or walking.
+	// Logged when the viewport or placeFov changes (an intro camera sweeps the FOV), so the last line for a
+	// size is the settled one.
+	{
+		static INT   LastX = -1, LastY = -1;
+		static FLOAT LastPlaceFov = -1.f;
+		if( Viewport->SizeX != LastX || Viewport->SizeY != LastY || Abs( SavedWeaponFov - LastPlaceFov ) > 0.5f )
+		{
+			LastX        = Viewport->SizeX;
+			LastY        = Viewport->SizeY;
+			LastPlaceFov = SavedWeaponFov;
+			FLOAT Dist = 0.f;
+			if( Actor )
+			{
+				APawn* Pawn = Viewport->Actor;
+				FVector Offset = Actor->Location - Pawn->Location;
+				Offset -= FVector( 0.f, 0.f, Pawn->EyeHeight );
+				Offset -= Pawn->WalkBob;
+				Dist = Offset.Size();
+			}
+			if( GUfrontLog )
+				debugf( NAME_Log, TEXT("[AutoFOV] weapon viewport=%ix%i placeFov=%f drawFov=%f dist=%f"),
+					Viewport->SizeX, Viewport->SizeY, SavedWeaponFov, WeaponFov, Dist );
+		}
+	}
+	if( bWeaponFovPass )
+	{
+		Viewport->Actor->FovAngle = WeaponFov;
+		Frame->ComputeRenderSize();
+	}
+
+	Render->DrawActor( Frame, Actor );
+
+	if( bWeaponFovPass )
+	{
+		Viewport->Actor->FovAngle = SavedWeaponFov;
+		Frame->ComputeRenderSize();
+	}
+	Actor->bHidden = 1;
+	Viewport->Actor->RendMap = OldRendMap;
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UCanvas, 467, execDrawActor );
+
+void UCanvas::execDrawClippedActor( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execDrawClippedActor);
+	P_GET_OBJECT(AActor, Actor);
+	P_GET_UBOOL(WireFrame);
+	P_GET_INT(X);
+	P_GET_INT(Y);
+	P_GET_INT(XB);
+	P_GET_INT(YB);
+	P_GET_UBOOL_OPTX(ClearZ, 0);
+	P_FINISH;
+	
+	INT OldX, OldY, OldXB, OldYB;
+	INT OldRendMap;
+
+	OldX = Frame->X;
+	OldY = Frame->Y;
+	OldXB = Frame->XB;
+	OldYB = Frame->YB;
+
+	Frame->X = X;
+	Frame->Y = Y;
+	Frame->XB = XB;
+	Frame->YB = YB;
+
+	FVector V(0,0,0);
+	FRotator R(0,0,0);
+
+	Frame->ComputeRenderCoords( V, R );
+	Frame->ComputeRenderSize();
+
+	OldRendMap = Viewport->Actor->RendMap;
+	if (WireFrame)
+		Viewport->Actor->RendMap = REN_Wire;
+	Actor->bHidden = 0;
+	if (ClearZ)
+		Viewport->RenDev->ClearZ(Frame);
+	Render->DrawActor(Frame, Actor);
+	Actor->bHidden = 1;
+	Viewport->Actor->RendMap = OldRendMap;
+	
+	Frame->X = OldX;
+	Frame->Y = OldY;
+	Frame->XB = OldXB;
+	Frame->YB = OldYB;
+	Frame->ComputeRenderSize();
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UCanvas, 471, execDrawClippedActor );
+
+void UCanvas::execDrawTileClipped( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execDrawTileClipped);
+	P_GET_OBJECT(UTexture,Tex);
+	P_GET_FLOAT(XL);
+	P_GET_FLOAT(YL);
+	P_GET_FLOAT(U);
+	P_GET_FLOAT(V);
+	P_GET_FLOAT(UL);
+	P_GET_FLOAT(VL);
+	P_FINISH;
+	if( !Tex )
+	{
+		Stack.Logf( TEXT("DrawTileClipped: Missing Texture") );
+		return;
+	}
+
+	// Clip to ClipX and ClipY
+	if( XL > 0 && YL > 0 )
+	{		
+		if( CurX<0 )
+			{FLOAT C=CurX*UL/XL; U-=C; UL+=C; XL+=CurX; CurX=0;}
+		if( CurY<0 )
+			{FLOAT C=CurY*VL/YL; V-=C; VL+=C; YL+=CurY; CurY=0;}
+		if( XL>ClipX-CurX )
+			{UL+=(ClipX-CurX-XL)*UL/XL; XL=ClipX-CurX;}
+		if( YL>ClipY-CurY )
+			{VL+=(ClipY-CurY-YL)*VL/YL; YL=ClipY-CurY;}
+	
+		if( Style!=STY_None ) 
+			DrawTile
+			(
+				Tex,
+				OrgX+CurX,
+				OrgY+CurY,
+				XL,
+				YL,
+				U,
+				V,
+				UL,
+				VL,
+				NULL,
+				Z,
+				Color.Plane(),
+				FPlane(0,0,0,0),
+				PF_TwoSided | (/*Style==STY_Masked ? PF_Masked :*/ Style==STY_Translucent ? PF_Translucent : Style==STY_Modulated ? PF_Modulated : 0) | (bNoSmooth ? PF_NoSmooth : 0)
+			);
+
+		CurX += XL + SpaceX;
+		CurYL = Max(CurYL,YL);
+	}
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UCanvas, 468, execDrawTileClipped );
+
+void UCanvas::execDrawTextClipped( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execDrawTextClipped);
+	P_GET_STR(InText);
+	P_GET_UBOOL_OPTX(CheckHotKey, 0);
+	P_FINISH;
+
+	if( !Font )
+	{
+		Stack.Logf( TEXT("DrawTextClipped: No font") );
+		return;
+	}
+
+	if( (Font==LargeFont || Font==BigFont) && appStricmp(UObject::GetLanguage(),TEXT("INT")) )
+		Font = MedFont;//BigFont;//!!
+	check(Font);
+
+	// Generate flags.
+	DWORD PolyFlags
+	=	(PF_NoSmooth | PF_Masked | PF_RenderHint)
+	|(	(Style==STY_None       ) ? PF_Invisible
+	:	(Style==STY_Translucent) ? PF_Translucent
+	:	(Style==STY_Modulated  ) ? PF_Modulated
+	:	                           0);
+
+	FPlane DrawColor = Color.Plane();
+	DrawString( PolyFlags, this, Font, (INT) CurX, (INT) CurY, *InText, DrawColor, 1, CheckHotKey );
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UCanvas, 469, execDrawTextClipped );
+
+void UCanvas::execTextSize( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execTextSize);
+	P_GET_STR(InText);
+	P_GET_FLOAT_REF(XL);
+	P_GET_FLOAT_REF(YL);
+	P_FINISH;
+
+	if( !Font )
+	{
+		Stack.Logf( TEXT("TextSize: No font") );
+		return;
+	}
+
+	INT XLi = 0;
+	INT YLi = 0;
+	INT W, H;
+
+	for( INT i=0; (*InText)[i]; i++)
+	{
+		GetCharSize( Font, (*InText)[i], W, H );
+		
+		XLi += W;
+		if(YLi < H)
+			YLi = H;	
+	}
+	
+	*XL = XLi;
+	*YL = YLi;
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UCanvas, 470, execTextSize );
+
+// execDrawPortal
+// Written by Andrew Scheidecker
+// Edited by Brandon Reinhart
+void UCanvas::execDrawPortal( FFrame& Stack, RESULT_DECL )
+{
+	guard(UCanvas::execDrawPortal);
+	P_GET_INT(X);
+	P_GET_INT(Y);
+	P_GET_INT(Width);
+	P_GET_INT(Height);
+	P_GET_OBJECT(AActor,CamActor);
+	P_GET_VECTOR(CamLocation);
+	P_GET_ROTATOR(CamRotation);
+	P_GET_INT_OPTX(FOV, 90);
+	P_GET_UBOOL_OPTX(ClearZ, 1);
+	P_FINISH;
+
+	FSceneNode* NewNode;
+	FScreenBounds Bounds;
+
+	FLOAT SavedFovAngle = Viewport->Actor->FovAngle;
+	Viewport->Actor->FovAngle = FOV;
+	NewNode = Render->CreateMasterFrame
+	(
+		Viewport,
+		CamLocation,
+		CamRotation,
+		&Bounds
+	);
+	check( NewNode );
+
+	NewNode->XB = X;
+	NewNode->YB = Y;
+	NewNode->X = Width;
+	NewNode->Y = Height;
+	NewNode->ComputeRenderSize();
+
+	if( ClearZ )
+		GRenderDevice->ClearZ( NewNode );
+
+	Render->DrawWorld( NewNode );
+	Render->FinishMasterFrame();
+
+	Viewport->Actor->FovAngle = SavedFovAngle;
+
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UCanvas, 480, execDrawPortal );
 
 IMPLEMENT_CLASS(UCanvas);
 

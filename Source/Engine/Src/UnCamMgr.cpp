@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnCamMgr.cpp: Unreal viewport manager, generic implementation.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -20,14 +20,8 @@ UClient::UClient()
 {
 	guard(UClient::UClient);
 
-	// Defaults.
-	ViewportX	= 320;
-	ViewportY	= 200;
-	Brightness	= 0.5;
-	MipFactor	= 1.0;
-
 	// Hook in.
-	UBitmap::Client = this;
+	UBitmap::__Client = this;//!!why?
 
 	unguard;
 }
@@ -39,27 +33,40 @@ void UClient::PostEditChange()
 	MipFactor = Clamp(MipFactor,-3.f,3.f);
 	unguard;
 }
-void UClient::InternalClassInitializer( UClass* Class )
+void UClient::StaticConstructor()
 {
-	guard(UClient::InternalClassInitializer);
-	if( appStricmp( Class->GetName(), "Client" )==0 )
-	{
-		new(Class,"ViewportX",			RF_Public)UIntProperty  (CPP_PROPERTY(ViewportX         ), "Client",  CPF_Config );
-		new(Class,"ViewportY",			RF_Public)UIntProperty  (CPP_PROPERTY(ViewportY         ), "Client",  CPF_Config );
-		new(Class,"MipFactor",			RF_Public)UFloatProperty(CPP_PROPERTY(MipFactor         ), "Client",  CPF_Config );
-		new(Class,"Brightness",			RF_Public)UFloatProperty(CPP_PROPERTY(Brightness        ), "Display", CPF_Config );
-		new(Class,"CaptureMouse",		RF_Public)UBoolProperty (CPP_PROPERTY(CaptureMouse      ), "Display", CPF_Config );
-		new(Class,"CurvedSurfaces",     RF_Public)UBoolProperty (CPP_PROPERTY(CurvedSurfaces    ), "Display", CPF_Config );
-		new(Class,"LowDetailTextures",  RF_Public)UBoolProperty (CPP_PROPERTY(LowDetailTextures ), "Display", CPF_Config );
-		new(Class,"ScreenFlashes",      RF_Public)UBoolProperty (CPP_PROPERTY(ScreenFlashes     ), "Display", CPF_Config );
-		new(Class,"NoLighting",         RF_Public)UBoolProperty (CPP_PROPERTY(NoLighting        ), "Display", CPF_Config );
-	}
+	guard(UClient::StaticConstructor);
+
+	UEnum* Details=new(GetClass(),TEXT("Details"))UEnum( NULL );
+	new(Details->Names)FName( TEXT("High")     );
+	new(Details->Names)FName( TEXT("Medium")   );
+	new(Details->Names)FName( TEXT("Low")      );
+	new(Details->Names)FName( TEXT("Ultra Low"));
+
+	new(GetClass(),TEXT("WindowedViewportX"),	RF_Public)UIntProperty  (CPP_PROPERTY(WindowedViewportX     ), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("WindowedViewportY"),	RF_Public)UIntProperty  (CPP_PROPERTY(WindowedViewportY     ), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("WindowedColorBits"),	RF_Public)UIntProperty  (CPP_PROPERTY(WindowedColorBits     ), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("FullscreenViewportX"),	RF_Public)UIntProperty  (CPP_PROPERTY(FullscreenViewportX   ), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("FullscreenViewportY"),	RF_Public)UIntProperty  (CPP_PROPERTY(FullscreenViewportY	), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("FullscreenColorBits"),	RF_Public)UIntProperty  (CPP_PROPERTY(FullscreenColorBits	), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("MipFactor"),			RF_Public)UFloatProperty(CPP_PROPERTY(MipFactor				), TEXT("Client"),  CPF_Config );
+	new(GetClass(),TEXT("Brightness"),			RF_Public)UFloatProperty(CPP_PROPERTY(Brightness			), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("CaptureMouse"),		RF_Public)UBoolProperty (CPP_PROPERTY(CaptureMouse			), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("CurvedSurfaces"),		RF_Public)UBoolProperty (CPP_PROPERTY(CurvedSurfaces		), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("TextureDetail"),		RF_Public)UByteProperty (CPP_PROPERTY(TextureLODSet[1]		), TEXT("Display"), CPF_Config, Details );
+	new(GetClass(),TEXT("SkinDetail"),			RF_Public)UByteProperty (CPP_PROPERTY(TextureLODSet[2]		), TEXT("Display"), CPF_Config, Details );
+	new(GetClass(),TEXT("ScreenFlashes"),		RF_Public)UBoolProperty (CPP_PROPERTY(ScreenFlashes			), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("NoLighting"),			RF_Public)UBoolProperty (CPP_PROPERTY(NoLighting			), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("MinDesiredFrameRate"),	RF_Public)UFloatProperty(CPP_PROPERTY(MinDesiredFrameRate	), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("Decals"),				RF_Public)UBoolProperty (CPP_PROPERTY(Decals				), TEXT("Display"), CPF_Config );
+	new(GetClass(),TEXT("NoDynamicLights"),		RF_Public)UBoolProperty (CPP_PROPERTY(NoDynamicLights		), TEXT("Display"), CPF_Config );
+
 	unguard;
 }
 void UClient::Destroy()
 {
 	guard(UClient::Destroy);
-	UBitmap::Client = NULL;
+	UBitmap::__Client = NULL;
 	Super::Destroy();
 	unguard;
 }
@@ -67,16 +74,17 @@ void UClient::Destroy()
 //
 // Command line.
 //
-UBOOL UClient::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UClient::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UClient::Exec);
-	if( ParseCommand(&Cmd,"BRIGHTNESS") )
+	if( ParseCommand(&Cmd,TEXT("BRIGHTNESS")) )
 	{
 		if( (Brightness+=0.1) >= 1.0 )
 			Brightness = 0;
-		Engine->Flush();
+		Engine->Flush(1);
 		SaveConfig();
-		Out->Logf( NAME_Log, "Brightness level %i/10", (int)(Brightness*10.0)+1 );
+		if( Viewports.Num() && Viewports(0)->Actor )//!!ugly
+			Viewports(0)->Actor->eventClientMessage( *FString::Printf(TEXT("Brightness level %i/10"), (INT)(Brightness*10+1)), NAME_None, 0 );
 		return 1;
 	}
 	else return 0;
@@ -96,13 +104,13 @@ void UClient::Init( UEngine* InEngine )
 //
 // Flush.
 //
-void UClient::Flush()
+void UClient::Flush( UBOOL AllowPrecache )
 {
 	guard(UClient::Flush);
 
 	for( INT i=0; i<Viewports.Num(); i++ )
 		if( Viewports(i)->RenDev )
-			Viewports(i)->RenDev->Flush();
+			Viewports(i)->RenDev->Flush(AllowPrecache);
 
 	unguard;
 }
@@ -113,7 +121,7 @@ void UClient::Flush()
 void UClient::Serialize( FArchive& Ar )
 {
 	guard(UClient::Serialize);
-	UObject::Serialize( Ar );
+	Super::Serialize( Ar );
 
 	// Only serialize objects, since this can't be loaded or saved.
 	Ar << Viewports;

@@ -1,10 +1,85 @@
 /*=============================================================================
 	UnTemplate.h: Unreal templates.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
+
+/*-----------------------------------------------------------------------------
+	Type information.
+-----------------------------------------------------------------------------*/
+
+//
+// Type information for initialization.
+//
+template <class T> struct TTypeInfoBase
+{
+public:
+	typedef const T& ConstInitType;
+	static UBOOL NeedsDestructor() {return 1;}
+	static UBOOL DefinitelyNeedsDestructor() {return 0;}
+	static const T& ToInit( const T& In ) {return In;}
+};
+template <class T> struct TTypeInfo : public TTypeInfoBase<T>
+{
+};
+
+template <> struct TTypeInfo<BYTE> : public TTypeInfoBase<BYTE>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<SBYTE> : public TTypeInfoBase<SBYTE>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<ANSICHAR> : public TTypeInfoBase<ANSICHAR>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<INT> : public TTypeInfoBase<INT>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<DWORD> : public TTypeInfoBase<DWORD>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<_WORD> : public TTypeInfoBase<_WORD>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<SWORD> : public TTypeInfoBase<SWORD>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<QWORD> : public TTypeInfoBase<QWORD>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<SQWORD> : public TTypeInfoBase<SQWORD>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<FName> : public TTypeInfoBase<FName>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
+template <> struct TTypeInfo<UObject*> : public TTypeInfoBase<UObject*>
+{
+public:
+	static UBOOL NeedsDestructor() {return 0;}
+};
 
 /*-----------------------------------------------------------------------------
 	Standard templates.
@@ -48,35 +123,43 @@ template< class T > T Lerp( T& A, T& B, FLOAT Alpha )
 {
 	return A + Alpha * (B-A);
 }
-
-/*----------------------------------------------------------------------------
-	Byte-swapping and endianness.
-----------------------------------------------------------------------------*/
-
-inline _WORD LittleEndian( const _WORD Val )
+inline DWORD GetTypeHash( const BYTE A )
 {
-	return INTEL_ORDER16( Val );
+	return A;
 }
-
-inline SWORD LittleEndian( const SWORD Val )
+inline DWORD GetTypeHash( const SBYTE A )
 {
-	return INTEL_ORDER16( Val );
+	return A;
 }
-
-inline DWORD LittleEndian( const DWORD Val )
+inline DWORD GetTypeHash( const _WORD A )
 {
-	return INTEL_ORDER32( Val );
+	return A;
 }
-
-inline INT LittleEndian( const INT Val )
+inline DWORD GetTypeHash( const SWORD A )
 {
-	return INTEL_ORDER32( Val );
+	return A;
 }
-
-template< class T > void LittleEndianRef( T& Val )
+inline DWORD GetTypeHash( const INT A )
 {
-	Val = LittleEndian( Val );
+	return A;
 }
+inline DWORD GetTypeHash( const DWORD A )
+{
+	return A;
+}
+inline DWORD GetTypeHash( const QWORD A )
+{
+	return (DWORD)A+((DWORD)(A>>32) * 23);
+}
+inline DWORD GetTypeHash( const SQWORD A )
+{
+	return (DWORD)A+((DWORD)(A>>32) * 23);
+}
+inline DWORD GetTypeHash( const TCHAR* S )
+{
+	return appStrihash(S);
+}
+#define ExchangeB(A,B) {UBOOL T=A; A=B; B=T;}
 
 /*----------------------------------------------------------------------------
 	Standard macros.
@@ -89,6 +172,13 @@ template< class T > void LittleEndianRef( T& Val )
 // Offset of a struct member.
 #define STRUCT_OFFSET( struc, member ) \
 	( (INT)(PTRINT)&((struc*)NULL)->member )
+
+/*-----------------------------------------------------------------------------
+	Allocators.
+-----------------------------------------------------------------------------*/
+
+template <class T> class TAllocator
+{};
 
 /*-----------------------------------------------------------------------------
 	Dynamic array template.
@@ -104,10 +194,131 @@ public:
 	{
 		return Data;
 	}
-	void Remove( INT Index, INT Count, INT ElementSize );
+	const void* GetData() const
+	{
+		return Data;
+	}
+	UBOOL IsValidIndex( INT i ) const
+	{
+		return i>=0 && i<ArrayNum;
+	}
+	INT Num() const
+	{
+		checkSlow(ArrayNum>=0);
+		checkSlow(ArrayMax>=ArrayNum);
+		return ArrayNum;
+	}
+	void InsertZeroed( INT Index, INT Count, INT ElementSize )
+	{
+		guardSlow(FArray::InsertZeroed);
+		Insert( Index, Count, ElementSize );
+		appMemzero( (BYTE*)Data+Index*ElementSize, Count*ElementSize );
+		unguardSlow;
+	}
+	void Insert( INT Index, INT Count, INT ElementSize )
+	{
+		guardSlow(FArray::Insert);
+		checkSlow(Count>=0);
+		checkSlow(ArrayNum>=0);
+		checkSlow(ArrayMax>=ArrayNum);
+		checkSlow(Index>=0);
+		checkSlow(Index<=ArrayNum);
 
-	void Realloc( INT ElementSize );
+		INT OldNum = ArrayNum;
+		if( (ArrayNum+=Count)>ArrayMax )
+		{
+#ifdef PLATFORM_LOW_MEMORY
+			// Conservative growth for low memory platforms
+			ArrayMax = ArrayNum + ArrayNum/8 + 8;
+#else
+			ArrayMax = ArrayNum + 3*ArrayNum/8 + 32;
+#endif
+			Realloc( ElementSize );
+		}
+		appMemmove
+		(
+			(BYTE*)Data + (Index+Count )*ElementSize,
+			(BYTE*)Data + (Index       )*ElementSize,
+			              (OldNum-Index)*ElementSize
+		);
+
+		unguardSlow;
+	}
+	INT Add( INT Count, INT ElementSize )
+	{
+		guardSlow(FArray::Add);
+		checkSlow(Count>=0);
+		checkSlow(ArrayNum>=0);
+		checkSlow(ArrayMax>=ArrayNum);
+
+		INT Index = ArrayNum;
+		if( (ArrayNum+=Count)>ArrayMax )
+		{
+#ifdef PLATFORM_LOW_MEMORY
+			// Conservative growth for low memory platforms
+			ArrayMax = ArrayNum + ArrayNum/8 + 8;
+#else
+			ArrayMax = ArrayNum + 3*ArrayNum/8 + 32;
+#endif
+			Realloc( ElementSize );
+		}
+
+		return Index;
+		unguardSlow;
+	}
+	INT AddZeroed( INT ElementSize, INT n=1 )
+	{
+		guardSlow(FArray::AddZeroed);
+		INT Index = Add( n, ElementSize );
+		appMemzero( (BYTE*)Data+Index*ElementSize, n*ElementSize );
+		return Index;
+		unguardSlow;
+	}
+	void Shrink( INT ElementSize )
+	{
+		guardSlow(FArray::Shrink);
+		checkSlow(ArrayNum>=0);
+		checkSlow(ArrayMax>=ArrayNum);
+		if( ArrayMax != ArrayNum )
+		{
+			ArrayMax = ArrayNum;
+			Realloc( ElementSize );
+		}
+		unguardSlow;
+	}
+	void Empty( INT ElementSize, INT Slack=0 )
+	{
+		guardSlow(FArray::Empty);
+		ArrayNum = 0;
+		ArrayMax = Slack;
+		Realloc( ElementSize );
+		unguardSlow;
+	}
+	FArray()
+	:	ArrayNum( 0 )
+	,	ArrayMax( 0 )
+	,	Data	( NULL )
+	{}
+	FArray( ENoInit )
+	{}
+	~FArray()
+	{
+		guardSlow(FArray::~FArray);
+		if( Data )
+			appFree( Data );
+		Data = NULL;
+		ArrayNum = ArrayMax = 0;
+		unguardSlow;
+	}
+	void CountBytes( FArchive& Ar, INT ElementSize )
+	{
+		guardSlow(FArray::CountBytes);
+		Ar.CountBytes( ArrayNum*ElementSize, ArrayMax*ElementSize );
+		unguardSlow;
+	}
+	void Remove( INT Index, INT Count, INT ElementSize );
 protected:
+	void Realloc( INT ElementSize );
 	FArray( INT InNum, INT ElementSize )
 	:	ArrayNum( InNum )
 	,	ArrayMax( InNum )
@@ -115,15 +326,7 @@ protected:
 	{
 		Realloc( ElementSize );
 	}
-	FArray( ENoInit )
-	{}
-	~FArray()
-	{
-		if( Data )
-			appFree( Data );
-	}
 	void* Data;
-public:
 	INT	  ArrayNum;
 	INT	  ArrayMax;
 };
@@ -134,108 +337,91 @@ public:
 template< class T > class TArray : public FArray
 {
 public:
-	TArray( INT InNum=0 )
+	typedef T ElementType;
+	TArray()
+	:	FArray()
+	{}
+	TArray( INT InNum )
 	:	FArray( InNum, sizeof(T) )
 	{}
 	TArray( const TArray& Other )
 	:	FArray( Other.ArrayNum, sizeof(T) )
 	{
 		guardSlow(TArray::copyctor);
-		ArrayNum=0;
-		for( INT i=0; i<Other.ArrayNum; i++ )
-			new(*this)T(Other(i));
+		if( TTypeInfo<T>::NeedsDestructor() )
+		{
+			ArrayNum=0;
+			for( INT i=0; i<Other.ArrayNum; i++ )
+				new(*this)T(Other(i));
+		}
+		else if( sizeof(T)!=1 )
+		{
+			for( INT i=0; i<ArrayNum; i++ )
+				(*this)(i) = Other(i);
+		}
+		else
+		{
+			appMemcpy( &(*this)(0), &Other(0), ArrayNum * sizeof(T) );
+		}
 		unguardSlow;
 	}
 	TArray( ENoInit )
 	: FArray( E_NoInit )
 	{}
-	TArray& operator=( const TArray& Other )
-	{
-		guardSlow(TArray::operator=);
-		if( this != &Other )
-		{
-			ArrayNum = 0;
-			ArrayMax = Other.ArrayNum;
-			Realloc( sizeof(T) );
-			for( INT i=0; i<Other.ArrayNum; i++ )
-				new(*this)T(Other(i));
-		}
-		return *this;
-		unguardSlow;
-	}
 	~TArray()
 	{
+		checkSlow(ArrayNum>=0);
+		checkSlow(ArrayMax>=ArrayNum);
 		Remove( 0, ArrayNum );
 	}
-    T& operator()( int i )
+    T& operator()( INT i )
 	{
-		guardSlow(TArray::());
+		guardSlow(TArray::operator());
+		checkSlow(i>=0);
+		checkSlow(i<=ArrayNum);
+		checkSlow(ArrayMax>=ArrayNum);
 		return ((T*)Data)[i];
 		unguardSlow;
 	}
-	const T& operator()( int i ) const
+	const T& operator()( INT i ) const
 	{
+		guardSlow(TArray::operator());
+		checkSlow(i>=0);
+		checkSlow(i<=ArrayNum);
+		checkSlow(ArrayMax>=ArrayNum);
 		return ((T*)Data)[i];
+		unguardSlow;
 	}
-	INT Num() const
+	T Pop()
 	{
-		return ArrayNum;
+		guardSlow(TArray::Pop);
+		check(ArrayNum>0);
+		checkSlow(ArrayMax>=ArrayNum);
+		T Result = ((T*)Data)[ArrayNum-1];
+		Remove( ArrayNum-1 );
+		return Result;
+		unguardSlow;
 	}
-	UBOOL IsValidIndex( int i ) const
+	T& Last( INT c=0 )
 	{
-		return i>=0 && i<ArrayNum;
+		guardSlow(TArray::Last);
+		check(c<ArrayNum);
+		checkSlow(ArrayMax>=ArrayNum);
+		return ((T*)Data)[ArrayNum-c-1];
+		unguardSlow;
 	}
-	void Empty()
+	const T& Last( INT c=0 ) const
 	{
-		guardSlow(TArray::Empty);
-		Remove( 0, ArrayNum );
+		guardSlow(TArray::Last);
+		checkSlow(c<ArrayNum);
+		checkSlow(ArrayMax>=ArrayNum);
+		return ((T*)Data)[ArrayNum-c-1];
 		unguardSlow;
 	}
 	void Shrink()
 	{
 		guardSlow(TArray::Shrink);
-		if( ArrayMax != ArrayNum )
-		{
-			ArrayMax = ArrayNum;
-			Realloc( sizeof(T) );
-		}
-		unguardSlow;
-	}
-	INT AddItem( const T& Item )
-	{
-		guardSlow(TArray::AddItem);
-		INT Index=Add();
-		(*this)(Index)=Item;
-		return Index;
-		unguardSlow;
-	}
-	INT Add( INT n=1 )
-	{
-		guardSlow(TArray::Add);
-		INT Index=ArrayNum;
-		if( (ArrayNum+=n)>ArrayMax )
-		{
-			ArrayMax = ArrayNum + ArrayNum/4 + 32;
-			Realloc( sizeof(T) );
-		}
-		return Index;
-		unguardSlow;
-	}
-	INT AddZeroed( INT n=1 )
-	{
-		guardSlow(TArray::AddZeroed);
-		INT Index = Add(n);
-		appMemset( &(*this)(Index), 0, n*sizeof(T) );
-		return Index;
-		unguardSlow;
-	}
-	INT AddUniqueItem( const T& Item )
-	{
-		guardSlow(TArray::AddUniqueItem);
-		for( INT Index=0; Index<ArrayNum; Index++ )
-			if( (*this)(Index)==Item )
-				return Index;
-		return AddItem( Item );
+		FArray::Shrink( sizeof(T) );
 		unguardSlow;
 	}
 	UBOOL FindItem( const T& Item, INT& Index ) const
@@ -247,7 +433,139 @@ public:
 		return 0;
 		unguardSlow;
 	}
-	inline INT RemoveItem( const T& Item )
+	INT FindItemIndex( const T& Item ) const
+	{
+		guardSlow(TArray::FindItemIndex);
+		for( INT Index=0; Index<ArrayNum; Index++ )
+			if( (*this)(Index)==Item )
+				return Index;
+		return INDEX_NONE;
+		unguardSlow;
+	}
+	friend FArchive& operator<<( FArchive& Ar, TArray& A )
+	{
+		guard(TArray<<);
+		A.CountBytes( Ar );
+		if( sizeof(T)==1 )
+		{
+			// Serialize simple bytes which require no construction or destruction.
+			Ar << AR_INDEX(A.ArrayNum);
+			if( Ar.IsLoading() )
+			{
+				A.ArrayMax = A.ArrayNum;
+				A.Realloc( sizeof(T) );
+			}
+			Ar.Serialize( &A(0), A.Num() );
+		}
+		else if( Ar.IsLoading() )
+		{
+			// Load array.
+			INT NewNum;
+			Ar << AR_INDEX(NewNum);
+			A.Empty( NewNum );
+			for( INT i=0; i<NewNum; i++ )
+				Ar << *new(A)T;
+		}
+		else
+		{
+			// Save array.
+			Ar << AR_INDEX(A.ArrayNum);
+			for( INT i=0; i<A.ArrayNum; i++ )
+				Ar << A( i );
+		}
+		return Ar;
+		unguard;
+	}
+	void CountBytes( FArchive& Ar )
+	{
+		guardSlow(TArray::CountBytes);
+		FArray::CountBytes( Ar, sizeof(T) );
+		unguardSlow;
+	}
+
+	// Add, Insert, Remove, Empty interface.
+	INT Add( INT n=1 )
+	{
+		guardSlow(TArray::Add);
+		checkSlow(!TTypeInfo<T>::DefinitelyNeedsDestructor());
+		return FArray::Add( n, sizeof(T) );
+		unguardSlow;
+	}
+	void Insert( INT Index, INT Count=1 )
+	{
+		guardSlow(TArray::Insert);
+		checkSlow(!TTypeInfo<T>::DefinitelyNeedsDestructor());
+		FArray::Insert( Index, Count, sizeof(T) );
+		unguardSlow;
+	}
+	void InsertZeroed( INT Index, INT Count=1 )
+	{
+		guardSlow(TArray::InsertZeroed);
+		checkSlow(!TTypeInfo<T>::DefinitelyNeedsDestructor());
+		FArray::InsertZeroed( Index, Count, sizeof(T) );
+		unguardSlow;
+	}
+	void Remove( INT Index, INT Count=1 )
+	{
+		guardSlow(TArray::Remove);
+		check(Index>=0);
+		check(Index<=ArrayNum);
+		check(Index+Count<=ArrayNum);
+		if( TTypeInfo<T>::NeedsDestructor() )
+			for( INT i=Index; i<Index+Count; i++ )
+				(&(*this)(i))->~T();
+		FArray::Remove( Index, Count, sizeof(T) );
+		unguardSlow;
+	}
+	void Empty( INT Slack=0 )
+	{
+		guardSlow(TArray::Empty);
+		if( TTypeInfo<T>::NeedsDestructor() )
+			for( INT i=0; i<ArrayNum; i++ )
+				(&(*this)(i))->~T();
+		FArray::Empty( sizeof(T), Slack );
+		unguardSlow;
+	}
+
+	// Functions dependent on Add, Remove.
+	TArray& operator=( const TArray& Other )
+	{
+		guardSlow(TArray::operator=);
+		if( this != &Other )
+		{
+			Empty( Other.ArrayNum );
+			for( INT i=0; i<Other.ArrayNum; i++ )
+				new( *this )T( Other(i) );
+		}
+		return *this;
+		unguardSlow;
+	}
+	INT AddItem( const T& Item )
+	{
+		guardSlow(TArray::AddItem);
+		checkSlow(!TTypeInfo<T>::DefinitelyNeedsDestructor());
+		INT Index=Add();
+		(*this)(Index)=Item;
+		return Index;
+		unguardSlow;
+	}
+	INT AddZeroed( INT n=1 )
+	{
+		guardSlow(TArray::AddZeroed);
+		return FArray::AddZeroed( sizeof(T), n );
+		unguardSlow;
+	}
+	INT AddUniqueItem( const T& Item )
+	{
+		guardSlow(TArray::AddUniqueItem);
+		checkSlow(!TTypeInfo<T>::DefinitelyNeedsDestructor());
+		for( INT Index=0; Index<ArrayNum; Index++ )
+			if( (*this)(Index)==Item )
+				return Index;
+		return AddItem( Item );
+		unguardSlow;
+	}
+	INT RemoveItem( const T& Item )
 	{
 		guardSlow(TArray::RemoveItem);
 		INT OriginalNum=ArrayNum;
@@ -257,28 +575,378 @@ public:
 		return OriginalNum - ArrayNum;
 		unguardSlow;
 	}
-	void Remove( int Index, int Count=1 );
-	template< class U >
-	friend	inline FArchive& operator<<(FArchive& Ar, TArray<U>& A);
-	void SetNum( INT NewSize )
+
+	// Iterator.
+	class TIterator
 	{
-		guardSlow(TArray::SetNum);
-		if( ArrayNum!=NewSize || ArrayMax!=NewSize )
-		{
-			ArrayNum = ArrayMax = NewSize;
-			Realloc( sizeof(T) );
-		}
-		unguardSlow;
-	}
+	public:
+		TIterator( TArray<T>& InArray ) : Array(InArray), Index(-1) { ++*this;      }
+		void operator++()      { ++Index;                                           }
+		void RemoveCurrent()   { Array.Remove(Index--); }
+		INT GetIndex()   const { return Index;                                      }
+		operator UBOOL() const { return Index < Array.Num();                        }
+		T& operator*()   const { return Array(Index);                               }
+		T* operator->()  const { return &Array(Index);                              }
+		T& GetCurrent()  const { return Array( Index );                             }
+		T& GetPrev()     const { return Array( Index ? Index-1 : Array.Num()-1 );   }
+		T& GetNext()     const { return Array( Index<Array.Num()-1 ? Index+1 : 0 ); }
+	private:
+		TArray<T>& Array;
+		INT Index;
+	};
 };
 
+//
+// Array operator news.
+//
 template <class T> void* operator new( size_t Size, TArray<T>& Array )
+{
+	guardSlow(TArray::operator new);
+	INT Index = Array.FArray::Add(1,sizeof(T));
+	return &Array(Index);
+	unguardSlow;
+}
+template <class T> void* operator new( size_t Size, TArray<T>& Array, INT Index )
+{
+	guardSlow(TArray::operator new);
+	Array.FArray::Insert(Index,1,sizeof(T));
+	return &Array(Index);
+	unguardSlow;
+}
+
+//
+// Array exchanger.
+//
+template <class T> inline void ExchangeArray( TArray<T>& A, TArray<T>& B )
+{
+	guardSlow(ExchangeTArray);
+	appMemswap( &A, &B, sizeof(FArray) );
+	unguardSlow;
+}
+
+/*-----------------------------------------------------------------------------
+	Transactional array.
+-----------------------------------------------------------------------------*/
+
+template< class T > class TTransArray : public TArray<T>
+{
+public:
+	// Constructors.
+	TTransArray( UObject* InOwner, INT InNum=0 )
+	:	TArray<T>( InNum )
+	,	Owner( InOwner )
+	{
+		checkSlow(Owner);
+	}
+	TTransArray( UObject* InOwner, const TArray<T>& Other )
+	:	TArray<T>( Other )
+	,	Owner( InOwner )
+	{
+		checkSlow(Owner);
+	}
+	TTransArray& operator=( const TTransArray& Other )
+	{
+		operator=( (const TArray<T>&)Other );
+		return *this;
+	}
+
+	// Add, Insert, Remove, Empty interface.
+	INT Add( INT Count=1 )
+	{
+		guardSlow(TTransArray::Add);
+		INT Index = TArray<T>::Add( Count );
+		if( GUndo )
+			GUndo->SaveArray( Owner, this, Index, Count, 1, sizeof(T), SerializeItem, DestructItem );
+		return Index;
+		unguardSlow;
+	}
+	void Insert( INT Index, INT Count=1 )
+	{
+		guardSlow(TTransArray::InsertZeroed);
+		FArray::Insert( Index, Count, sizeof(T) );
+		if( GUndo )
+			GUndo->SaveArray( Owner, this, Index, Count, 1, sizeof(T), SerializeItem, DestructItem );
+		unguardSlow;
+	}
+	void Remove( INT Index, INT Count=1 )
+	{
+		guardSlow(TTransArray::Remove);
+		if( GUndo )
+			GUndo->SaveArray( Owner, this, Index, Count, -1, sizeof(T), SerializeItem, DestructItem );
+		TArray<T>::Remove( Index, Count );
+		unguardSlow;
+	}
+	void Empty( INT Slack=0 )
+	{
+		guardSlow(TTransArray::Empty);
+		if( GUndo )
+			GUndo->SaveArray( Owner, this, 0, this->ArrayNum, -1, sizeof(T), SerializeItem, DestructItem );
+		TArray<T>::Empty( Slack );
+		unguardSlow;
+	}
+
+	// Functions dependent on Add, Remove.
+	TTransArray& operator=( const TArray<T>& Other )
+	{
+		guardSlow(TTransArray::operator=);
+		if( this != &Other )
+		{
+			Empty( Other.Num() );
+			for( INT i=0; i<Other.Num(); i++ )
+				new( *this )T( Other(i) );
+		}
+		return *this;
+		unguardSlow;
+	}
+	INT AddItem( const T& Item )
+	{
+		guardSlow(TTransArray::AddItem);
+		INT Index=Add();
+		(*this)(Index)=Item;
+		return Index;
+		unguardSlow;
+	}
+	INT AddZeroed( INT n=1 )
+	{
+		guardSlow(TTransArray::AddZeroed);
+		INT Index = Add(n);
+		appMemzero( &(*this)(Index), n*sizeof(T) );
+		return Index;
+		unguardSlow;
+	}
+	INT AddUniqueItem( const T& Item )
+	{
+		guardSlow(TTransArray::AddUniqueItem);
+		for( INT Index=0; Index<this->ArrayNum; Index++ )
+			if( (*this)(Index)==Item )
+				return Index;
+		return AddItem( Item );
+		unguardSlow;
+	}
+	INT RemoveItem( const T& Item )
+	{
+		guardSlow(TTransArray::RemoveItem);
+		INT OriginalNum=this->ArrayNum;
+		for( INT Index=0; Index<this->ArrayNum; Index++ )
+			if( (*this)(Index)==Item )
+				Remove( Index-- );
+		return OriginalNum - this->ArrayNum;
+		unguardSlow;
+	}
+
+	// TTransArray interface.
+	UObject* GetOwner()
+	{
+		return Owner;
+	}
+	void ModifyItem( INT Index )
+	{
+		guardSlow(TTransArray::ModifyItem);
+		if( GUndo )
+			GUndo->SaveArray( Owner, this, Index, 1, 0, sizeof(T), SerializeItem, DestructItem );
+		unguardSlow;
+	}
+	void ModifyAllItems()
+	{
+		guardSlow(TTransArray::ModifyAllItems);
+		if( GUndo )
+			GUndo->SaveArray( Owner, this, 0, this->Num(), 0, sizeof(T), SerializeItem, DestructItem );
+		unguardSlow;
+	}
+	friend FArchive& operator<<( FArchive& Ar, TTransArray& A )
+	{
+		guard(TTransArray<<);
+		if( !Ar.IsTrans() )
+			Ar << (TArray<T>&)A;
+		return Ar;
+		unguard;
+	}
+protected:
+	static void SerializeItem( FArchive& Ar, void* TPtr )
+	{
+		guardSlow(TArray::SerializeItem);
+		Ar << *(T*)TPtr;
+		unguardSlow;
+	}
+	static void DestructItem( void* TPtr )
+	{
+		guardSlow(TArray::SerializeItem);
+		((T*)TPtr)->~T();
+		unguardSlow;
+	}
+	UObject* Owner;
+private:
+
+	// Disallow the copy constructor.
+	TTransArray( const TArray<T>& Other )
+	{}
+};
+
+//
+// Transactional array operator news.
+//
+template <class T> void* operator new( size_t Size, TTransArray<T>& Array )
 {
 	guardSlow(TArray::operator new);
 	INT Index = Array.Add();
 	return &Array(Index);
 	unguardSlow;
 }
+template <class T> void* operator new( size_t Size, TTransArray<T>& Array, INT Index )
+{
+	guardSlow(TArray::operator new);
+	Array.Insert(Index);
+	return &Array(Index);
+	unguardSlow;
+}
+
+/*-----------------------------------------------------------------------------
+	Lazy loading.
+-----------------------------------------------------------------------------*/
+
+//
+// Lazy loader base class.
+//
+class FLazyLoader
+{
+	friend class ULinkerLoad;
+protected:
+	FArchive*	 SavedAr;
+	INT          SavedPos;
+public:
+	FLazyLoader()
+	: SavedAr( NULL )
+	, SavedPos( 0 )
+	{}
+	virtual void Load()=0;
+	virtual void Unload()=0;
+};
+
+//
+// Lazy-loadable dynamic array.
+//
+template <class T> class TLazyArray : public TArray<T>, public FLazyLoader
+{
+public:
+	TLazyArray( INT InNum=0 )
+	: TArray<T>( InNum )
+	, FLazyLoader()
+	{}
+	~TLazyArray()
+	{
+		guard(TLazyArray::~TLazyArray);
+		if( SavedAr )
+			SavedAr->DetachLazyLoader( this );
+		unguard;
+	}
+#if LOAD_ON_DEMAND /* Breaks because of untimely accesses of operator() !! */
+    T& operator()( INT i )
+	{
+		guardSlow(TArray::operator());
+		checkSlow(i>=0);
+		checkSlow(i<=ArrayNum);
+		checkSlow(ArrayMax>=ArrayNum);
+		if( SavedPos>0 )
+			Load();
+		return ((T*)Data)[i];
+		unguardSlow;
+	}
+	const T& operator()( INT i ) const
+	{
+		guardSlow(TArray::operator());
+		checkSlow(i>=0);
+		checkSlow(i<=ArrayNum);
+		checkSlow(ArrayMax>=ArrayNum);
+		if( SavedPos>0 )
+			Load();
+		return ((T*)Data)[i];
+		unguardSlow;
+	}
+#endif
+	void Load()
+	{
+		// Make sure this array is loaded.
+		guard(TLazyArray::Load);
+		if( SavedPos>0 )
+		{
+			// Lazy load it now.
+			INT PushedPos = SavedAr->Tell();
+			SavedAr->Seek( SavedPos );
+			*SavedAr << (TArray<T>&)*this;
+			SavedPos *= -1;
+			SavedAr->Seek( PushedPos );
+		}
+		unguard;
+	}
+	void Unload()
+#if __GNUG__
+		;	// Function declaration.
+#else
+	{
+		// Make sure this array is unloaded.
+		guard(TLazyArray::Unload);
+		if( SavedPos<0 )
+		{
+			// Unload it now.
+			Empty();
+			SavedPos *= -1;
+		}
+		unguard;
+	}
+#endif
+	friend FArchive& operator<<( FArchive& Ar, TLazyArray& This )
+	{
+		guard(TLazyArray<<);
+		if( Ar.IsLoading() )
+		{
+			INT SeekPos=0;
+			if( Ar.Ver() <= 61 )
+			{
+				//oldver: Handles dynamic arrays of fixed-length serialized items only.
+				Ar.AttachLazyLoader( &This );
+				INT SkipCount;
+				Ar << AR_INDEX(SkipCount);
+				SeekPos = Ar.Tell() + SkipCount*sizeof(T);
+					
+			}
+			else
+			{
+				Ar << SeekPos;
+				Ar.AttachLazyLoader( &This );
+			}
+			if( !GLazyLoad )
+				This.Load();
+			Ar.Seek( SeekPos );
+		}
+		else if( Ar.IsSaving() && Ar.Ver()>61 )
+		{
+			// Save out count for skipping over this data.
+			INT CountPos = Ar.Tell();
+			Ar << CountPos << (TArray<T>&)This;
+			INT EndPos = Ar.Tell();
+			Ar.Seek( CountPos );
+			Ar << EndPos;
+			Ar.Seek( EndPos );
+		}
+		else Ar << (TArray<T>&)This;
+		return Ar;
+		unguard;
+	}
+};
+#if __GNUG__
+template <class T> void TLazyArray<T>::Unload()
+{
+	// Make sure this array is unloaded.
+	 guard(TLazyArray::Unload);
+	 if( SavedPos<0 && GLazyLoad )
+	 {
+		// Unload it now.
+		this->Empty();
+		SavedPos *= -1;
+	 }
+	 unguard;
+}
+#endif
 
 /*-----------------------------------------------------------------------------
 	Dynamic strings.
@@ -287,181 +955,388 @@ template <class T> void* operator new( size_t Size, TArray<T>& Array )
 //
 // A dynamically sizeable string.
 //
-class CORE_API FString : protected TArray<char>
+class CORE_API FString : protected TArray<TCHAR>
 {
 public:
-	// Constructors.
 	FString()
-	:	TArray<char>( 1 )
+	: TArray<TCHAR>()
+	{}
+	FString( const FString& Other )
+	: TArray<TCHAR>( Other.ArrayNum )
 	{
-		(*this)(0)=0;
+		if( ArrayNum )
+			appMemcpy( &(*this)(0), &Other(0), ArrayNum*sizeof(TCHAR) );
+	}
+	FString( const TCHAR* In )
+	: TArray<TCHAR>( *In ? (appStrlen(In)+1) : 0 )
+	{
+		if( ArrayNum )
+			appMemcpy( &(*this)(0), In, ArrayNum*sizeof(TCHAR) );
 	}
 	FString( ENoInit )
-	: TArray<char>( E_NoInit )
+	: TArray<TCHAR>( E_NoInit )
 	{}
-	FString( const char* In )
+	explicit FString( BYTE   Arg, INT Digits=1 );
+	explicit FString( SBYTE  Arg, INT Digits=1 );
+	explicit FString( _WORD  Arg, INT Digits=1 );
+	explicit FString( SWORD  Arg, INT Digits=1 );
+	explicit FString( INT    Arg, INT Digits=1 );
+	explicit FString( DWORD  Arg, INT Digits=1 );
+	explicit FString( FLOAT  Arg, INT Digits=1, INT RightDigits=0, UBOOL LeadZero=1 );
+	explicit FString( DOUBLE Arg, INT Digits=1, INT RightDigits=0, UBOOL LeadZero=1 );
+	FString& operator=( const TCHAR* Other )
 	{
-		Add( appStrlen(In)+1 );
-		appMemcpy( &(*this)(0), In, Num() );
-	}
-	FString( const FString& Other )
-	:	TArray<char>( Other.Num() )
-	{
-		appMemcpy( &(*this)(0), &Other(0), Num() );
+		if( &(*this)(0)!=Other )
+		{
+			ArrayNum = ArrayMax = *Other ? appStrlen(Other)+1 : 0;
+			Realloc( sizeof(TCHAR) );
+			if( ArrayNum )
+				appMemcpy( &(*this)(0), Other, ArrayNum*sizeof(TCHAR) );
+		}
+		return *this;
 	}
 	FString& operator=( const FString& Other )
 	{
 		if( this != &Other )
 		{
-			SetNum( Other.Num() );
-			appMemcpy( &(*this)(0), &Other(0), Num() );
+			ArrayNum = ArrayMax = Other.Num();
+			Realloc( sizeof(TCHAR) );
+			if( ArrayNum )
+				appMemcpy( &(*this)(0), *Other, ArrayNum*sizeof(TCHAR) );
 		}
 		return *this;
 	}
-
-	// TArray overrides.
+	~FString()
+	{
+		TArray<TCHAR>::Empty();		
+	}
 	void Empty()
 	{
-		TArray<char>::Empty();
-		AddItem(0);
+		TArray<TCHAR>::Empty();
 	}
 	void Shrink()
 	{
-		TArray<char>::Shrink();
+		TArray<TCHAR>::Shrink();
 	}
-
-	// Conversions.
-	const char* operator*() const
+	const TCHAR* operator*() const
 	{
-		return &(*this)(0);
+		return Num() ? &(*this)(0) : TEXT("");
 	}
 	operator UBOOL() const
 	{
-		return (*this)(0) != 0;
+		return Num()!=0;
 	}
-	TArray<char>& GetCharArray()
+	TArray<TCHAR>& GetCharArray()
 	{
-		// warning: Operations on the TArray<char> can be unsafe, such as adding
+		//warning: Operations on the TArray<CHAR> can be unsafe, such as adding
 		// non-terminating 0's or removing the terminating zero.
-		return (TArray<char>&)*this;
+		return (TArray<TCHAR>&)*this;
 	}
-	const TArray<char>& GetCharArray() const
+	FString& operator+=( const TCHAR* Str )
 	{
-		// warning: Operations on the TArray<char> can be unsafe, such as adding
-		// non-terminating 0's or removing the terminating zero.
-		return (const TArray<char>&)*this;
-	}
-
-	// Operators.
-	FString& operator +=( const char* Str )
-	{
-		INT Index = Num()-1;
-		Add(appStrlen(Str));
-		appStrcpy( &(*this)(Index), Str );
+		if( ArrayNum )
+		{
+			INT Index = ArrayNum-1;
+			Add( appStrlen(Str) );
+			appStrcpy( &(*this)(Index), Str );
+		}
+		else if( *Str )
+		{
+			Add( appStrlen(Str)+1 );
+			appStrcpy( &(*this)(0), Str );
+		}
 		return *this;
 	}
-	FString operator +( const char* Str )
+	FString& operator+=( const FString& Str )
+	{
+		return operator+=( *Str );
+	}
+	FString operator+( const TCHAR* Str )
 	{
 		return FString( *this ) += Str;
 	}
-	FString& operator +=( const FString& Str )
+	FString operator+( const FString& Str )
 	{
-		INT Index = Num()-1;
-		Add(Str.Length());
-		appMemcpy( &(*this)(Index), &Str(0), Str.Num() );
-		return *this;
+		return operator+( *Str );
 	}
-	FString operator +( const FString& Str )
+	FString& operator*=( const TCHAR* Str )
 	{
-		return FString( *this ) += Str;
+		if( ArrayNum>1 && (*this)(ArrayNum-2)!=PATH_SEPARATOR[0] )
+			*this += PATH_SEPARATOR;
+		return *this += Str;
 	}
-	UBOOL operator==( const char* Other ) const
+	FString& operator*=( const FString& Str )
 	{
-		return appStricmp( &(*this)(0), Other )==0;
+		return operator*=( *Str );
+	}
+	FString operator*( const TCHAR* Str ) const
+	{
+		return FString( *this ) *= Str;
+	}
+	FString operator*( const FString& Str ) const
+	{
+		return operator*( *Str );
+	}
+	UBOOL operator==( const TCHAR* Other ) const
+	{
+		return appStricmp( **this, Other )==0;
 	}
 	UBOOL operator==( const FString& Other ) const
 	{
-		return appStricmp( &(*this)(0), &Other(0) )==0;
+		return appStricmp( **this, *Other )==0;
 	}
-	UBOOL operator!=( const char* Other ) const
+	UBOOL operator!=( const TCHAR* Other ) const
 	{
-		return appStricmp( &(*this)(0), Other )!=0;
+		return appStricmp( **this, Other )!=0;
 	}
 	UBOOL operator!=( const FString& Other ) const
 	{
-		return appStricmp( &(*this)(0), &Other(0) )!=0;
+		return appStricmp( **this, *Other )!=0;
 	}
-
-	// Functions.
-	INT Length() const
+	INT Len() const
 	{
-		return Num()-1;
+		return Num() ? Num()-1 : 0;
 	}
-	UBOOL Parse( const char* Stream, const char* Match );
-	void Appendf( const char* Fmt, ... );
-	void Setf( const char* Fmt, ... );
-
-	// Friends.
-	friend FArchive& operator<<( FArchive& Ar, FString& S )
+	FString Left( INT Count ) const
 	{
-		return Ar << (TArray<char>&) S;
+		return FString( Clamp<INT>(Count, 0, Len()), **this );
+	}
+	FString LeftChop( INT Count ) const
+	{
+		return FString( Clamp<INT>(Len() - Count, 0, Len()), **this );
+	}
+	FString Right( INT Count ) const
+	{
+		return FString( **this + Len() - Clamp<INT>(Count, 0, Len()) );
+	}
+	FString Mid( INT Start, INT Count=MAXINT ) const
+	{
+		// Unsigned: with the default Count (MAXINT) a signed Start+Count overflows, which is undefined behaviour.
+		// The same bits as the retail wrap-around.
+		DWORD End = (DWORD)Start + (DWORD)Count;
+		Start    = Clamp( (DWORD)Start, (DWORD)0,     (DWORD)Len() );
+		End      = Clamp( (DWORD)End,   (DWORD)Start, (DWORD)Len() );
+		return FString( End-Start, **this + Start );
+	}
+	INT InStr( const TCHAR* SubStr, UBOOL Right=0 ) const
+	{
+		if( !Right )
+		{
+			TCHAR* Tmp = appStrstr(**this,SubStr);
+			return Tmp ? (Tmp-**this) : -1;
+		}
+		else
+		{
+			for( INT i=Len()-1; i>=0; i-- )
+			{
+				INT j;
+				for( j=0; SubStr[j]; j++ )
+					if( (*this)(i+j)!=SubStr[j] )
+						break;
+				if( !SubStr[j] )
+					return i;
+			}
+			return -1;
+		}
+	}
+	INT InStr( const FString& SubStr, UBOOL Right=0 ) const
+	{
+		return InStr( *SubStr, Right );
+	}
+	UBOOL Split( const FString& InS, FString* LeftS, FString* RightS, UBOOL Right=0 ) const
+	{
+		INT InPos = InStr(InS,Right);
+		if( InPos<0 )
+			return 0;
+		if( LeftS )
+			*LeftS = Left(InPos);
+		if( RightS )
+			*RightS = Mid(InPos+InS.Len());
+		return 1;
+	}
+	FString Caps() const
+	{
+		FString New( **this );
+		for( INT i=0; i<ArrayNum; i++ )
+			New(i) = appToUpper(New(i));
+		return New;
+	}
+	FString Locs() const
+	{
+		FString New( **this );
+		for( INT i=0; i<ArrayNum; i++ )
+			New(i) = appToLower(New(i));
+		return New;
+	}
+	FString LeftPad( INT ChCount );
+	FString RightPad( INT ChCount );
+	static FString Printf( const TCHAR* Fmt, ... );
+	static FString Chr( TCHAR Ch );
+	CORE_API friend FArchive& operator<<( FArchive& Ar, FString& S );
+	friend struct FStringNoInit;
+private:
+	FString( INT InCount, const TCHAR* InSrc )
+	:	TArray<TCHAR>( InCount ? InCount+1 : 0 )
+	{
+		if( ArrayNum )
+			appStrncpy( &(*this)(0), InSrc, InCount+1 );
 	}
 };
-
-/*-------------------------------------------------------------------------------
-	Dynamic array iterator.
--------------------------------------------------------------------------------*/
+struct CORE_API FStringNoInit : public FString
+{
+	FStringNoInit()
+	: FString( E_NoInit )
+	{}
+	FStringNoInit& operator=( const TCHAR* Other )
+	{
+		if( &(*this)(0)!=Other )
+		{
+			ArrayNum = ArrayMax = *Other ? appStrlen(Other)+1 : 0;
+			Realloc( sizeof(TCHAR) );
+			if( ArrayNum )
+				appMemcpy( &(*this)(0), Other, ArrayNum*sizeof(TCHAR) );
+		}
+		return *this;
+	}
+	FStringNoInit& operator=( const FString& Other )
+	{
+		if( this != &Other )
+		{
+			ArrayNum = ArrayMax = Other.Num();
+			Realloc( sizeof(TCHAR) );
+			if( ArrayNum )
+				appMemcpy( &(*this)(0), *Other, ArrayNum*sizeof(TCHAR) );
+		}
+		return *this;
+	}
+};
+inline DWORD GetTypeHash( const FString& S )
+{
+	return appStrihash(*S);
+}
+template <> struct TTypeInfo<FString> : public TTypeInfoBase<FString>
+{
+	typedef const TCHAR* ConstInitType;
+	static const TCHAR* ToInit( const FString& In ) {return *In;}
+	static UBOOL DefinitelyNeedsDestructor() {return 0;}
+};
 
 //
-// Array iterators.
+// String exchanger.
 //
-template <class T> class TIterator
+inline void ExchangeString( FString& A, FString& B )
+{
+	guardSlow(ExchangeTArray);
+	appMemswap( &A, &B, sizeof(FString) );
+	unguardSlow;
+}
+
+/*----------------------------------------------------------------------------
+	Special archivers.
+----------------------------------------------------------------------------*/
+
+//
+// String output device.
+//
+class FStringOutputDevice : public FString, public FOutputDevice
 {
 public:
-	TIterator( TArray<T>& InArray ) : Array(InArray), Index(-1) { ++*this;      }
-	void operator++()      { ++Index;                                           }
-	INT GetIndex()   const { return Index;                                      }
-	operator UBOOL() const { return Index < Array.Num();                        }
-	T& operator*()   const { return Array(Index);                               }
-	T* operator->()  const { return &Array(Index);                              }
-	T& GetCurrent()  const { return Array( Index );                             }
-	T& GetPrev()     const { return Array( Index ? Index-1 : Array.Num()-1 );   }
-	T& GetNext()     const { return Array( Index<Array.Num()-1 ? Index+1 : 0 ); }
-private:
-	TArray<T>& Array;
-	INT Index;
+	FStringOutputDevice( const TCHAR* InStr=TEXT("") )
+	: FString( InStr )
+	{}
+	void Serialize( const TCHAR* Data, EName Event )
+	{
+		*this += (TCHAR*)Data;
+	}
 };
-template <class T> class TPtrIterator
+
+//
+// Buffer writer.
+//
+class FBufferWriter : public FArchive
 {
 public:
-	TPtrIterator( TArray<T*>& InArray ) : Array(InArray), Index(-1) { ++*this;  }
-	void operator++()      { ++Index;                                           }
-	INT GetIndex()   const { return Index;                                      }
-	operator UBOOL() const { return Index < Array.Num();                        }
-	T* operator*()   const { return Array(Index);                               }
-	T* operator->()  const { return Array(Index);                               }
-	T& GetCurrent()  const { return Array( Index );                             }
-	T& GetPrev()     const { return Array( Index ? Index-1 : Array.Num()-1 );   }
-	T& GetNext()     const { return Array( Index<Array.Num()-1 ? Index+1 : 0 ); }
+	FBufferWriter( TArray<BYTE>& InBytes )
+	: Bytes( InBytes )
+	, Pos( 0 )
+	{
+		ArIsSaving = 1;
+	}
+	void Serialize( void* InData, INT Length )
+	{
+		if( Pos+Length>Bytes.Num() )
+			Bytes.Add( Pos+Length-Bytes.Num() );
+		appMemcpy( &Bytes(Pos), InData, Length );
+		Pos += Length;
+	}
+	INT Tell()
+	{
+		return Pos;
+	}
+	void Seek( INT InPos )
+	{
+		Pos = InPos;
+	}
+	INT TotalSize()
+	{
+		return Bytes.Num();
+	}
 private:
-	TArray<T*>& Array;
-	INT Index;
+	TArray<BYTE>& Bytes;
+	INT Pos;
 };
-template <class T> class TConstIterator
+
+//
+// Buffer archiver.
+//
+class FBufferArchive : public FBufferWriter, public TArray<BYTE>
 {
 public:
-	TConstIterator( const TArray<T>& InArray ) : Array(InArray), Index(-1) { ++*this; }
-	void operator++()            { ++Index;                                           }
-	INT GetIndex()         const { return Index;                                      }
-	operator UBOOL()       const { return Index < Array.Num();                        }
-	const T& operator*()   const { return Array(Index);                               }
-	const T* operator->()  const { return &Array(Index);                              }
-	const T& GetCurrent()  const { return Array( Index );                             }
-	const T& GetPrev()     const { return Array( Index ? Index-1 : Array.Num()-1 );   }
-	const T& GetNext()     const { return Array( Index<Array.Num()-1 ? Index+1 : 0 ); }
+	FBufferArchive()
+	: FBufferWriter( (TArray<BYTE>&)*this )
+	{}
+};
+
+//
+// Buffer reader.
+//
+class CORE_API FBufferReader : public FArchive
+{
+public:
+	FBufferReader( const TArray<BYTE>& InBytes )
+	:	Bytes	( InBytes )
+	,	Pos 	( 0 )
+	{
+		ArIsLoading = ArIsTrans = 1;
+	}
+	void Serialize( void* Data, INT Num )
+	{
+		check(Pos>=0);
+		check(Pos+Num<=Bytes.Num());
+		appMemcpy( Data, &Bytes(Pos), Num );
+		Pos += Num;
+	}
+	INT Tell()
+	{
+		return Pos;
+	}
+	INT TotalSize()
+	{
+		return Bytes.Num();
+	}
+	void Seek( INT InPos )
+	{
+		check(InPos>=0);
+		check(InPos<=Bytes.Num());
+		Pos = InPos;
+	}
+	UBOOL AtEnd()
+	{
+		return Pos>=Bytes.Num();
+	}
 private:
-	const TArray<T>& Array;
-	INT Index;
+	const TArray<BYTE>& Bytes;
+	INT Pos;
 };
 
 /*----------------------------------------------------------------------------
@@ -471,76 +1346,378 @@ private:
 //
 // Maps unique keys to values.
 //
-template< class TK, class TI > class TMap
+template< class TK, class TI > class TMapBase
 {
+protected:
+	class TPair
+	{
+	public:
+		INT HashNext;
+		TK Key;
+		TI Value;
+		TPair( typename TTypeInfo<TK>::ConstInitType InKey, typename TTypeInfo<TI>::ConstInitType InValue )
+		: Key( InKey ), Value( InValue )
+		{}
+		TPair()
+		{}
+		friend FArchive& operator<<( FArchive& Ar, TPair& F )
+		{
+			guardSlow(TMapBase::TPair<<);
+			return Ar << F.Key << F.Value;
+			unguardSlow;
+		}
+	};
+	void Rehash()
+	{
+		guardSlow(TMapBase::Rehash);
+		checkSlow(!(HashCount&(HashCount-1)));
+		checkSlow(HashCount>=8);
+		INT* NewHash = new(TEXT("HashMapHash"))INT[HashCount];
+		{for( INT i=0; i<HashCount; i++ )
+		{
+			NewHash[i] = INDEX_NONE;
+		}}
+		{for( INT i=0; i<Pairs.Num(); i++ )
+		{
+			TPair& Pair    = Pairs(i);
+			INT    iHash   = (GetTypeHash(Pair.Key) & (HashCount-1));
+			Pair.HashNext  = NewHash[iHash];
+			NewHash[iHash] = i;
+		}}
+		if( Hash )
+			delete Hash;
+		Hash = NewHash;
+		unguardSlow;
+	}
+	void Relax()
+	{
+		guardSlow(TMapBase::Relax);
+		while( HashCount>Pairs.Num()*2+8 )
+			HashCount /= 2;
+		Rehash();
+		unguardSlow;
+	}
+	TI& Add( typename TTypeInfo<TK>::ConstInitType InKey, typename TTypeInfo<TI>::ConstInitType InValue )
+	{
+		guardSlow(TMapBase::Add);
+		TPair& Pair   = *new(Pairs)TPair( InKey, InValue );
+		INT    iHash  = (GetTypeHash(Pair.Key) & (HashCount-1));
+		Pair.HashNext = Hash[iHash];
+		Hash[iHash]   = Pairs.Num()-1;
+		if( HashCount*2+8 < Pairs.Num() )
+		{
+			HashCount *= 2;
+			Rehash();
+		}
+		return Pair.Value;
+		unguardSlow;
+	}
+	TArray<TPair> Pairs;
+	INT* Hash;
+	INT HashCount;
 public:
-	INT Size()
+	TMapBase()
+	:	Hash( NULL )
+	,	HashCount( 8 )
 	{
-		return Pairs.ArrayNum;
+		guardSlow(TMapBase::TMapBase);
+		Rehash();
+		unguardSlow;
 	}
-	TI&operator[](INT i)
+	TMapBase( const TMapBase& Other )
+	:	Pairs( Other.Pairs )
+	,	HashCount( Other.HashCount )
+	,	Hash( NULL )
 	{
-		return Pairs(i).Value;
+		guardSlow(TMapBase::TMapBase copy);
+		Rehash();
+		unguardSlow;
 	}
-	const TI&operator[](INT i)const
+	~TMapBase()
 	{
-		return Pairs(i).Value;
+		guardSlow(TMapBase::~TMapBase);
+		if( Hash )
+			delete Hash;
+		Hash = NULL;
+		HashCount = 0;
+		unguardSlow;
 	}
-	TI* Add( const TK& Key, const TI& Value )
+	TMapBase& operator=( const TMapBase& Other )
 	{
-		INT i;
-		for( i=0; i<Pairs.Num(); i++ )
-			if( Pairs(i).Key==Key )
-				break;
-		if( i==Pairs.Num() )
-			new(Pairs)FPair;
-		Pairs(i).Key   = Key;
-		Pairs(i).Value = Value;
-		return & Pairs(i).Value;
+		guardSlow(TMapBase::operator=);
+		Pairs     = Other.Pairs;
+		HashCount = Other.HashCount;
+		Rehash();
+		return *this;
+		unguardSlow;
 	}
 	void Empty()
 	{
+		guardSlow(TMapBase::Empty);
+		checkSlow(!(HashCount&(HashCount-1)));
 		Pairs.Empty();
+		HashCount = 8;
+		Rehash();
+		unguardSlow;
 	}
-	UBOOL Find( const TK& Key, TI& Value ) const
+	TI& Set( typename TTypeInfo<TK>::ConstInitType InKey, typename TTypeInfo<TI>::ConstInitType InValue )
 	{
-		INT i;
-		for( i=0; i<Pairs.Num(); i++ )
+		guardSlow(TMap::Set);
+		for( INT i=Hash[(GetTypeHash(InKey) & (HashCount-1))]; i!=INDEX_NONE; i=Pairs(i).HashNext )
+			if( Pairs(i).Key==InKey )
+				{Pairs(i).Value=InValue; return Pairs(i).Value;}
+		return Add( InKey, InValue );
+		unguardSlow;
+	}
+	INT Remove( typename TTypeInfo<TK>::ConstInitType InKey )
+	{
+		guardSlow(TMapBase::Remove);
+		INT Count=0;
+		for( INT i=Pairs.Num()-1; i>=0; i-- )
+			if( Pairs(i).Key==InKey )
+				{Pairs.Remove(i); Count++;}
+		if( Count )
+			Relax();
+		return Count;
+		unguardSlow;
+	}
+	TI* Find( const TK& Key )
+	{
+		guardSlow(TMapBase::Find);
+		for( INT i=Hash[(GetTypeHash(Key) & (HashCount-1))]; i!=INDEX_NONE; i=Pairs(i).HashNext )
 			if( Pairs(i).Key==Key )
-				break;
-		if( i<Pairs.Num() )
-			Value = Pairs(i).Value;
-		return i<Pairs.Num();
+				return &Pairs(i).Value;
+		return NULL;
+		unguardSlow;
 	}
-	UBOOL Find(const TK& Key, TI*& Value) 
+	TI FindRef( const TK& Key )
 	{
-		INT i;
-		for (i = 0; i < Pairs.Num(); i++)
-			if (Pairs(i).Key == Key)
-				break;
-		if (i < Pairs.Num())
-			Value = &Pairs(i).Value;
-		else
-			Value = 0;
-		return i < Pairs.Num();
+		guardSlow(TMapBase::Find);
+		for( INT i=Hash[(GetTypeHash(Key) & (HashCount-1))]; i!=INDEX_NONE; i=Pairs(i).HashNext )
+			if( Pairs(i).Key==Key )
+				return Pairs(i).Value;
+		return NULL;
+		unguardSlow;
 	}
-	TI* Find(const TK& Key) 
+	const TI* Find( const TK& Key ) const
 	{
-		INT i;
-		for (i = 0; i < Pairs.Num(); i++)
-			if (Pairs(i).Key == Key)
-				break;
-		if (i < Pairs.Num())
-			return & Pairs(i).Value;
-		return 0;
+		guardSlow(TMapBase::Find);
+		for( INT i=Hash[(GetTypeHash(Key) & (HashCount-1))]; i!=INDEX_NONE; i=Pairs(i).HashNext )
+			if( Pairs(i).Key==Key )
+				return &Pairs(i).Value;
+		return NULL;
+		unguardSlow;
 	}
-private:
-	struct FPair
+	friend FArchive& operator<<( FArchive& Ar, TMapBase& M )
 	{
-		TK Key;
-		TI Value;
+		guardSlow(TMapBase<<);
+		Ar << M.Pairs;
+		if( Ar.IsLoading() )
+			M.Rehash();
+		return Ar;
+		unguardSlow;
+	}
+	void Dump( FOutputDevice& Ar )
+	{
+		guard(TMapBase::Dump);
+		Ar.Logf( TEXT("TMapBase: %i items, %i hash slots"), Pairs.Num(), HashCount );
+		for( INT i=0; i<HashCount; i++ )
+		{
+			INT c=0;
+			for( INT j=Hash[i]; j!=INDEX_NONE; j=Pairs(j).HashNext )
+				c++;
+			Ar.Logf( TEXT("   Hash[%i] = %i"), i, c );
+		}
+		unguard;
+	}
+	class TIterator
+	{
+	public:
+		TIterator( TMapBase& InMap ) : Pairs( InMap.Pairs ), Index( 0 ) {}
+		void operator++()          { ++Index; }
+		void RemoveCurrent()       { Pairs.Remove(Index--); }
+		operator UBOOL() const     { return Index<Pairs.Num(); }
+		TK& Key() const            { return Pairs(Index).Key; }
+		TI& Value() const          { return Pairs(Index).Value; }
+	private:
+		TArray<TPair>& Pairs;
+		INT Index;
 	};
-	TArray<FPair> Pairs;
+	friend class TIterator;
+};
+template< class TK, class TI > class TMap : public TMapBase<TK,TI>
+{
+public:
+	TMap& operator=( const TMap& Other )
+	{
+		TMapBase<TK,TI>::operator=( Other );
+		return *this;
+	}
+};
+template< class TK, class TI > class TMultiMap : public TMapBase<TK,TI>
+{
+public:
+	TMultiMap& operator=( const TMultiMap& Other )
+	{
+		TMapBase<TK,TI>::operator=( Other );
+		return *this;
+	}
+	void MultiFind( const TK& Key, TArray<TI>& Values ) 
+	{
+		guardSlow(TMap::MultiFind);
+		for( INT i=this->Hash[(GetTypeHash(Key) & (this->HashCount-1))]; i!=INDEX_NONE; i=this->Pairs(i).HashNext )
+			if( this->Pairs(i).Key==Key )
+				new(Values)TI(this->Pairs(i).Value);
+		unguardSlow;
+	}
+	TI& Add( typename TTypeInfo<TK>::ConstInitType InKey, typename TTypeInfo<TI>::ConstInitType InValue )
+	{
+		return TMapBase<TK,TI>::Add( InKey, InValue );
+	}
+	TI& AddUnique( typename TTypeInfo<TK>::ConstInitType InKey, typename TTypeInfo<TI>::ConstInitType InValue )
+	{
+		for( INT i=this->Hash[(GetTypeHash(InKey) & (this->HashCount-1))]; i!=INDEX_NONE; i=this->Pairs(i).HashNext )
+			if( this->Pairs(i).Key==InKey && this->Pairs(i).Value==InValue )
+				return this->Pairs(i).Value;
+		return Add( InKey, InValue );
+	}
+	INT RemovePair( typename TTypeInfo<TK>::ConstInitType InKey, typename TTypeInfo<TI>::ConstInitType InValue )
+	{
+		guardSlow(TMap::Remove);
+		INT Count=0;
+		for( INT i=this->Pairs.Num()-1; i>=0; i-- )
+			if( this->Pairs(i).Key==InKey && this->Pairs(i).Value==InValue )
+				{this->Pairs.Remove(i); Count++;}
+		if( Count )
+			this->Relax();
+		return Count;
+		unguardSlow;
+	}
+	TI* FindPair( const TK& Key, const TK& Value )
+	{
+		guardSlow(TMap::Find);
+		for( INT i=this->Hash[(GetTypeHash(Key) & (this->HashCount-1))]; i!=INDEX_NONE; i=this->Pairs(i).HashNext )
+			if( this->Pairs(i).Key==Key && this->Pairs(i).Value==Value )
+				return &this->Pairs(i).Value;
+		return NULL;
+		unguardSlow;
+	}
+};
+
+/*----------------------------------------------------------------------------
+	Sorting template.
+----------------------------------------------------------------------------*/
+
+//
+// Sort elements. The sort is unstable, meaning that the ordering of equal 
+// items is not necessarily preserved.
+//
+template<class T> struct TStack
+{
+	T* Min;
+	T* Max;
+};
+template<class T> void Sort( T* First, INT Num )
+{
+	guard(Sort);
+	if( Num<2 )
+		return;
+	TStack<T> RecursionStack[32]={{First,First+Num-1}}, Current, Inner;
+	for( TStack<T>* StackTop=RecursionStack; StackTop>=RecursionStack; --StackTop )
+	{
+		Current = *StackTop;
+	Loop:
+		INT Count = Current.Max - Current.Min + 1;
+		if( Count <= 8 )
+		{
+			// Use simple bubble-sort.
+			while( Current.Max > Current.Min )
+			{
+				T *Max, *Item;
+				for( Max=Current.Min, Item=Current.Min+1; Item<=Current.Max; Item++ )
+					if( Compare(*Item, *Max) > 0 )
+						Max = Item;
+				Exchange( *Max, *Current.Max-- );
+			}
+		}
+		else
+		{
+			// Grab middle element so sort doesn't exhibit worst-cast behaviour with presorted lists.
+			Exchange( Current.Min[Count/2], Current.Min[0] );
+
+			// Divide list into two halves, one with items <=Current.Min, the other with items >Current.Max.
+			Inner.Min = Current.Min;
+			Inner.Max = Current.Max+1;
+			for( ; ; )
+			{
+				while( ++Inner.Min<=Current.Max && Compare(*Inner.Min, *Current.Min) <= 0 );
+				while( --Inner.Max> Current.Min && Compare(*Inner.Max, *Current.Min) >= 0 );
+				if( Inner.Min>Inner.Max )
+					break;
+				Exchange( *Inner.Min, *Inner.Max );
+			}
+			Exchange( *Current.Min, *Inner.Max );
+
+			// Save big half and recurse with small half.
+			if( Inner.Max-1-Current.Min >= Current.Max-Inner.Min )
+			{
+				if( Current.Min+1 < Inner.Max )
+				{
+					StackTop->Min = Current.Min;
+					StackTop->Max = Inner.Max - 1;
+					StackTop++;
+				}
+				if( Current.Max>Inner.Min )
+				{
+					Current.Min = Inner.Min;
+					goto Loop;
+				}
+			}
+			else
+			{
+				if( Current.Max>Inner.Min )
+				{
+					StackTop->Min = Inner  .Min;
+					StackTop->Max = Current.Max;
+					StackTop++;
+				}
+				if( Current.Min+1<Inner.Max )
+				{
+					Current.Max = Inner.Max - 1;
+					goto Loop;
+				}
+			}
+		}
+	}
+	unguard;
+}
+
+/*----------------------------------------------------------------------------
+	TDoubleLinkedList.
+----------------------------------------------------------------------------*/
+
+//
+// Simple double-linked list template.
+//
+template< class T > class TDoubleLinkedList : public T
+{
+public:
+	TDoubleLinkedList* Next;
+	TDoubleLinkedList** PrevLink;
+	void Unlink()
+	{
+		if( Next )
+			Next->PrevLink = PrevLink;
+		*PrevLink = Next;
+	}
+	void Link( TDoubleLinkedList*& Before )
+	{
+		if( Before )
+			Before->PrevLink = &Next;
+		Next     = Before;
+		PrevLink = &Before;
+		Before   = this;
+	}
 };
 
 /*----------------------------------------------------------------------------
@@ -564,18 +1741,6 @@ union CORE_API FRainbowPtr
 	FRainbowPtr() {}
 	FRainbowPtr( void* Ptr ) : PtrVOID(Ptr) {};
 };
-
-/*----------------------------------------------------------------------------
-	Global constants.
-----------------------------------------------------------------------------*/
-
-enum {MAXBYTE		= 0xff       };
-enum {MAXWORD		= 0xffffU    };
-enum {MAXDWORD		= 0xffffffffU};
-enum {MAXSBYTE		= 0x7f       };
-enum {MAXSWORD		= 0x7fff     };
-enum {MAXINT		= 0x7fffffff };
-enum {INDEX_NONE	= -1         };
 
 /*-----------------------------------------------------------------------------
 	The End.

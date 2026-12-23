@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnScrCom.h: UnrealScript compiler.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -47,20 +47,23 @@ enum ENestType
 //
 enum ENestAllowFlags
 {
-	ALLOW_StateCmd			= 0x0001,	// Allow commands that reside in states only.
-	ALLOW_Cmd				= 0x0002,	// Allow commands that take 0 cycle time.
-	ALLOW_Function			= 0x0004,	// Allow Event declarations at this level.
-	ALLOW_State				= 0x0008,	// Allow State declarations at this level.
-	ALLOW_ElseIf			= 0x0010,	// Allow ElseIf commands at this level.
-	ALLOW_VarDecl			= 0x0040,	// Allow variable declarations at this level.
-	ALLOW_Class				= 0x0080,	// Allow class definition heading.
-	ALLOW_Case				= 0x0100,	// Allow 'case' statement.
-	ALLOW_Default			= 0x0200,	// Allow 'default' case statement.
-	ALLOW_Return			= 0x0400,	// Allow 'return' within a function.
-	ALLOW_Break				= 0x0800,	// Allow 'break' from loop.
-	ALLOW_Label				= 0x2000,	// Allow any label.
-	ALLOW_Ignores			= 0x4000,	// Allow function masks like 'Ignores'.
-	ALLOW_Instance          = 0x8000,   // Allow instance variables and functions.
+	ALLOW_StateCmd			= 0x00001,	// Allow commands that reside in states only.
+	ALLOW_Cmd				= 0x00002,	// Allow commands that take 0 cycle time.
+	ALLOW_Function			= 0x00004,	// Allow Event declarations at this level.
+	ALLOW_State				= 0x00008,	// Allow State declarations at this level.
+	ALLOW_ElseIf			= 0x00010,	// Allow ElseIf commands at this level.
+	ALLOW_VarDecl			= 0x00040,	// Allow variable declarations at this level.
+	ALLOW_Class				= 0x00080,	// Allow class definition heading.
+	ALLOW_Case				= 0x00100,	// Allow 'case' statement.
+	ALLOW_Default			= 0x00200,	// Allow 'default' case statement.
+	ALLOW_Return			= 0x00400,	// Allow 'return' within a function.
+	ALLOW_Break				= 0x00800,	// Allow 'break' from loop.
+	ALLOW_Label				= 0x02000,	// Allow any label.
+	ALLOW_Ignores			= 0x04000,	// Allow function masks like 'Ignores'.
+	ALLOW_Instance          = 0x08000,  // Allow instance variables and functions.
+	ALLOW_InWhile           = 0x10000,  // In a 'while' loop.
+	ALLOW_Continue			= 0x20000,	// Allow 'continue' from loop.
+	ALLOW_Iterator          = 0x40000,	// Allow iterator expressions.
 };
 
 /*-----------------------------------------------------------------------------
@@ -80,12 +83,23 @@ enum EPropertyType
 	CPT_Float			= 4,
 	CPT_ObjectReference	= 5,
 	CPT_Name			= 6,
-	CPT_String			= 7,
 	CPT_Struct			= 10,
 	CPT_Vector          = 11,
 	CPT_Rotation        = 12,
-	CPT_MAX				= 13,
+	CPT_String          = 13,
+	CPT_MAX				= 14,
 };
+
+//
+// The size a value of a struct has in the compiled-script format. The compiler records
+// value sizes in the bytecode (the zero-fill of a None context, a switch's compare), and the .u format
+// is the 32-bit one every engine reads: an object reference is 4 bytes there, a string or dynamic array
+// 12, a map 20. On a 64-bit host the linked struct is larger, so its size is recomputed with the
+// format's element sizes (every alignment is at most 4 -- Core/Inc/UnObjBas.h -- so the layout rules
+// are the same at both widths).
+//
+INT ScriptFormatStructSize( UStruct* Struct );
+enum {SCRIPT_FORMAT_OBJECT_SIZE=4};
 
 //
 // Basic information describing a type.
@@ -108,16 +122,15 @@ public:
 	UClass* MetaClass;
 
 	// Constructors.
-	// Enum(NULL) clears the whole union: on LP64 its pointer members are wider than BitMask, and a garbage high
-	// half would give a plain byte an Enum (`B = 7` a type mismatch).
+	// Enum(NULL) clears the whole union, pointer members included (BitMask alone is 4 bytes).
 	FPropertyBase( EPropertyType InType )
 	:	Type(InType), ArrayDim(1), PropertyFlags(0), Enum(NULL), MetaClass(NULL)
 	{}
 	FPropertyBase( UEnum* InEnum )
 	:	Type(CPT_Byte), ArrayDim(1), PropertyFlags(0), Enum(InEnum), MetaClass(NULL)
 	{}
-	FPropertyBase( UClass* InClass )
-	:	Type(CPT_ObjectReference), ArrayDim(1), PropertyFlags(0), PropertyClass(InClass), MetaClass(NULL)
+	FPropertyBase( UClass* InClass, UClass* InMetaClass=NULL )
+	:	Type(CPT_ObjectReference), ArrayDim(1), PropertyFlags(0), PropertyClass(InClass), MetaClass(InMetaClass)
 	{}
 	FPropertyBase( UStruct* InStruct )
 	:	Type(CPT_Struct), ArrayDim(1), PropertyFlags(0), Struct(InStruct), MetaClass(NULL)
@@ -125,75 +138,65 @@ public:
 	FPropertyBase( UProperty* Property )
 	{
 		guard(FPropertyBase::FPropertyBase);
-		if( Property->GetClass()==UByteProperty::StaticClass )
+		UBOOL DynArray=0;
+		if( Property->GetClass()==UArrayProperty::StaticClass() )
+		{
+			DynArray = 1;
+			Property = CastChecked<UArrayProperty>(Property)->Inner;
+		}
+		if( Property->GetClass()==UByteProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_Byte);
 			Enum = Cast<UByteProperty>(Property)->Enum;
 		}
-		else if( Property->GetClass()==UIntProperty::StaticClass )
+		else if( Property->GetClass()==UIntProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_Int);
 		}
-		else if( Property->GetClass()==UBoolProperty::StaticClass )
+		else if( Property->GetClass()==UBoolProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_Bool);
 			BitMask = Cast<UBoolProperty>(Property)->BitMask;
 		}
-		else if( Property->GetClass()==UFloatProperty::StaticClass )
+		else if( Property->GetClass()==UFloatProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_Float);
 		}
-		else if( Property->GetClass()==UClassProperty::StaticClass )
+		else if( Property->GetClass()==UClassProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_ObjectReference);
 			PropertyClass = Cast<UClassProperty>(Property)->PropertyClass;
 			MetaClass = Cast<UClassProperty>(Property)->MetaClass;
 		}
-		else if( Property->GetClass()==UObjectProperty::StaticClass )
+		else if( Property->GetClass()==UObjectProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_ObjectReference);
 			PropertyClass = Cast<UObjectProperty>(Property)->PropertyClass;
 		}
-		else if( Property->GetClass()==UNameProperty::StaticClass )
+		else if( Property->GetClass()==UNameProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_Name);
 		}
-		else if( Property->GetClass()==UStringProperty::StaticClass )
+		else if( Property->GetClass()==UStrProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_String);
-			StringSize = Cast<UStringProperty>(Property)->StringSize;
 		}
-		else if( Property->GetClass()==UStructProperty::StaticClass )
+		else if( Property->GetClass()==UStructProperty::StaticClass() )
 		{
 			*this = FPropertyBase(CPT_Struct);
 			Struct = Cast<UStructProperty>(Property)->Struct;
 		}
 		else
 		{
-			appErrorf( "Unknown property type '%s'", Property->GetFullName() );
+			appErrorf( TEXT("Unknown property type '%s'"), Property->GetFullName() );
 		}
-		ArrayDim = Property->ArrayDim;
+		ArrayDim = DynArray ? 0 : Property->ArrayDim;
 		PropertyFlags = Property->PropertyFlags;
 		unguard;
 	}
 
 	// Functions.
-	INT GetSize() const
-	{
-		return GetElementSize() * ArrayDim;
-	}
-	// The size recorded into bytecode (a None context's fill, a switch value): the script format's 32-bit size
-	// on every host -- 4 for an object, a struct replayed with the format's sizes. The 64-bit VM widens where it
-	// must (UProperty::ExecLet, execSwitch).
-	INT GetScriptFormatSize() const
-	{
-		if( Type==CPT_ObjectReference )
-			return 4 * ArrayDim;
-		if( Type==CPT_Struct )
-			return ScriptFormatStructSize( Struct ) * ArrayDim;
-		return GetSize();
-	}
-	INT GetElementSize() const
+	INT GetSize() const //hardcoded sizes!!
 	{
 		static const INT ElementSizes[CPT_MAX] =
 		{
@@ -202,27 +205,26 @@ public:
 			sizeof(INT),
 			sizeof(DWORD),
 			sizeof(FLOAT),
-			sizeof(UObject*),
+			SCRIPT_FORMAT_OBJECT_SIZE,	// the format's size, not this host's pointer
 			sizeof(FName),
 			0,
 			0,
 			0,
 			0
 		};
-		if( Type!=CPT_Struct && Type!=CPT_String )
-			return ElementSizes[ Type ];
-		else if( Type==CPT_Struct )
-			return Struct->GetPropertiesSize();
-		else
-			return StringSize;
+		INT ElementSize
+		=	Type!=CPT_Struct
+		?	ElementSizes[ Type ]
+		:	ScriptFormatStructSize(Struct);
+		return ElementSize * ArrayDim;
 	}
 	UBOOL IsVector() const
 	{
-		return Type==CPT_Struct && appStricmp(*Struct->GetFName(),"Vector")==0;
+		return Type==CPT_Struct && appStricmp(*Struct->GetFName(),TEXT("Vector"))==0;
 	}
 	UBOOL IsRotator() const
 	{
-		return Type==CPT_Struct && appStricmp(*Struct->GetFName(),"Rotator")==0;
+		return Type==CPT_Struct && appStricmp(*Struct->GetFName(),TEXT("Rotator"))==0;
 	}
 	UBOOL MatchesType( const FPropertyBase& Other, UBOOL Identity ) const
 	{
@@ -276,7 +278,7 @@ public:
 			{
 				// Generalization is ok.
 				if( Other.PropertyClass->IsChildOf(PropertyClass) )
-					if( PropertyClass!=UClass::StaticClass || Other.MetaClass->IsChildOf(MetaClass) )
+					if( PropertyClass!=UClass::StaticClass() || Other.MetaClass->IsChildOf(MetaClass) )
 						return 1;
 				return 0;
 			}
@@ -289,12 +291,6 @@ public:
 			// Make sure struct types match, or we're generalizing.
 			if( Identity ) return Struct==Other.Struct;            // Exact match required.
 			else           return Other.Struct->IsChildOf(Struct); // Generalization is ok.
-		}
-		else if( Type==CPT_String )
-		{
-			// Make sure lengths match, or we're generalizing (widening).
-			if( Identity )  return StringSize == Other.StringSize;
-			else            return StringSize >= Other.StringSize;
 		}
 		else
 		{
@@ -317,22 +313,22 @@ public:
 	// Variables.
 	ETokenType	TokenType;		// Type of token.
 	FName		TokenName;		// Name of token.
-	int			StartPos;		// Starting position in script where this token came from.
-	int			StartLine;		// Starting line in script.
-	char		Identifier[NAME_SIZE]; // Always valid.
+	INT			StartPos;		// Starting position in script where this token came from.
+	INT			StartLine;		// Starting line in script.
+	TCHAR		Identifier[NAME_SIZE]; // Always valid.
 	union
 	{
 		// TOKEN_Const values.
-		BYTE	Byte;								// If CPT_Byte.
-		INT		Int;								// If CPT_Int.
-		UBOOL	Bool;								// If CPT_Bool.
-		FLOAT	Float;								// If CPT_Float.
-		UObject* Object;							// If CPT_ObjectReference.
-		CHAR	NameBytes[sizeof(FName)];			// If CPT_Name.
-		CHAR	String[MAX_STRING_CONST_SIZE];		// If CPT_String.
-		CHAR	VectorBytes[sizeof(FVector)];		// If CPT_Struct && IsVector().
-		CHAR	RotationBytes[sizeof(FRotator)];	// If CPT_Struct && IsRotator().
-		BYTE	StructBytes[MAX_STRING_CONST_SIZE]; // If CPT_Struct.
+		BYTE	Byte;								 // If CPT_Byte.
+		INT		Int;								 // If CPT_Int.
+		UBOOL	Bool;								 // If CPT_Bool.
+		FLOAT	Float;								 // If CPT_Float.
+		UObject* Object;							 // If CPT_ObjectReference.
+		TCHAR	NameBytes[sizeof(FName)];			 // If CPT_Name.
+		TCHAR	String[MAX_STRING_CONST_SIZE];		 // If CPT_String.
+		TCHAR	VectorBytes[sizeof(FVector)];		 // If CPT_Struct && IsVector().
+		TCHAR	RotationBytes[sizeof(FRotator)];	 // If CPT_Struct && IsRotator().
+		TCHAR	StructBytes[1024];					 // If CPT_Struct.!!hardcoded size
 	};
 
 	// Constructors.
@@ -357,11 +353,11 @@ public:
 		StartPos		= 0;
 		StartLine		= 0;
 	}
-	int Matches( const char *Str )
+	UBOOL Matches( const TCHAR* Str )
 	{
 		return (TokenType==TOKEN_Identifier || TokenType==TOKEN_Symbol) && appStricmp(Identifier,Str)==0;
 	}
-	int Matches( FName Name )
+	UBOOL Matches( FName Name )
 	{
 		return TokenType==TOKEN_Identifier && TokenName==Name;
 	}
@@ -388,18 +384,11 @@ public:
 					if( GetConstRotation( V ) )
 						SetConstRotation( V );
 				}
-				//!!struct conversion
+				//!!struct conversion support would be nice
 				break;
 			}
 			case CPT_String:
 			{
-				if( Type==CPT_String )
-				{
-					check(NewType.StringSize>0);
-					if( NewType.StringSize < StringSize )
-						String[NewType.StringSize-1]=0;
-					StringSize = NewType.StringSize;
-				}
 				break;
 			}
 			case CPT_Byte:
@@ -451,7 +440,7 @@ public:
 		PropertyClass	= InObject ? InObject->GetClass() : NULL;
 		Object			= InObject;
 		TokenType		= TOKEN_Const;
-		if( PropertyClass==UClass::StaticClass )
+		if( PropertyClass==UClass::StaticClass() )
 			MetaClass = CastChecked<UClass>(InObject);
 	}
 	void SetConstName( FName InName )
@@ -460,33 +449,32 @@ public:
 		*(FName *)NameBytes = InName;
 		TokenType		= TOKEN_Const;
 	}
-	void SetConstString( char *InString, int MaxLength = MAX_STRING_CONST_SIZE )
+	void SetConstString( TCHAR* InString, INT MaxLength=MAX_STRING_CONST_SIZE )
 	{
 		check(MaxLength>0);
 		(FPropertyBase&)*this = FPropertyBase(CPT_String);
 		if( InString != String )
 			appStrncpy( String, InString, MaxLength );
-		StringSize = appStrlen(String)+1;
 		TokenType = TOKEN_Const;
 	}
 	void SetConstVector( FVector &InVector )
 	{
-		(FPropertyBase&)*this = FPropertyBase(CPT_Struct);
-		Struct                  = FindObjectChecked<UStruct>( ANY_PACKAGE, "Vector" );//!!
+		(FPropertyBase&)*this   = FPropertyBase(CPT_Struct);
+		Struct                  = FindObjectChecked<UStruct>( ANY_PACKAGE, TEXT("Vector") );//!!
 		*(FVector *)VectorBytes = InVector;
 		TokenType		        = TOKEN_Const;
 	}
 	void SetConstRotation( FRotator &InRotation )
 	{
-		(FPropertyBase&)*this = FPropertyBase(CPT_Struct);
-		Struct          = FindObjectChecked<UStruct>( ANY_PACKAGE, "Rotator" );//!!
-		*(FRotator *)RotationBytes	= InRotation;
-		TokenType		= TOKEN_Const;
+		(FPropertyBase&)*this      = FPropertyBase(CPT_Struct);
+		Struct                     = FindObjectChecked<UStruct>( ANY_PACKAGE, TEXT("Rotator") );//!!
+		*(FRotator *)RotationBytes = InRotation;
+		TokenType		           = TOKEN_Const;
 	}
 	//!!struct constants
 
 	// Getters.
-	int GetConstByte( BYTE &B )
+	UBOOL GetConstByte( BYTE& B )
 	{
 		if( TokenType==TOKEN_Const && Type==CPT_Byte )
 		{
@@ -505,9 +493,9 @@ public:
 		}
 		else return 0;
 	}
-	int GetConstInt( INT &I )
+	UBOOL GetConstInt( INT& I )
 	{
-		if     ( TokenType==TOKEN_Const && Type==CPT_Int )
+		if( TokenType==TOKEN_Const && Type==CPT_Int )
 		{
 			I = Int;
 			return 1;
@@ -524,7 +512,7 @@ public:
 		}
 		else return 0;
 	}
-	int GetConstBool( UBOOL &B )
+	UBOOL GetConstBool( UBOOL& B )
 	{
 		if( TokenType==TOKEN_Const && Type==CPT_Bool )
 		{
@@ -533,7 +521,7 @@ public:
 		}
 		else return 0;
 	}
-	int GetConstFloat( FLOAT &R )
+	UBOOL GetConstFloat( FLOAT& R )
 	{
 		if( TokenType==TOKEN_Const && Type==CPT_Float )
 		{
@@ -552,7 +540,7 @@ public:
 		}
 		else return 0;
 	}
-	int GetConstObject( UClass *DesiredClass, UObject *&Ob )
+	UBOOL GetConstObject( UClass* DesiredClass, UObject*& Ob )
 	{
 		if( TokenType==TOKEN_Const && Type==CPT_ObjectReference && (DesiredClass==NULL || PropertyClass->IsChildOf(DesiredClass)) )
 		{
@@ -561,7 +549,7 @@ public:
 		}
 		return 0;
 	}
-	int GetConstName( FName &n )
+	UBOOL GetConstName( FName& n )
 	{
 		if( TokenType==TOKEN_Const && Type==CPT_Name )
 		{
@@ -570,16 +558,7 @@ public:
 		}
 		return 0;
 	}
-	int GetConstString( char *&s )
-	{
-		if( TokenType==TOKEN_Const && Type==CPT_String )
-		{
-			s = String;
-			return 1;
-		}
-		return 0;
-	}
-	int GetConstVector( FVector &v )
+	UBOOL GetConstVector( FVector& v )
 	{
 		if( TokenType==TOKEN_Const && IsVector() )
 		{
@@ -589,7 +568,7 @@ public:
 		return 0;
 	}
 	//!!struct constants
-	int GetConstRotation( FRotator &r )
+	UBOOL GetConstRotation( FRotator& r )
 	{
 		if( TokenType==TOKEN_Const && IsRotator() )
 		{
@@ -616,7 +595,7 @@ public:
 //
 struct FRetryPoint
 {
-	const char* Input;
+	const TCHAR* Input;
 	INT InputPos;
 	INT InputLine;
 	INT CodeTop;
@@ -635,11 +614,13 @@ enum EFixupType
 	FIXUP_IfEnd			= 1, // Address past end of If construct.
 	FIXUP_LoopStart		= 2, // Address of loop start.
 	FIXUP_LoopEnd		= 3, // Address past end of Loop construct.
-	FIXUP_ForStart		= 4, // Address of for start.
-	FIXUP_ForEnd		= 5, // Address past end of For construct.
-	FIXUP_Label			= 6, // Address of a label.
-	FIXUP_IteratorEnd   = 7, // Address of end of iterator.
-	FIXUP_MAX			= 8, // Maximum value.
+	FIXUP_LoopPostCond	= 4, // Address of loop post condition.
+	FIXUP_ForStart		= 5, // Address of for start.
+	FIXUP_ForEnd		= 6, // Address past end of For construct.
+	FIXUP_Label			= 7, // Address of a label.
+	FIXUP_IteratorEnd   = 8, // Address of end of iterator.
+	FIXUP_ForInc        = 9, // Address where for variable is incremented.
+	FIXUP_MAX			=10, // Maximum value.
 };
 
 //
@@ -686,7 +667,7 @@ struct FFuncInfo
 	FToken		Function;		// Name of the function or operator.
 	INT			Precedence;		// Binary operator precedence.
 	DWORD		FunctionFlags;	// Function flags.
-	INT			iIntrinsic;		// Index of intrinsic function.
+	INT			iNative;		// Index of native function.
 	INT			ExpectParms;	// Number of parameters expected for operator.
 
 	// Constructor.
@@ -694,7 +675,7 @@ struct FFuncInfo
 	:	Function		()
 	,	Precedence		(0)
 	,	FunctionFlags   (0)
-	,	iIntrinsic		(0)
+	,	iNative			(0)
 	,	ExpectParms		(0)
 	{}
 };
@@ -740,13 +721,13 @@ public:
 	FScriptWriter( class FScriptCompiler& InCompiler )
 	: Compiler( InCompiler )
 	{}
-	FArchive& Serialize( void* V, int Length );
+	void Serialize( void* V, INT Length );
 	FArchive& operator<<( class FName& N )
 		{NAME_INDEX W=N.GetIndex(); return *this << W;}
 	FArchive& operator<<( class UObject*& Res )
-		{INT D = FObjectManager::GetScriptRef( Res ); return *this << D;} // a 4-byte object index
-	FArchive& operator<<( char* S )
-		{return Serialize(S,appStrlen(S)+1);}
+		{INT Ref = UObject::GetScriptRef( Res ); return *this << Ref;}	// An object index.
+	FArchive& operator<<( TCHAR* S )
+		{Serialize(S,appStrlen(S)+1); return *this;}
 	FArchive& operator<<( enum EExprToken E )
 		{BYTE B=E; return *this<<B;}
 	FArchive& operator<<( enum EPropertyType E )
@@ -757,40 +738,46 @@ public:
 //
 // Script compiler class.
 //
-class FScriptCompiler
+class FScriptCompiler : public FContextSupplier
 {
 public:
 	// Variables.
+	FString			ContextFormat;			// Printf formatting string.
+	FFeedbackContext* Warn;					// For compiling messages and errors.
 	UClass*			Class;					// Actor class info while compiling is happening.
 	UTextBuffer*	ErrorText;				// Error text buffer.
 	FScriptWriter	Writer;					// Script writer.
 	FMemStack*		Mem;					// Pool for temporary allocations.
-	const char*		Input;					// Input text.
+	const TCHAR*	Input;					// Input text.
+	INT				InputLen;				// Length of input text.
 	INT				InputPos;				// Current position in text.
 	INT				InputLine;				// Current line in text.
 	INT				PrevPos;				// Position previous to last GetChar() call.
 	INT				PrevLine;				// Line previous to last GetChar() call.
 	INT				StatementsCompiled;		// Number of statements compiled.
 	INT				LinesCompiled;			// Total number of lines compiled.
-	INT				GotAffector;			// Got an expression that has a side effect?
-	INT				GotIterator;			// Got an iterator.
-	INT				AllowIterator;			// Allow iterators.
+	UBOOL			GotAffector;			// Got an expression that has a side effect?
+	UBOOL			GotIterator;			// Got an iterator.
 	INT				Booting;				// Bootstrap compiling classes.
 	INT				Pass;					// Compilation pass.
 	INT				NestLevel;				// Current nest level, starts at 0.
 	FNestInfo*		TopNest;				// Top nesting level.
 	UStruct*		TopNode;				// Top stack node.
 	FNestInfo		Nest[MAX_NEST_LEVELS];	// Information about all nesting levels.
-	INT             OriginalPropertiesSize;	// Original intrinsic properties size before compile.
+	INT             OriginalPropertiesSize;	// Original native properties size before compile.
 	UBOOL			ShowDep;				// Show dependencies when recompiling.
 
 	// Constructor.
-	FScriptCompiler()
+	FScriptCompiler( FFeedbackContext* InWarn )
 	: Writer( *this )
+	, Warn( InWarn )
 	{}
 
 	// Precomputation.
-	void			PostParse( UStruct* Node );
+	void PostParse( UStruct* Node );
+
+	// FContextSupplier interface.
+	FString GetContext();
 
 	// High-level compiling functions.
 	INT				CompileScript( UClass* Class, FMemStack* Mem, UBOOL Booting, INT Pass );
@@ -798,10 +785,10 @@ public:
 	void			CompileCommand( FToken& Token, UBOOL& NeedSemicolon );
 	INT				CompileStatement();
 	void			CompileStatements();
-	INT				CompileExpr( const FPropertyBase RequiredType, const char* ErrorTag=NULL, FToken* ResultType=NULL, INT MaxPrecedence=MAXINT, FPropertyBase* HintType=NULL );
+	INT				CompileExpr( const FPropertyBase RequiredType, const TCHAR* ErrorTag=NULL, FToken* ResultType=NULL, INT MaxPrecedence=MAXINT, FPropertyBase* HintType=NULL );
 	UBOOL			CompileFieldExpr( UStruct* Scope, FPropertyBase& RequiredType, FToken Token, FToken& ResultType, UBOOL IsSelf, UBOOL IsConcrete );
 	INT				CompileDynamicCast( FToken Token, FToken& ResultType );
-	void			CompileAssignment( const char* Tag );
+	void			CompileAssignment( const TCHAR* Tag );
 	void			CompileAffector();
 	void			CompileDirective();
 	void			CompileSecondPass( UStruct* Node );
@@ -810,47 +797,47 @@ public:
 	void			CompileConst( UStruct* Owner );
 
 	// High-level parsing functions.
-	INT				GetToken( FToken& Token, const FPropertyBase* Hint=NULL, INT NoConsts=0 );
-	INT				GetRawToken( FToken& Token );
+	UBOOL			GetToken( FToken& Token, const FPropertyBase* Hint=NULL, INT NoConsts=0 );
+	UBOOL			GetRawToken( FToken& Token );
 	void			UngetToken( FToken& Token );
-	INT				GetIdentifier( FToken& Token, INT NoConsts=0 );
-	UClass*			GetQualifiedClass( const char* Thing );
+	UBOOL			GetIdentifier( FToken& Token, INT NoConsts=0 );
+	UClass*			GetQualifiedClass( const TCHAR* Thing );
 	UBOOL			GetSymbol( FToken& Token );
-	void			CheckAllow( const char* Thing, int AllowFlags );
+	void			CheckAllow( const TCHAR* Thing, DWORD AllowFlags );
 	void			CheckInScope( UObject* Obj );
-	UField*			FindField( UStruct* InScope, const char* InIdentifier, UClass* FieldClass=UField::StaticClass, const char* Thing=NULL );
+	UField*			FindField( UStruct* InScope, const TCHAR* InIdentifier, UClass* FieldClass=UField::StaticClass(), const TCHAR* Thing=NULL );
 	INT				ConversionCost( const FPropertyBase& Dest, const FPropertyBase& Source );
-	void			SkipStatements( int SubCount, const char* ErrorTag );
-	UBOOL			GetVarType( UStruct* Scope, FPropertyBase& VarProperty, DWORD& ObjectFlags, DWORD Disallow, const char* Thing );
-	UProperty*      GetVarNameAndDim( UStruct* Struct, FPropertyBase& VarProperty, DWORD ObjectFlags, UBOOL NoArrays, UBOOL IsFunction, const char* HardcodedName, const char* Thing, FName Category, UBOOL Skip );
+	void			SkipStatements( int SubCount, const TCHAR* ErrorTag );
+	UBOOL			GetVarType( UStruct* Scope, FPropertyBase& VarProperty, DWORD& ObjectFlags, DWORD Disallow, const TCHAR* Thing );
+	UProperty*      GetVarNameAndDim( UStruct* Struct, FPropertyBase& VarProperty, DWORD ObjectFlags, UBOOL NoArrays, UBOOL IsFunction, const TCHAR* HardcodedName, const TCHAR* Thing, FName Category, UBOOL Skip );
 
 	// Low-level parsing functions.
-	const char*		NestTypeName( ENestType NestType );
-	char			GetChar( UBOOL Literal=0 );
-	char			PeekChar();
-	char			GetLeadingChar();
+	const TCHAR*	NestTypeName( ENestType NestType );
+	TCHAR			GetChar( UBOOL Literal=0 );
+	TCHAR			PeekChar();
+	TCHAR			GetLeadingChar();
 	void			UngetChar();
-	INT				IsEOL( char c );
-	void VARARGS	AddResultText( char* Fmt, ... );
-	INT				GetConstInt( int& Result, const char* Tag=NULL );
-	INT				GetConstFloat( FLOAT& Result, const char* Tag=NULL );
-	const char*		FunctionNameCpp( UFunction* Function );
+	UBOOL			IsEOL( TCHAR c );
+	void VARARGS	AddResultText( TCHAR* Fmt, ... );
+	UBOOL			GetConstInt( int& Result, const TCHAR* Tag=NULL );
+	UBOOL			GetConstFloat( FLOAT& Result, const TCHAR* Tag=NULL );
+	const TCHAR*	FunctionNameCpp( UFunction* Function );
 
 	// Nest management functions.
 	void			PushNest( ENestType NestType, FName ThisName, UStruct* InNode );
-	void			PopNest( ENestType NestType, const char* Descr );
+	void			PopNest( ENestType NestType, const TCHAR* Descr );
 	INT				FindNest( ENestType NestType );
 
 	// Matching predefined text.
-	INT				MatchIdentifier( const char* Match );
-	INT				MatchSymbol( const char* Match );
-	INT				PeekSymbol( const char* Match );
-	INT				PeekIdentifier( const char* Match );
+	UBOOL			MatchIdentifier( FName Match );
+	UBOOL			PeekIdentifier( FName Match );
+	UBOOL			MatchSymbol( const TCHAR* Match );
+	UBOOL			PeekSymbol( const TCHAR* Match );
 
 	// Requiring predefined text.
-	void			RequireIdentifier( const char* Match, const char* Tag );
-	void			RequireSymbol( const char* Match, const char* Tag );
-	void			RequireSizeOfParm( FToken& TypeToken, const char* Tag );
+	void			RequireIdentifier( FName Match, const TCHAR* Tag );
+	void			RequireSymbol( const TCHAR* Match, const TCHAR* Tag );
+	void			RequireSizeOfParm( FToken& TypeToken, const TCHAR* Tag );
 
 	// Retry functions.
 	void			InitRetry( FRetryPoint& Retry );
@@ -863,20 +850,9 @@ public:
 	void			EmitAddressToFixupLater( FNestInfo* Nest, EFixupType Type, FName Name );
 	void			EmitAddressToChainLater( FNestInfo* Nest );
 	void			EmitChainUpdate( FNestInfo* Nest );
-	void			EmitSize( int Size, const char* Tag );
-	void			EmitLet( const FPropertyBase& Type, const char* Tag );
+	void			EmitSize( int Size, const TCHAR* Tag );
+	void			EmitLet( const FPropertyBase& Type, const TCHAR* Tag );
 };
-
-/*-----------------------------------------------------------------------------
-	FScriptWriter inlines.
------------------------------------------------------------------------------*/
-
-inline FArchive& FScriptWriter::Serialize( void* V, int Length )
-{
-	INT iStart = Compiler.TopNode->Script.Add( Length );
-	appMemcpy( &Compiler.TopNode->Script(iStart), V, Length );
-	return *this;
-}
 
 /*-----------------------------------------------------------------------------
 	The End.

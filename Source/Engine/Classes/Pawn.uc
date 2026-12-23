@@ -2,10 +2,10 @@
 // Pawn, the base class of all actors that can be controlled by players or AI.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Pawn expands Actor 
+class Pawn extends Actor 
 	abstract
-	config
-	intrinsic;
+	native
+	nativereplication;
 
 #exec Texture Import File=Textures\Pawn.pcx Name=S_Pawn Mips=Off Flags=2
 
@@ -19,12 +19,14 @@ var bool		bJustLanded;	// used by eyeheight adjustment
 var bool		bUpAndOut;		// used by swimming 
 var bool		bIsWalking;
 var const bool	bHitSlopedWall;	// used by Physics
-var travel bool	bNeverSwitchOnPickup;	// if true, don't automatically switch to picked up weapon
+var globalconfig bool	bNeverSwitchOnPickup;	// if true, don't automatically switch to picked up weapon
+var bool		bWarping;		// Set when travelling through warpzone (so shouldn't telefrag)
+var bool		bUpdatingDisplay; // to avoid infinite recursion through inventory setdisplay
 
 //AI flags
 var(Combat) bool	bCanStrafe;
 var(Orders) bool	bFixedStart;
-var const bool		bReducedSpeed;		//used by movement intrinsices
+var const bool		bReducedSpeed;		//used by movement natives
 var		bool		bCanJump;
 var		bool 		bCanWalk;
 var		bool		bCanSwim;
@@ -38,13 +40,20 @@ var		bool		bHunting;			// tells navigation code that pawn is hunting another paw
 										//	so fall back to finding a path to a visible pathnode if none
 										//	are reachable
 var		bool		bAvoidLedges;		// don't get too close to ledges
+var		bool		bStopAtLedges;		// if bAvoidLedges and bStopAtLedges, Pawn doesn't try to walk along the edge at all
 var		bool		bJumpOffPawn;		
 var		bool		bShootSpecial;
 var		bool		bAutoActivate;
+var		bool		bIsHuman;			// for games which care about whether a pawn is a human
+var		bool		bIsFemale;
+var		bool		bIsMultiSkinned;
+var		bool		bCountJumps;
+var		bool		bAdvancedTactics;	// used during movement between pathnodes
+var		bool		bViewTarget;
 
 // Ticked pawn timers
 var		float		SightCounter;	//Used to keep track of when to check player visibility
-var		float           PainTime;			//used for getting PainTimer() messages (for Lava, no air, etc.)
+var		float       PainTime;		//used for getting PainTimer() messages (for Lava, no air, etc.)
 var		float		SpeechTime;	
 
 // Physics updating time monitoring (for AI monitoring reaching destinations)
@@ -56,9 +65,10 @@ var PointRegion HeadRegion;
 
 // Navigation AI
 var 	float		MoveTimer;
-var 	Actor		MoveTarget;		// set by movement intrinsics
-var		vector	 	Destination;	// set by Movement intrinsics
-var	 	vector		Focus;			// set by Movement intrinsics
+var 	Actor		MoveTarget;		// set by movement natives
+var		Actor		FaceTarget;		// set by strafefacing native
+var		vector	 	Destination;	// set by Movement natives
+var	 	vector		Focus;			// set by Movement natives
 var		float		DesiredSpeed;
 var		float		MaxDesiredSpeed;
 var(Combat) float	MeleeRange; // Max range for melee attack (not including collision radii)
@@ -70,25 +80,24 @@ var(Movement) float      AirSpeed;        // The maximum flying speed.
 var(Movement) float		 AccelRate;		  // max acceleration rate
 var(Movement) float		 JumpZ;      		// vertical acceleration w/ jump
 var(Movement) float      MaxStepHeight;   // Maximum size of upward/downward step.
+var(Movement) float      AirControl;		// amount of AirControl available to the pawn
 
 // AI basics.
 var	 	float		MinHitWall;		// Minimum HitNormal dot Velocity.Normal to get a HitWall from the
 									// physics
 var() 	byte       	Visibility;      //How visible is the pawn? 0 = invisible. 
 									// 128 = normal.  255 = highly visible.
-var		float		Alertness; //-1 to 1 ->Used within specific states for varying reaction to stimuli 
-var		float 		Stimulus; //Strenght of stimulus - Set when stimulus happens, used in Acquisition state 
+var		float		Alertness; // -1 to 1 ->Used within specific states for varying reaction to stimuli 
+var		float 		Stimulus; // Strength of stimulus - Set when stimulus happens, used in Acquisition state 
 var(AI) float		SightRadius;     //Maximum seeing distance.
 var(AI) float		PeripheralVision;//Cosine of limits of peripheral vision.
 var(AI) float		HearingThreshold;  //Minimum noise loudness for hearing
 var		vector		LastSeenPos; 		// enemy position when I last saw enemy (auto updated if EnemyNotVisible() enabled)
 var		vector		LastSeeingPos;		// position where I last saw enemy (auto updated if EnemyNotVisible enabled)
+var		float		LastSeenTime;
 var	 	Pawn    	Enemy;
 
 // Player info.
-var globalconfig string[20]   PlayerName;    // Player name, or blank if none.
-var globalconfig string[20]   TeamName;    // Desired Team name, or blank if none. (Only here to save for config
-var travel byte	 		Team;      	// Player Team, 255 = None for player
 var travel Weapon       Weapon;        // The pawn's current weapon.
 var Weapon				PendingWeapon;	// Will become weapon once current weapon is put down
 var travel Inventory	SelectedItem;	// currently selected inventory item
@@ -107,11 +116,14 @@ var float        OrthoZoom;     // Orthogonal/map view zoom factor.
 var() float      FovAngle;      // X field of view angle in degrees, usually 90.
 
 // Player game statistics.
-var int			DieCount, ItemCount, KillCount, SecretCount;
-var float		score;
+var int			DieCount, ItemCount, KillCount, SecretCount, Spree;
 
 //Health
 var() travel int      Health;          // Health: 100 = normal maximum
+
+// Selection Mesh
+var() string			SelectionMesh;
+var() string			SpecialMesh;
 
 // Inherent Armor (for creatures).
 var() name	ReducedDamageType; //Either a damagetype name or 'All', 'AllEnvironment' (Burned, Corroded, Frozen)
@@ -170,7 +182,7 @@ var(Sounds) sound	WaterStep;
 // Input buttons.
 var input byte
 	bZoom, bRun, bLook, bDuck, bSnapLevel,
-	bStrafe, bFire, bAltFire,
+	bStrafe, bFire, bAltFire, bFreeLook, 
 	bExtra0, bExtra1, bExtra2, bExtra3;
 
 var(Combat) float CombatStyle; // -1 to 1 = low means tends to stay off and snipe, high means tends to charge and melee
@@ -186,65 +198,87 @@ var(Orders) name AlarmTag; // tag of object to go to when see player
 var(Orders) name SharedAlarmTag;
 var	Decoration	carriedDecoration;
 
+var Name PlayerReStartState;
+
+var() localized  string MenuName; //Name used for this pawn type in menus (e.g. player selection) 
+var() localized  string NameArticle; //article used in conjunction with this class (e.g. "a", "an")
+
+var() byte VoicePitch; //for speech
+var() string VoiceType; //for speech
+var float OldMessageTime; //to limit frequency of voice messages
+
+// Route Cache for Navigation
+var NavigationPoint RouteCache[16];
+
+// Replication Info
+var() class<PlayerReplicationInfo> PlayerReplicationInfoClass;
+var PlayerReplicationInfo PlayerReplicationInfo;
+
+// shadow decal
+var Decal Shadow;
+
 replication
 {
-	// Things the server should send to the client.
+	// Variables the server should send to the client.
 	reliable if( Role==ROLE_Authority )
-		Weapon;
-	reliable if( Role==ROLE_Authority && bNetOwner )
-		 PlayerName, Team, TeamName, bIsPlayer, CarriedDecoration, SelectedItem,
-		 GroundSpeed, WaterSpeed, AirSpeed, AccelRate, JumpZ, MaxStepHeight,
-		 bBehindView;
-	unreliable if( Role==ROLE_Authority && bNetOwner && bIsPlayer && bNetInitial )
+		Weapon, PlayerReplicationInfo, Health, bCanFly;
+	reliable if( bNetOwner && Role==ROLE_Authority )
+		 bIsPlayer, CarriedDecoration, SelectedItem,
+		 GroundSpeed, WaterSpeed, AirSpeed, AccelRate, JumpZ, AirControl,
+		 bBehindView, PlayerRestartState;
+	unreliable if( (bNetOwner && bIsPlayer && bNetInitial && Role==ROLE_Authority) || bDemoRecording )
 		ViewRotation;
-	unreliable if( Role==ROLE_Authority && bNetOwner )
-		Health, MoveTarget, Score;
+	unreliable if( bNetOwner && Role==ROLE_Authority )
+         MoveTarget;
+	reliable if( bDemoRecording )
+		EyeHeight;
 
-	// Functions.
-	reliable if( Role==ROLE_Authority && RemoteRole==ROLE_AutonomousProxy )
-		ClientDying, ClientReStart, ClientGameEnded, ClientSetRotation;
-	unreliable if( Role==ROLE_Authority )
-		ClientHearSound, ClientMessage;
-	reliable if( Role<ROLE_Authority )
-		NextItem, SwitchToBestWeapon, bExtra0, bExtra1, bExtra2, bExtra3;
+	// Functions the server calls on the client side.
+	reliable if( RemoteRole==ROLE_AutonomousProxy ) 
+		ClientDying, ClientReStart, ClientGameEnded, ClientSetRotation, ClientSetLocation, ClientPutDown;
+	unreliable if( (!bDemoRecording || bClientDemoRecording && bClientDemoNetFunc) && Role==ROLE_Authority )
+		ClientHearSound;
+	reliable if ( (!bDemoRecording || (bClientDemoRecording && bClientDemoNetFunc)) && Role == ROLE_Authority )
+		ClientVoiceMessage;
+	reliable if ( (!bDemoRecording || (bClientDemoRecording && bClientDemoNetFunc) || (Level.NetMode==NM_Standalone && IsA('PlayerPawn'))) && Role == ROLE_Authority )
+		ClientMessage, TeamMessage, ReceiveLocalizedMessage;
 
-	// Input.
-	unreliable if( Role<ROLE_AutonomousProxy )
-		bZoom, bRun, bLook, bDuck, bSnapLevel, bStrafe;
-	unreliable always if( Role<=ROLE_AutonomousProxy )
-		bFire, bAltFire;
+	// Functions the client calls on the server.
+	unreliable if( Role<ROLE_Authority )
+		SendVoiceMessage, NextItem, SwitchToBestWeapon, TeamBroadcast;
 }
 
 // Latent Movement.
 //Note that MoveTo sets the actor's Destination, and MoveToward sets the
 //actor's MoveTarget.  Actor will rotate towards destination
 
-intrinsic(500) final latent function MoveTo( vector NewDestination, optional float speed);
-intrinsic(502) final latent function MoveToward(actor NewTarget, optional float speed);
-intrinsic(504) final latent function StrafeTo(vector NewDestination, vector NewFocus);
-intrinsic(506) final latent function StrafeFacing(vector NewDestination, actor NewTarget);
-intrinsic(508) final latent function TurnTo(vector NewFocus);
-intrinsic(510) final latent function TurnToward(actor NewTarget);
+native(500) final latent function MoveTo( vector NewDestination, optional float speed);
+native(502) final latent function MoveToward(actor NewTarget, optional float speed);
+native(504) final latent function StrafeTo(vector NewDestination, vector NewFocus);
+native(506) final latent function StrafeFacing(vector NewDestination, actor NewTarget);
+native(508) final latent function TurnTo(vector NewFocus);
+native(510) final latent function TurnToward(actor NewTarget);
 
-// Intrinsic AI functions
+// native AI functions
 //LineOfSightTo() returns true if any of several points of Other is visible 
 // (origin, top, bottom)
-intrinsic(514) final function bool LineOfSightTo(actor Other); 
+native(514) final function bool LineOfSightTo(actor Other); 
 // CanSee() similar to line of sight, but also takes into account Pawn's peripheral vision
-intrinsic(533) final function bool CanSee(actor Other); 
-intrinsic(518) final function Actor FindPathTo(vector aPoint, optional bool bSinglePath, 
+native(533) final function bool CanSee(actor Other); 
+native(518) final function Actor FindPathTo(vector aPoint, optional bool bSinglePath, 
 												optional bool bClearPaths);
-intrinsic(517) final function Actor FindPathToward(actor anActor, optional bool bSinglePath, 
+native(517) final function Actor FindPathToward(actor anActor, optional bool bSinglePath, 
 												optional bool bClearPaths);
-intrinsic(525) final function NavigationPoint FindRandomDest(optional bool bClearPaths);
 
-intrinsic(522) final function ClearPaths();
-intrinsic(523) final function vector EAdjustJump();
+native(525) final function NavigationPoint FindRandomDest(optional bool bClearPaths);
+
+native(522) final function ClearPaths();
+native(523) final function vector EAdjustJump();
 
 //Reachable returns what part of direct path from Actor to aPoint is traversable
 //using the current locomotion method
-intrinsic(521) final function bool pointReachable(vector aPoint);
-intrinsic(520) final function bool actorReachable(actor anActor);
+native(521) final function bool pointReachable(vector aPoint);
+native(520) final function bool actorReachable(actor anActor);
 
 /* PickWallAdjust()
 Check if could jump up over obstruction (only if there is a knee height obstruction)
@@ -252,27 +286,195 @@ If so, start jump, and return current destination
 Else, try to step around - return a destination 90 degrees right or left depending on traces
 out and floor checks
 */
-intrinsic(526) final function bool PickWallAdjust();
-intrinsic(524) final function int FindStairRotation(float DeltaTime);
-intrinsic(527) final latent function WaitForLanding();
-intrinsic(540) final function actor FindBestInventoryPath(out float MinWeight, bool bPredictRespawns);
+native(526) final function bool PickWallAdjust();
+native(524) final function int FindStairRotation(float DeltaTime);
+native(527) final latent function WaitForLanding();
+native(540) final function actor FindBestInventoryPath(out float MinWeight, bool bPredictRespawns);
 
-intrinsic(529) final function AddPawn();
-intrinsic(530) final function RemovePawn();
+native(529) final function AddPawn();
+native(530) final function RemovePawn();
 
 // Pick best pawn target
-intrinsic(531) final function pawn PickTarget(out float bestAim, out float bestDist, vector FireDir, vector projStart);
-intrinsic(534) final function actor PickAnyTarget(out float bestAim, out float bestDist, vector FireDir, vector projStart);
+native(531) final function pawn PickTarget(out float bestAim, out float bestDist, vector FireDir, vector projStart);
+native(534) final function actor PickAnyTarget(out float bestAim, out float bestDist, vector FireDir, vector projStart);
 
 // Force end to sleep
-intrinsic function StopWaiting();
+native function StopWaiting();
 
 event MayFall(); //return true if allowed to fall - called by engine when pawn is about to fall
+event AlterDestination(); // called when using movetoward with bAdvancedTactics true to temporarily modify destination
+
+simulated event RenderOverlays( canvas Canvas )
+{
+	if ( Weapon != None )
+		Weapon.RenderOverlays(Canvas);
+}
+
+function String GetHumanName()
+{
+	if ( PlayerReplicationInfo != None )
+		return PlayerReplicationInfo.PlayerName;
+	return NameArticle$MenuName;
+}
+
+function ClientPutDown(Weapon Current, Weapon Next)
+{
+	Current.ClientPutDown(Next);
+}
+
+function SetDisplayProperties(ERenderStyle NewStyle, texture NewTexture, bool bLighting, bool bEnviroMap )
+{
+	Style = NewStyle;
+	texture = NewTexture;
+	bUnlit = bLighting;
+	bMeshEnviromap = bEnviromap;
+	if ( Weapon != None )
+		Weapon.SetDisplayProperties(Style, Texture, bUnlit, bMeshEnviromap);
+
+	if ( !bUpdatingDisplay && (Inventory != None) )
+	{
+		bUpdatingDisplay = true;
+		Inventory.SetOwnerDisplay();
+	}
+	bUpdatingDisplay = false;
+}
+
+function SetDefaultDisplayProperties()
+{
+	Style = Default.Style;
+	texture = Default.Texture;
+	bUnlit = Default.bUnlit;
+	bMeshEnviromap = Default.bMeshEnviromap;
+	if ( Weapon != None )
+		Weapon.SetDisplayProperties(Weapon.Default.Style, Weapon.Default.Texture, Weapon.Default.bUnlit, Weapon.Default.bMeshEnviromap);
+
+	if ( !bUpdatingDisplay && (Inventory != None) )
+	{
+		bUpdatingDisplay = true;
+		Inventory.SetOwnerDisplay();
+	}
+	bUpdatingDisplay = false;
+}
 
 //
 // Client gateway functions.
 //
-event ClientMessage( coerce string[255] S );
+event ClientMessage( coerce string S, optional name Type, optional bool bBeep );
+event TeamMessage( PlayerReplicationInfo PRI, coerce string S, name Type, optional bool bBeep );
+event ReceiveLocalizedMessage( class<LocalMessage> Message, optional int Switch, optional PlayerReplicationInfo RelatedPRI_1, optional PlayerReplicationInfo RelatedPRI_2, optional Object OptionalObject );
+
+function BecomeViewTarget()
+{
+	bViewTarget = true;
+}
+
+event FellOutOfWorld()
+{
+	Health = -1;
+	SetPhysics(PHYS_None);
+	Weapon = None;
+	Died(None, 'Fell', Location);
+}
+
+function PlayRecoil(float Rate);
+
+function SpecialFire();
+
+function bool CheckFutureSight(float DeltaTime)
+{
+	return true;
+}
+
+function RestartPlayer();
+
+//
+// Broadcast a message to all players, or all on the same team.
+//
+function TeamBroadcast( coerce string Msg)
+{
+	local Pawn P;
+	local bool bGlobal;
+
+	if ( Left(Msg, 1) ~= "@" )
+	{
+		Msg = Right(Msg, Len(Msg)-1);
+		bGlobal = true;
+	}
+
+	if ( Left(Msg, 1) ~= "." )
+		Msg = "."$VoicePitch$Msg;
+
+	if ( bGlobal || !Level.Game.bTeamGame )
+	{
+		if ( Level.Game.AllowsBroadcast(self, Len(Msg)) )
+			for( P=Level.PawnList; P!=None; P=P.nextPawn )
+				if( P.bIsPlayer  || P.IsA('MessagingSpectator') )
+					P.TeamMessage( PlayerReplicationInfo, Msg, 'Say' );
+		return;
+	}
+		
+	if ( Level.Game.AllowsBroadcast(self, Len(Msg)) )
+		for( P=Level.PawnList; P!=None; P=P.nextPawn )
+			if( P.bIsPlayer && (P.PlayerReplicationInfo.Team == PlayerReplicationInfo.Team) )
+			{
+				if ( P.IsA('PlayerPawn') )
+					P.TeamMessage( PlayerReplicationInfo, Msg, 'TeamSay' );
+			}
+}
+
+//------------------------------------------------------------------------------
+// Speech related
+
+function SendGlobalMessage(PlayerReplicationInfo Recipient, name MessageType, byte MessageID, float Wait)
+{
+	SendVoiceMessage(PlayerReplicationInfo, Recipient, MessageType, MessageID, 'GLOBAL');
+}
+
+
+function SendTeamMessage(PlayerReplicationInfo Recipient, name MessageType, byte MessageID, float Wait)
+{
+	SendVoiceMessage(PlayerReplicationInfo, Recipient, MessageType, MessageID, 'TEAM');
+}
+
+function SendVoiceMessage(PlayerReplicationInfo Sender, PlayerReplicationInfo Recipient, name messagetype, byte messageID, name broadcasttype)
+{
+	local Pawn P;
+	local bool bNoSpeak;
+
+	if ( Level.TimeSeconds - OldMessageTime < 2.5 )
+		bNoSpeak = true;
+	else
+		OldMessageTime = Level.TimeSeconds;
+
+	for ( P=Level.PawnList; P!=None; P=P.NextPawn )
+	{
+		if ( P.IsA('PlayerPawn') )
+		{  
+			if ( !bNoSpeak )
+			{
+				if ( (broadcasttype == 'GLOBAL') || !Level.Game.bTeamGame )
+					P.ClientVoiceMessage(Sender, Recipient, messagetype, messageID);
+				else if ( Sender.Team == P.PlayerReplicationInfo.Team )
+					P.ClientVoiceMessage(Sender, Recipient, messagetype, messageID);
+			}
+		}
+		else if ( (P.PlayerReplicationInfo == Recipient) || ((messagetype == 'ORDER') && (Recipient == None)) )
+			P.BotVoiceMessage(messagetype, messageID, self);
+	}
+}
+
+function ClientVoiceMessage(PlayerReplicationInfo Sender, PlayerReplicationInfo Recipient, name messagetype, byte messageID);
+function BotVoiceMessage(name messagetype, byte MessageID, Pawn Sender);
+
+//***************************************************************
+function HandleHelpMessageFrom(Pawn Other);
+
+function FearThisSpot(Actor ASpot);
+
+function float GetRating()
+{
+	return 1000;
+}
 
 function AddVelocity( vector NewVelocity)
 {
@@ -281,6 +483,24 @@ function AddVelocity( vector NewVelocity)
 	if ( (Velocity.Z > 380) && (NewVelocity.Z > 0) )
 		NewVelocity.Z *= 0.5;
 	Velocity += NewVelocity;
+}
+
+function ClientSetLocation( vector NewLocation, rotator NewRotation )
+{
+	local Pawn P;
+
+	ViewRotation      = NewRotation;
+	If ( (ViewRotation.Pitch > RotationRate.Pitch) && (ViewRotation.Pitch < 65536 - RotationRate.Pitch) )
+	{
+		If (ViewRotation.Pitch < 32768) 
+			NewRotation.Pitch = RotationRate.Pitch;
+		else
+			NewRotation.Pitch = 65536 - RotationRate.Pitch;
+	}
+
+	NewRotation.Roll  = 0;
+	SetRotation( NewRotation );
+	SetLocation( NewLocation );
 }
 
 function ClientSetRotation( rotator NewRotation )
@@ -306,18 +526,17 @@ function ClientReStart()
 	Acceleration = vect(0,0,0);
 	BaseEyeHeight = Default.BaseEyeHeight;
 	EyeHeight = BaseEyeHeight;
-	
-	if (Region.Zone.bWaterZone)
+	PlayWaiting();
+
+	if ( Region.Zone.bWaterZone && (PlayerRestartState == 'PlayerWalking') )
 	{
 		if (HeadRegion.Zone.bWaterZone)
 				PainTime = UnderWaterTime;
 		setPhysics(PHYS_Swimming);
 		GotoState('PlayerSwimming');
 	}
-	else if ( (Level.NetMode == NM_StandAlone) && Level.Game.IsA('VRikersGame') )
-		GotoState('PlayerWaking');
 	else
-		GotoState('PlayerWalking'); 
+		GotoState(PlayerReStartState);
 }
 
 function ClientGameEnded()
@@ -327,6 +546,11 @@ function ClientGameEnded()
 
 //=============================================================================
 // Inventory related functions.
+
+function float AdjustDesireFor(Inventory Inv)
+{
+	return 0;
+}
 
 // toss out the weapon currently held
 function TossWeapon()
@@ -377,12 +601,13 @@ function bool AddInventory( inventory NewItem )
 	// Skip if already in the inventory.
 	local inventory Inv;
 	
+	// The item should not have been destroyed if we get here.
+	if (NewItem ==None )
+		log("tried to add none inventory to "$self);
+
 	for( Inv=Inventory; Inv!=None; Inv=Inv.Inventory )
 		if( Inv == NewItem )
 			return false;
-
-	// The item should not have been destroyed if we get here.
-	assert(NewItem!=None);
 
 	// Add to front of inventory chain.
 	NewItem.SetOwner(Self);
@@ -398,6 +623,7 @@ function bool DeleteInventory( inventory Item )
 {
 	// If this item is in our inventory chain, unlink it.
 	local actor Link;
+
 	if ( Item == Weapon )
 		Weapon = None;
 	if ( Item == SelectedItem )
@@ -416,13 +642,19 @@ function bool DeleteInventory( inventory Item )
 // Just changed to pendingWeapon
 function ChangedWeapon()
 {
-	//log("changed weapon");
+	local Weapon OldWeapon;
+
+	OldWeapon = Weapon;
+
 	if (Weapon == PendingWeapon)
 	{
 		if ( Weapon == None )
 			SwitchToBestWeapon();
-		else if ( Weapon.GetStateName() == 'DownWeapon' ) 
+		else if ( Weapon.IsInState('DownWeapon') ) 
 			Weapon.BringUp();
+		if ( Weapon != None )
+			Weapon.SetDefaultDisplayProperties();
+		Inventory.ChangedWeapon(); // tell inventory that weapon changed (in case any effect was being applied)
 		PendingWeapon = None;
 		return;
 	}
@@ -431,10 +663,14 @@ function ChangedWeapon()
 	PlayWeaponSwitch(PendingWeapon);
 	if ( (PendingWeapon != None) && (PendingWeapon.Mass > 20) && (carriedDecoration != None) )
 		DropDecoration();
+	if ( Weapon != None )
+		Weapon.SetDefaultDisplayProperties();
+		
 	Weapon = PendingWeapon;
+	Inventory.ChangedWeapon(); // tell inventory that weapon changed (in case any effect was being applied)
 	if ( Weapon != None )
 	{
-		Weapon.BringUp();
+		Weapon.RaiseUp(OldWeapon);
 		if ( (Level.Game != None) && (Level.Game.Difficulty > 1) )
 			MakeNoise(0.1 * Level.Game.Difficulty);		
 	}
@@ -448,7 +684,7 @@ event bool EncroachingOn( actor Other )
 	if ( (Other.Brush != None) || (Brush(Other) != None) )
 		return true;
 		
-	if (!bIsPlayer && (Pawn(Other) != None))
+	if ( (!bIsPlayer || bWarping) && (Pawn(Other) != None))
 		return true;
 		
 	return false;
@@ -469,13 +705,13 @@ function gibbedBy(actor Other)
 	if (instigatedBy == None)
 		instigatedBy = Other.instigator;
 	health = -1000; //make sure gibs
-	Died(instigatedBy, 'gibbed', Location);
+	Died(instigatedBy, 'Gibbed', Location);
 }
 
 event PlayerTimeOut()
 {
 	if (Health > 0)
-		Died(None, 'suicided', Location);
+		Died(None, 'Suicided', Location);
 }
 
 //Base change - if new base is pawn or decoration, damage based on relative mass and old velocity
@@ -486,6 +722,8 @@ function JumpOffPawn()
 	Velocity.Z = 180;
 	SetPhysics(PHYS_Falling);
 }
+
+function UnderLift(Mover M);
 
 singular event BaseChange()
 {
@@ -511,16 +749,28 @@ event LongFall();
 // Network related functions.
 
 
-event Destroyed()
+simulated event Destroyed()
 {
 	local Inventory Inv;
+	local Pawn OtherPawn;
+
+	if ( Shadow != None )
+		Shadow.Destroy();
+	if ( Role < ROLE_Authority )
+		return;
 
 	RemovePawn();
 
 	for( Inv=Inventory; Inv!=None; Inv=Inv.Inventory )   
 		Inv.Destroy();
+	Weapon = None;
+	Inventory = None;
 	if ( bIsPlayer && (Level.Game != None) )
 		Level.Game.logout(self);
+	if ( PlayerReplicationInfo != None )
+		PlayerReplicationInfo.Destroy();
+	for ( OtherPawn=Level.PawnList; OtherPawn!=None; OtherPawn=OtherPawn.nextPawn )
+		OtherPawn.Killed(None, self, '');
 	Super.Destroyed();
 }
 
@@ -528,9 +778,15 @@ event Destroyed()
 // functions.
 
 //
-// Intrinsic client-side functions.
+// native client-side functions.
 //
-intrinsic simulated event ClientHearSound ( actor Actor, int Id, sound S, vector SoundLocation, vector Parameters );
+native simulated event ClientHearSound ( 
+	actor Actor, 
+	int Id, 
+	sound S, 
+	vector SoundLocation, 
+	vector Parameters 
+);
 
 //
 // Called immediately before gameplay begins.
@@ -545,7 +801,6 @@ event PreBeginPlay()
 	// Set instigator to self.
 	Instigator = Self;
 	DesiredRotation = Rotation;
-	SplashTime = Level.TimeSeconds;
 	SightCounter = 0.2 * FRand();  //offset randomly 
 	if ( Level.Game != None )
 		Skill += Level.Game.Difficulty; 
@@ -557,16 +812,36 @@ event PreBeginPlay()
 		SetCollisionSize(CollisionRadius*DrawScale/Default.DrawScale, CollisionHeight*DrawScale/Default.DrawScale);
 		Health = Health * DrawScale/Default.DrawScale;
 	}
-		
+
+	if (bIsPlayer)
+	{
+		if (PlayerReplicationInfoClass != None)
+			PlayerReplicationInfo = Spawn(PlayerReplicationInfoClass, Self,,vect(0,0,0),rot(0,0,0));
+		else
+			PlayerReplicationInfo = Spawn(class'PlayerReplicationInfo', Self,,vect(0,0,0),rot(0,0,0));
+		InitPlayerReplicationInfo();
+	}
+
 	if (!bIsPlayer) 
-		{
-			EyeHeight = 0.8 * CollisionHeight; //FIXME - if all baseeyeheights set right, use them
-			BaseEyeHeight = EyeHeight;
-			if (Fatness == 0) //vary monster fatness slightly if at default
-				Fatness = 120 + Rand(8) + Rand(8);
-		}
-	else if (PlayerName == "")
-		PlayerName = "Player";
+	{
+		if ( BaseEyeHeight == 0 )
+			BaseEyeHeight = 0.8 * CollisionHeight;
+		EyeHeight = BaseEyeHeight;
+		if (Fatness == 0) //vary monster fatness slightly if at default
+			Fatness = 120 + Rand(8) + Rand(8);
+	}
+
+	if ( menuname == "" )
+		menuname = GetItemName(string(class));
+
+	if (SelectionMesh == "")
+		SelectionMesh = string(Mesh);
+}
+
+event PostBeginPlay()
+{
+	Super.PostBeginPlay();
+	SplashTime = 0;
 }
 
 /* PreSetMovement()
@@ -586,6 +861,56 @@ function PreSetMovement()
 	if (Intelligence == BRAINS_Human)
 		bCanDoSpecial = true;
 }
+
+//=============================================================================
+// Multiskin support
+static function SetMultiSkin( actor SkinActor, string SkinName, string FaceName, byte TeamNum )
+{
+	local Texture NewSkin;
+
+	if(SkinName != "")
+	{
+		NewSkin = texture(DynamicLoadObject(SkinName, class'Texture'));
+		if ( NewSkin != None )
+			SkinActor.Skin = NewSkin;
+	}
+}
+
+static function GetMultiSkin( Actor SkinActor, out string SkinName, out string FaceName )
+{
+	SkinName = String(SkinActor.Skin);
+	FaceName = "";
+}
+
+static function bool SetSkinElement(Actor SkinActor, int SkinNo, string SkinName, string DefaultSkinName)
+{
+	local Texture NewSkin;
+
+	NewSkin = Texture(DynamicLoadObject(SkinName, class'Texture'));
+	if ( NewSkin != None )
+	{
+		SkinActor.Multiskins[SkinNo] = NewSkin;
+		return True;
+	}
+	else
+	{
+		log("Failed to load "$SkinName);
+		if(DefaultSkinName != "")
+		{
+			NewSkin = Texture(DynamicLoadObject(DefaultSkinName, class'Texture'));
+			SkinActor.Multiskins[SkinNo] = NewSkin;
+		}
+		return False;
+	}
+}
+
+//=============================================================================
+// Replication
+function InitPlayerReplicationInfo()
+{
+	if (PlayerReplicationInfo.PlayerName == "")
+		PlayerReplicationInfo.PlayerName = class'GameInfo'.Default.DefaultPlayerName;
+}
 	
 //=============================================================================
 // Animation playing - should be implemented in subclass, 
@@ -595,7 +920,7 @@ function PreSetMovement()
 
 function PlayRunning()
 {
-	////log("Error - PlayRunning should be implemented in subclass of "$class);
+	////log("Error - PlayRunning should be implemented in subclass of"@class);
 }
 
 function PlayWalking()
@@ -713,7 +1038,7 @@ function PlayDying(name DamageType, vector HitLoc)
 
 function PlayGutHit(float tweentime)
 {
-	log("Error - play gut hit must be implemented in subclass of "$class);
+	log("Error - play gut hit must be implemented in subclass of"@class);
 }
 
 function PlayHeadHit(float tweentime)
@@ -752,7 +1077,7 @@ function actor TraceShot(out vector HitLocation, out vector HitNormal, vector En
 /* Adjust hit location - adjusts the hit location in for pawns, and returns
 true if it was really a hit, and false if not (for ducking, etc.)
 */
-function bool AdjustHitLocation(out vector HitLocation, vector TraceDir)
+simulated function bool AdjustHitLocation(out vector HitLocation, vector TraceDir)
 {
 	local float adjZ, maxZ;
 
@@ -933,6 +1258,26 @@ function GrabDecoration()
 	
 function StopFiring();
 
+function ShakeView( float shaketime, float RollMag, float vertmag);
+
+function TakeFallingDamage()
+{
+	if (Velocity.Z < -1.4 * JumpZ)
+	{
+		MakeNoise(-0.5 * Velocity.Z/(FMax(JumpZ, 150.0)));
+		if (Velocity.Z <= -750 - JumpZ)
+		{
+			if ( (Velocity.Z < -1650 - JumpZ) && (ReducedDamageType != 'All') )
+				TakeDamage(1000, None, Location, vect(0,0,0), 'Fell');
+			else if ( Role == ROLE_Authority )
+				TakeDamage(-0.15 * (Velocity.Z + 700 + JumpZ), None, Location, vect(0,0,0), 'Fell');
+			ShakeView(0.175 - 0.00007 * Velocity.Z, -0.85 * Velocity.Z, -0.002 * Velocity.Z);
+		}
+	}
+	else if ( Velocity.Z > 0.5 * Default.JumpZ )
+		MakeNoise(0.35);				
+}
+
 /* AdjustAim()
 ScriptedPawn version does adjustment for non-controlled pawns. 
 PlayerPawn version does the adjustment for player aiming help.
@@ -962,11 +1307,11 @@ function SetMovementPhysics()
 	//implemented in sub-class
 }
 
-function PlayHit(float Damage, vector HitLocation, name damageType, float MomentumZ)
+function PlayHit(float Damage, vector HitLocation, name damageType, vector Momentum)
 {
 }
 
-function PlayDeathHit(float Damage, vector HitLocation, name damageType)
+function PlayDeathHit(float Damage, vector HitLocation, name damageType, vector Momentum)
 {
 }
 
@@ -975,7 +1320,14 @@ function TakeDamage( int Damage, Pawn instigatedBy, Vector hitlocation,
 {
 	local int actualDamage;
 	local bool bAlreadyDead;
-	
+
+	if ( Role < ROLE_Authority )
+	{
+		log(self$" client damage type "$damageType$" by "$instigatedBy);
+		return;
+	}
+
+	//log(self@"take damage in state"@GetStateName());	
 	bAlreadyDead = (Health <= 0);
 
 	if (Physics == PHYS_None)
@@ -1004,28 +1356,41 @@ function TakeDamage( int Damage, Pawn instigatedBy, Vector hitlocation,
 		((ReducedDamageType != '') && (ReducedDamageType == damageType)) )
 		actualDamage = float(actualDamage) * (1 - ReducedDamagePct);
 	
+	if ( Level.Game.DamageMutator != None )
+		Level.Game.DamageMutator.MutatorTakeDamage( ActualDamage, Self, InstigatedBy, HitLocation, Momentum, DamageType );
 	Health -= actualDamage;
 	if (CarriedDecoration != None)
 		DropDecoration();
+	if ( HitLocation == vect(0,0,0) )
+		HitLocation = Location;
 	if (Health > 0)
 	{
-		if (instigatedBy != None)
+		if ( (instigatedBy != None) && (instigatedBy != Self) )
 			damageAttitudeTo(instigatedBy);
-		PlayHit(actualDamage, hitLocation, damageType, Momentum.Z);
+		PlayHit(actualDamage, hitLocation, damageType, Momentum);
 	}
 	else if ( !bAlreadyDead )
 	{
+		//log(self$" died");
 		NextState = '';
-		PlayDeathHit(actualDamage, hitLocation, damageType);
+		PlayDeathHit(actualDamage, hitLocation, damageType, Momentum);
 		if ( actualDamage > mass )
 			Health = -1 * actualDamage;
-		Enemy = instigatedBy;
+		if ( (instigatedBy != None) && (instigatedBy != Self) )
+			damageAttitudeTo(instigatedBy);
 		Died(instigatedBy, damageType, HitLocation);
 	}
 	else
 	{
-		Warn(self$" took regular damage while already dead");
-		GotoState('Dying');
+		//Warn(self$" took regular damage "$damagetype$" from "$instigator$" while already dead");
+		// SpawnGibbedCarcass();
+		if ( bIsPlayer )
+		{
+			HidePlayer();
+			GotoState('Dying');
+		}
+		else
+			Destroy();
 	}
 	MakeNoise(1.0); 
 }
@@ -1037,12 +1402,9 @@ function Died(pawn Killer, name damageType, vector HitLocation)
 
 	if ( bDeleteMe )
 		return; //already destroyed
-	OtherPawn = Level.PawnList;
-	while ( OtherPawn != None )
-	{
+	Health = Min(0, Health);
+	for ( OtherPawn=Level.PawnList; OtherPawn!=None; OtherPawn=OtherPawn.nextPawn )
 		OtherPawn.Killed(Killer, self, damageType);
-		OtherPawn = OtherPawn.nextPawn;
-	}
 	if ( CarriedDecoration != None )
 		DropDecoration();
 	level.game.Killed(Killer, self, damageType);
@@ -1052,7 +1414,7 @@ function Died(pawn Killer, name damageType, vector HitLocation)
 			A.Trigger( Self, Killer );
 	Level.Game.DiscardInventory(self);
 	Velocity.Z *= 1.3;
-	if ( (damageType != 'decapitated') && Gibbed() )
+	if ( Gibbed(damageType) )
 	{
 		SpawnGibbedCarcass();
 		if ( bIsPlayer )
@@ -1060,13 +1422,15 @@ function Died(pawn Killer, name damageType, vector HitLocation)
 		else
 			Destroy();
 	}
+	PlayDying(DamageType, HitLocation);
+	if ( Level.Game.bGameEnded )
+		return;
 	if ( RemoteRole == ROLE_AutonomousProxy )
 		ClientDying(DamageType, HitLocation);
-	PlayDying(DamageType, HitLocation);
 	GotoState('Dying');
 }
 
-function bool Gibbed()
+function bool Gibbed(name damageType)
 {
 	return false;
 }
@@ -1091,26 +1455,25 @@ function HidePlayer()
 event HearNoise( float Loudness, Actor NoiseMaker);
 event SeePlayer( actor Seen );
 event UpdateEyeHeight( float DeltaTime );
+event UpdateTactics(float DeltaTime); // for advanced tactics
 event EnemyNotVisible();
 
 function Killed(pawn Killer, pawn Other, name damageType)
 {
-	//implemented in subclass
+	if ( Enemy == Other )
+		Enemy = None;
 }
 
 //Typically implemented in subclass
-function string[64] KillMessage(name damageType, pawn Other)
+function string KillMessage( name damageType, pawn Other )
 {
-	local string[64] message;
+	local string message;
 
 	message = Level.Game.CreatureKillMessage(damageType, Other);
-	return (message$class);
+	return (message$namearticle$menuname);
 }
 
-function damageAttitudeTo(pawn Other)
-	{
-	//should be implemented in subclass
-	}
+function damageAttitudeTo(pawn Other);
 
 function Falling()
 	{
@@ -1119,6 +1482,11 @@ function Falling()
 		PlayInAir();
 	}
 
+//LEGEND:begin
+// Pawn interface called while PHYS_Walking and PHYS_Swimming to update the pawn with 
+// the latest information about the walk surface
+event WalkTexture( texture Texture, vector StepLocation, vector StepNormal );
+//LEGEND:end
 
 event Landed(vector HitNormal)
 {
@@ -1130,7 +1498,6 @@ event Landed(vector HitNormal)
 	bJustLanded = true;
 }
 
-//FIXME?  right now I only check for painzones in foot zone changes
 event FootZoneChange(ZoneInfo newFootZone)
 {
 	local actor HitActor;
@@ -1246,7 +1613,7 @@ event PainTimer()
 				Level.Game.SpecialDamageString = FootRegion.Zone.DamageString;
 			TakeDamage(int(float(FootRegion.Zone.DamagePerSec) * depth), None, Location, vect(0,0,0), FootRegion.Zone.DamageType); 
 		}
-		else
+		else if ( Health < Default.Health )
 			Health = Min(Default.Health, Health - depth * FootRegion.Zone.DamagePerSec);
 
 		if (Health > 0)
@@ -1254,7 +1621,7 @@ event PainTimer()
 	}
 	else if ( HeadRegion.Zone.bWaterZone )
 	{
-		TakeDamage(5, None, Location, vect(0,0,0), 'drowned'); 
+		TakeDamage(5, None, Location + CollisionHeight * vect(0,0,0.5), vect(0,0,0), 'Drowned'); 
 		if ( Health > 0 )
 			PainTime = 2.0;
 	}
@@ -1288,7 +1655,7 @@ function bool CheckWaterJump(out vector WallNormal)
 	return false;
 }
 
-function bool SwitchToBestWeapon()
+exec function bool SwitchToBestWeapon()
 {
 	local float rating;
 	local int usealt;
@@ -1297,13 +1664,14 @@ function bool SwitchToBestWeapon()
 		return false;
 
 	PendingWeapon = Inventory.RecommendWeapon(rating, usealt);
-
+	if ( PendingWeapon == Weapon )
+		PendingWeapon = None;
 	if ( PendingWeapon == None )
 		return false;
 
 	if ( Weapon == None )
 		ChangedWeapon();
-	else if ( Weapon != PendingWeapon )
+	if ( Weapon != PendingWeapon )
 		Weapon.PutDown();
 
 	return (usealt > 0);
@@ -1311,7 +1679,7 @@ function bool SwitchToBestWeapon()
 
 State Dying
 {
-ignores SeePlayer, EnemyNotVisible, HearNoise, KilledBy, Trigger, Bump, HitWall, HeadZoneChange, FootZoneChange, ZoneChange, Falling, WarnTarget, Died;
+ignores SeePlayer, EnemyNotVisible, HearNoise, KilledBy, Trigger, Bump, HitWall, HeadZoneChange, FootZoneChange, ZoneChange, Falling, WarnTarget, Died, LongFall, PainTimer;
 
 	function TakeDamage( int Damage, Pawn instigatedBy, Vector hitlocation, 
 							Vector momentum, name damageType)
@@ -1321,7 +1689,7 @@ ignores SeePlayer, EnemyNotVisible, HearNoise, KilledBy, Trigger, Bump, HitWall,
 		Health = Health - Damage;
 		Momentum = Momentum/Mass;
 		AddVelocity( momentum ); 
-		if ( !bHidden && Gibbed() )
+		if ( !bHidden && Gibbed(damageType) )
 		{
 			bHidden = true;
 			SpawnGibbedCarcass();
@@ -1358,7 +1726,7 @@ ignores SeePlayer, EnemyNotVisible, HearNoise, KilledBy, Trigger, Bump, HitWall,
 
 state GameEnded
 {
-ignores SeePlayer, HearNoise, KilledBy, Bump, HitWall, HeadZoneChange, FootZoneChange, ZoneChange, Falling, TakeDamage, WarnTarget;
+ignores SeePlayer, HearNoise, KilledBy, Bump, HitWall, HeadZoneChange, FootZoneChange, ZoneChange, Falling, TakeDamage, WarnTarget, Died;
 
 	function BeginState()
 	{
@@ -1369,6 +1737,7 @@ ignores SeePlayer, HearNoise, KilledBy, Bump, HitWall, HeadZoneChange, FootZoneC
 
 defaultproperties
 {
+	 NameArticle=" a "
      OrthoZoom=+40000.000000
      FovAngle=+00090.000000
      Health=100
@@ -1406,5 +1775,8 @@ defaultproperties
 	 Texture=S_Pawn
      RemoteRole=ROLE_SimulatedProxy
 	 AnimSequence=Fighter
-     NetPriority=+00004.000000
+     NetPriority=+00002.000000
+	 PlayerRestartState=PlayerWalking
+	 PlayerReplicationInfoClass=Class'Engine.PlayerReplicationInfo'
+	 AirControl=+0.05
 }

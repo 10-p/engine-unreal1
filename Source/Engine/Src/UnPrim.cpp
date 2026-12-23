@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnPrim.cpp: Unreal primitive functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -22,15 +22,10 @@ IMPLEMENT_CLASS(UPrimitive);
 void UPrimitive::Serialize( FArchive& Ar )
 {
 	guard(UPrimitive::Serialize);
-	UObject::Serialize( Ar );
-	if( Ar.Ver() <= 40 ) //oldver
-	{
-		FPlane Old;
-		Ar << BoundingBox;
-		Ar << Old;
-		BoundingSphere = FSphere(0);
-	}
-	else Ar << BoundingBox << BoundingSphere;
+	Super::Serialize( Ar );
+
+	Ar << BoundingBox << BoundingSphere;
+
 	unguard;
 }
 
@@ -57,7 +52,7 @@ FBox UPrimitive::GetCollisionBoundingBox( const AActor *Owner ) const
 // GetRenderBoundingBox.
 // Treats the primitive as a cylinder.
 //
-FBox UPrimitive::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const
+FBox UPrimitive::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact )
 {
 	guard(UPrimitive::GetRenderBoundingBox);
 	if( Owner )
@@ -76,7 +71,7 @@ FBox UPrimitive::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const
 // GetRenderBoundingSphere.
 // Treats the primitive as a cylinder.
 //
-FSphere UPrimitive::GetRenderBoundingSphere( const AActor* Owner, UBOOL Exact ) const
+FSphere UPrimitive::GetRenderBoundingSphere( const AActor* Owner, UBOOL Exact )
 {
 	guard(UPrimitive::GetRenderBoundingSphere);
 	if( Owner )

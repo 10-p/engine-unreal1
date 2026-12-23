@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnViewport.cpp: Generic Unreal viewport code
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -14,17 +14,183 @@
 	URenderDevice.
 -----------------------------------------------------------------------------*/
 
-void URenderDevice::InternalClassInitializer( UClass* Class )
+#define LINE_NEAR_CLIP_Z 1.0
+
+//
+// Init URenderDevice class.
+//
+void URenderDevice::StaticConstructor()
 {
-	guard(URenderDevice::InternalClassInitializer);
-	if( appStricmp( Class->GetName(), "RenderDevice" )==0 )
+	guard(URenderDevice::StaticConstructor);
+
+	new(GetClass(),TEXT("VolumetricLighting"),RF_Public)UBoolProperty(CPP_PROPERTY(VolumetricLighting), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("VolumetricLightingMeshes"),RF_Public)UBoolProperty(CPP_PROPERTY(VolumetricLightingMeshes), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("ShinySurfaces"),     RF_Public)UBoolProperty(CPP_PROPERTY(ShinySurfaces     ), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("Coronas"),           RF_Public)UBoolProperty(CPP_PROPERTY(Coronas           ), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("HighDetailActors"),  RF_Public)UBoolProperty(CPP_PROPERTY(HighDetailActors  ), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("Description"),       RF_Public)UStrProperty(CPP_PROPERTY(Description        ), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("DescFlags"),         RF_Public)UIntProperty(CPP_PROPERTY(DescFlags          ), TEXT("Client"), CPF_Config );
+	new(GetClass(),TEXT("DetailTextures"),    RF_Public)UBoolProperty(CPP_PROPERTY(DetailTextures     ), TEXT("Client"), CPF_Config );
+
+	DecompFormat = TEXF_P8;
+
+	unguard;
+}
+
+//
+// Draw a clipped 2D line.
+//
+void URenderDevice::Draw2DClippedLine
+(
+	FSceneNode*		Frame,
+	FPlane			Color,
+	DWORD			LineFlags,
+	FVector			P1,
+	FVector			P2
+)
+{
+	guard(URenderDevice::Draw2DClippedLine);
+
+	// X clip it.
+	if( P1.X > P2.X )
+		Exchange( P1, P2 );
+	if( P2.X<0 || P1.X>Frame->FX )
+		return;
+	if( P1.X<0 )
 	{
-		new(Class,"VolumetricLighting",RF_Public)UBoolProperty(CPP_PROPERTY(VolumetricLighting), "Client", CPF_Config );
-		new(Class,"VolumetricLightingMeshes",RF_Public)UBoolProperty(CPP_PROPERTY(VolumetricLightingMeshes), "Client", CPF_Config );
-		new(Class,"ShinySurfaces",     RF_Public)UBoolProperty(CPP_PROPERTY(ShinySurfaces     ), "Client", CPF_Config );
-		new(Class,"Coronas",           RF_Public)UBoolProperty(CPP_PROPERTY(Coronas           ), "Client", CPF_Config );
-		new(Class,"HighDetailActors",  RF_Public)UBoolProperty(CPP_PROPERTY(HighDetailActors  ), "Client", CPF_Config );
+		if( Abs(P2.X-P1.X)<0.001 )
+			return;
+		P1.Y += (0-P1.X)*(P2.Y-P1.Y)/(P2.X-P1.X);
+		P1.X  = 0;
 	}
+	if( P2.X>=Frame->FX )
+	{
+		if( Abs(P2.X-P1.X)<0.001 )
+			return;
+		P2.Y += ((Frame->FX-1.0)-P2.X)*(P2.Y-P1.Y)/(P2.X-P1.X);
+		P2.X  = Frame->FX-1.0;
+	}
+
+	// Y clip it.
+	if( P1.Y > P2.Y )
+		Exchange( P1, P2 );
+	if( P2.Y < 0 || P1.Y > Frame->FY )
+		return;
+	if( P1.Y < 0 )
+	{
+		if( Abs(P2.Y-P1.Y)<0.001 )
+			return;
+		P1.X += (0-P1.Y)*(P2.X-P1.X)/(P2.Y-P1.Y);
+		P1.Y  = 0;
+	}
+	if( P2.Y >= Frame->FY )
+	{
+		if( Abs(P2.Y-P1.Y)<0.001 )
+			return;
+		P2.X += ((Frame->FY-1.0)-P2.Y)*(P2.X-P1.X)/(P2.Y-P1.Y);
+		P2.Y  = Frame->FY-1.0;
+	}
+
+	// Assure no coordinates are out of bounds. 
+	ClipFloatFromZero(P1.X,Frame->FX);
+	ClipFloatFromZero(P2.X,Frame->FX);
+	ClipFloatFromZero(P1.Y,Frame->FY);
+	ClipFloatFromZero(P2.Y,Frame->FY);
+
+	// Draw it.
+	Draw2DLine( Frame, Color, LineFlags, P1, P2 );
+
+	unguard;
+}
+
+UBOOL URenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
+{
+	guard(UVRenderDevice::Exec);
+
+	if( ParseCommand(&Cmd,TEXT("GetDetailTextures")) )
+	{
+		Ar.Logf( TEXT("%i"), DetailTextures );
+		return 1;
+	} 
+	else if( ParseCommand(&Cmd,TEXT("ToggleDetailTextures")) )
+	{
+		DetailTextures ^= 1;
+		SaveConfig();
+		return 1;
+	}
+	else
+		return 0;
+
+	unguard;
+}
+
+//
+// Draw a clipped 3D line.
+//
+void URenderDevice::Draw3DLine
+(
+	FSceneNode*		Frame,
+	FPlane			Color,
+	DWORD			LineFlags,
+	FVector			P1,
+	FVector			P2
+)
+{
+	guard(URenderDevice::Draw3DLine);
+	FLOAT SX2 = Frame->FX2;
+	FLOAT SY2 = Frame->FY2;
+
+	// Transform.
+	P1 = P1.TransformPointBy( Frame->Coords );
+	P2 = P2.TransformPointBy( Frame->Coords );
+	if( Frame->Viewport->IsOrtho() )
+	{
+		// Zoom.
+		P1 = P1 / Frame->Zoom + FVector( SX2, SY2, 0 );
+		P2 = P2 / Frame->Zoom + FVector( SX2, SY2, 0 );
+
+		// See if points form a line parallel to our line of sight (i.e. line appears as a dot).
+		if( Abs(P2.X-P1.X)+Abs(P1.Y-P2.Y)<0.2 )
+		{
+			// Line is visible as a point.
+			if( Frame->Viewport->Actor->OrthoZoom < ORTHO_LOW_DETAIL )
+				Draw2DPoint( Frame, Color, LINE_None, P1.X-1, P1.Y-1, P1.X+1, P1.Y+1, 1.0 );
+			return;
+		}
+	}
+	else
+	{
+		// Calculate delta, discard line if points are identical.
+		FVector D = P2-P1;
+		if( D.SizeSquared() < Square(0.01) )
+			return;
+
+		// Clip to near clipping plane.
+		if( P1.Z <= LINE_NEAR_CLIP_Z )
+		{
+			// Clip P1 to NCP.
+			if( P2.Z<(LINE_NEAR_CLIP_Z-0.01) )
+				return;
+			P1.X +=  (LINE_NEAR_CLIP_Z-P1.Z) * D.X/D.Z;
+			P1.Y +=  (LINE_NEAR_CLIP_Z-P1.Z) * D.Y/D.Z;
+			P1.Z  =  (LINE_NEAR_CLIP_Z);
+		}
+		else if( P2.Z<(LINE_NEAR_CLIP_Z-0.01) )
+		{
+			// Clip P2 to NCP.
+			P2.X += (LINE_NEAR_CLIP_Z-P2.Z) * D.X/D.Z;
+			P2.Y += (LINE_NEAR_CLIP_Z-P2.Z) * D.Y/D.Z;
+			P2.Z =  (LINE_NEAR_CLIP_Z);
+		}
+
+		// Calculate perspective.
+		P1.Z = 1.0/P1.Z; P1.X = P1.X * Frame->Proj.Z * P1.Z + SX2; P1.Y = P1.Y * Frame->Proj.Z * P1.Z + SY2;
+		P2.Z = 1.0/P2.Z; P2.X = P2.X * Frame->Proj.Z * P2.Z + SX2; P2.Y = P2.Y * Frame->Proj.Z * P2.Z + SY2;
+	}
+
+	// Clip it and draw it.
+	Draw2DClippedLine( Frame, Color, LineFlags, P1, P2 );
+
 	unguard;
 }
 
@@ -35,8 +201,14 @@ void URenderDevice::InternalClassInitializer( UClass* Class )
 void UViewport::Serialize( FArchive& Ar )
 {
 	guard(UViewport::Serialize);
-	UPlayer::Serialize(Ar);
+	Super::Serialize( Ar );
 	Ar << Console << MiscRes << Canvas << RenDev << Input;
+	unguard;
+}
+void* UViewport::GetServer()
+{
+	guard(UViewport::GetServer);
+	return NULL;
 	unguard;
 }
 IMPLEMENT_CLASS(UViewport);
@@ -54,15 +226,18 @@ UBOOL UViewport::SetDrag( UBOOL NewDrag )
 	guard(UViewport::SetDrag);
 	UBOOL Result = Dragging;
 	Dragging = NewDrag;
-	if( Dragging && !Result )
+	if( GIsRunning )
 	{
-		// First hit.
-		Client->Engine->MouseDelta( this, MOUSE_FirstHit, 0, 0 );
-	}
-	else if( Result && !Dragging )
-	{
-		// Last release.
-		Client->Engine->MouseDelta( this, MOUSE_LastRelease, 0, 0 );
+		if( Dragging && !Result )
+		{
+			// First hit.
+			GetOuterUClient()->Engine->MouseDelta( this, MOUSE_FirstHit, 0, 0 );
+		}
+		else if( Result && !Dragging )
+		{
+			// Last release.
+			GetOuterUClient()->Engine->MouseDelta( this, MOUSE_LastRelease, 0, 0 );
+		}
 	}
 	return Result;
 	unguard;
@@ -72,9 +247,9 @@ UBOOL UViewport::SetDrag( UBOOL NewDrag )
 	AutoFOV.
 -----------------------------------------------------------------------------*/
 
-// The [ufront.AutoFOV] section is parsed once, on first use: the values change only across a launch.
 ENGINE_API FLOAT GAutoFovFrameBase = 90.0f;
 
+// Parsed once on first use, from the [ufront.AutoFOV] ini section.
 static UBOOL  GAutoFovParsed  = 0;
 static INT    GAutoFovMode    = AUTOFOV_Adaptive;
 static FLOAT  GAutoFovRef     = 4.0f / 3.0f;
@@ -82,31 +257,39 @@ static FLOAT  GAutoFovWeapon  = 1.0f;
 static INT    GAutoFovLastX    = -1;
 static INT    GAutoFovLastY    = -1;
 static FLOAT  GAutoFovLastBase = -1.0f;
+static INT    GAutoFovUi       = 1;
+static FLOAT  GAutoFovUiScale  = 1.0f;
+static FLOAT  GAutoFovUiLastLog = -1.0f;
 
 static void ufrontParseAutoFov()
 {
 	guard(ufrontParseAutoFov);
 	GAutoFovParsed = 1;
 
-	// [ufront.AutoFOV] is a plain config section, not a class: UGameEngine::Draw (Engine) reads it, the client
-	// class lives in a driver package Engine cannot reach, and the packages' classes cannot gain properties. A
-	// free section is readable anywhere and is one obvious block for a human to edit.
+	// [ufront.AutoFOV] is a plain config section, not a class: it is read from UGameEngine::Draw (Engine),
+	// which cannot reach the client's driver package, and a retail Engine.u class cannot gain properties.
 	INT   Mode = GAutoFovMode;
 	FLOAT Ref  = GAutoFovRef;
 	FLOAT Weap = GAutoFovWeapon;
-	GetConfigInt  ( "ufront.AutoFOV", "AutoFOV",         Mode );
-	GetConfigFloat( "ufront.AutoFOV", "ReferenceAspect", Ref  );
-	GetConfigFloat( "ufront.AutoFOV", "WeaponScale",     Weap );
+	INT   Ui   = GAutoFovUi;
+	FLOAT UiSc = GAutoFovUiScale;
+	GConfig->GetInt  ( TEXT("ufront.AutoFOV"), TEXT("AutoFOV"),         Mode );
+	GConfig->GetFloat( TEXT("ufront.AutoFOV"), TEXT("ReferenceAspect"), Ref  );
+	GConfig->GetFloat( TEXT("ufront.AutoFOV"), TEXT("WeaponScale"),     Weap );
+	GConfig->GetInt  ( TEXT("ufront.AutoFOV"), TEXT("AutoFOVUI"),       Ui   );
+	GConfig->GetFloat( TEXT("ufront.AutoFOV"), TEXT("UIScale"),         UiSc );
 
-	// The section is the only setting. A launch that needs another value sets the key with the generic config
-	// switch, e.g. `-ini:System:[ufront.AutoFOV]:AutoFOV=0` (appApplyIniOverrides), which writes it into the ini.
+	// The ini is the only source; from outside a value is set with the generic config switch
+	// (`-ini:System:[ufront.AutoFOV]:AutoFOV=0`, appApplyIniOverrides), which writes it into the ini.
 	GAutoFovMode   = Clamp( Mode, (INT)AUTOFOV_Off, (INT)AUTOFOV_Adaptive );
 	GAutoFovRef    = (Ref  > 0.01f) ? Ref : (4.0f / 3.0f);
 	GAutoFovWeapon = Clamp( Weap, 0.0f, 4.0f );
+	GAutoFovUi      = Clamp( Ui, 0, 1 );
+	GAutoFovUiScale = Clamp( UiSc, 0.1f, 4.0f );
 
 	if( GUfrontLog )
-		debugf( NAME_Log, "[AutoFOV] mode=%i referenceAspect=%f weaponScale=%f",
-			GAutoFovMode, GAutoFovRef, GAutoFovWeapon );
+		debugf( NAME_Log, TEXT("[AutoFOV] mode=%i referenceAspect=%f weaponScale=%f ui=%i uiScale=%f"),
+			GAutoFovMode, GAutoFovRef, GAutoFovWeapon, GAutoFovUi, GAutoFovUiScale );
 	unguard;
 }
 
@@ -126,15 +309,15 @@ ENGINE_API FLOAT ufrontEffectiveFov( FLOAT BaseFov, INT SizeX, INT SizeY, UBOOL 
 	FLOAT Eff = ( GAutoFovMode == AUTOFOV_Adaptive ) ? Max( Base, HorPlus ) : HorPlus;
 	Eff = Clamp( Eff, 1.0f, 170.0f );
 
-	// Log whenever the inputs change: the viewport size (a resize) or the base FOV (an intro camera, a zoom).
-	// A zoom interpolates FovAngle over about a dozen frames, so it costs a dozen lines, once.
+	// Log whenever the inputs change, the viewport size or the base FOV (an intro camera or a zoom moves it),
+	// so the last line for a size describes gameplay. A zoom interpolates over about a dozen frames.
 	if( bLog && ( SizeX != GAutoFovLastX || SizeY != GAutoFovLastY || Abs(Base - GAutoFovLastBase) > 0.5f ) )
 	{
 		GAutoFovLastX    = SizeX;
 		GAutoFovLastY    = SizeY;
 		GAutoFovLastBase = Base;
 		if( GUfrontLog )
-			debugf( NAME_Log, "[AutoFOV] viewport=%ix%i aspect=%f base=%f effective=%f",
+			debugf( NAME_Log, TEXT("[AutoFOV] viewport=%ix%i aspect=%f base=%f effective=%f"),
 				SizeX, SizeY, Aspect, Base, Eff );
 	}
 	return Eff;
@@ -152,13 +335,40 @@ ENGINE_API FLOAT ufrontWeaponFov( FLOAT BaseFov, FLOAT EffectiveFov )
 	if( GAutoFovMode == AUTOFOV_Off || Abs(GAutoFovWeapon - 1.0f) < 0.001f )
 		return EffectiveFov;
 
-	// Blend in tan space, not degrees: tangent is the linear one on screen, so 0.5 lands visually halfway.
+	// Blend in TAN space, not degrees: tangent is the linear one on screen, so 0.5 lands visually halfway.
 	FLOAT TanBase = (FLOAT)appTan( Clamp( BaseFov, 1.0f, 170.0f ) * PI / 360.0 );
 	FLOAT TanEff  = (FLOAT)appTan( Clamp( EffectiveFov, 1.0f, 170.0f ) * PI / 360.0 );
 	FLOAT TanOut  = TanBase + ( TanEff - TanBase ) * GAutoFovWeapon;
 	if( TanOut < 0.001f )
 		TanOut = 0.001f;
 	return Clamp( (FLOAT)( appAtan( TanOut ) * 360.0 / PI ), 1.0f, 170.0f );
+	unguard;
+}
+
+
+ENGINE_API FLOAT ufrontHudScaleFactor( INT SizeX, INT SizeY )
+{
+	guard(ufrontHudScaleFactor);
+	if( !GAutoFovParsed )
+		ufrontParseAutoFov();
+
+	if( !GAutoFovUi || SizeX <= 0 || SizeY <= 0 )
+		return 1.0f;
+
+	FLOAT Aspect = (FLOAT)SizeX / (FLOAT)SizeY;
+
+	// Clamped at 1, only ever shrinking: at or below the reference aspect a window renders as stock.
+	FLOAT Factor = ( Aspect > GAutoFovRef ) ? ( GAutoFovRef / Aspect ) : 1.0f;
+	Factor *= GAutoFovUiScale;
+	Factor = Clamp( Factor, 0.05f, 4.0f );
+
+	if( Abs(Factor - GAutoFovUiLastLog) > 0.001f )
+	{
+		GAutoFovUiLastLog = Factor;
+		if( GUfrontLog )
+			debugf( NAME_Log, TEXT("[AutoFOVUI] viewport=%ix%i aspect=%f hudScale x%f"), SizeX, SizeY, Aspect, Factor );
+	}
+	return Factor;
 	unguard;
 }
 
@@ -191,19 +401,15 @@ void FSceneNode::ComputeRenderSize()
 	guard(FSceneNode::ComputeRenderSize);
 
 	// Precomputes.
-	INT Angle	= (0.5 * 65536.0 / 360.0) * Viewport->Actor->FovAngle;
 	FX 			= (FLOAT)X;
 	FY 			= (FLOAT)Y;
-	FX1 		= 65536.0 * (FX + 1);
-	FY1 		= FY + 1;
 	FX2			= FX * 0.5;
 	FY2			= FY * 0.5;	
 	FX15		= (FX+1.0001) * 0.5;
 	FY15		= (FY+1.0001) * 0.5;	
-	Proj		= FVector( 0.5-FX2, 0.5-FY2, FX / (2.0*GMath.SinTab(Angle) / GMath.CosTab(Angle)) );
+	Proj		= FVector( 0.5-0.5*FX, 0.5-0.5*FY, 0.5*FX / appTan(Viewport->Actor->FovAngle * PI/360.0) );
 	RProj		= FVector( 1/Proj.X, 1/Proj.Y, 1/Proj.Z );
 	Zoom 		= Viewport->Actor->OrthoZoom / (FX * 15.0);
-	RZoom		= 1.0/Zoom;
 	PrjXM		= (0  - FX2)*(-RProj.Z);
 	PrjXP		= (FX - FX2)*(+RProj.Z);
 	PrjYM		= (0  - FY2)*(-RProj.Z);
@@ -211,9 +417,9 @@ void FSceneNode::ComputeRenderSize()
 
 	// Precompute side info.
 	FLOAT TempSigns[2]={-1.0,+1.0};
-	for( int i=0; i<2; i++ )
+	for( INT i=0; i<2; i++ )
 	{
-		for( int j=0; j<2; j++ )
+		for( INT j=0; j<2; j++ )
 		{
 			ViewSides[i*2+j] = FVector(TempSigns[i] * FX2, TempSigns[j] * FY2, Proj.Z).UnsafeNormal().TransformVectorBy(Uncoords);
 		}
@@ -228,6 +434,10 @@ void FSceneNode::ComputeRenderSize()
 			FVector(TempSigns[i] / FX2,0,1.0/Proj.Z).UnsafeNormal().TransformVectorBy(Uncoords)
 		);
 	}
+
+	// Tell rendering device.
+	Viewport->RenDev->SetSceneNode( this );
+
 	unguard;
 }
 
@@ -238,37 +448,21 @@ void FSceneNode::ComputeRenderSize()
 //
 // UViewport constructor.  Creates the viewport object but doesn't open its window.
 //
-UViewport::UViewport( ULevel* InLevel, UClient* InClient )
-:	UPlayer( InLevel   )
-,	Client ( InClient  )
+UViewport::UViewport()
 {
 	guard(UViewport::UViewport);
-	check(InLevel);
-	check(InClient);
 
 	// Update viewport array.
-	Client->Viewports.AddItem( this );
+	GetOuterUClient()->Viewports.AddItem( this );
 
 	// Create canvas.
-	UClass* CanvasClass = GObj.LoadClass( UCanvas::StaticClass, NULL, "ini:Engine.Engine.Canvas", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-	Canvas = CastChecked<UCanvas>(GObj.ConstructObject( CanvasClass ));
+	UClass* CanvasClass = StaticLoadClass( UCanvas::StaticClass(), NULL, TEXT("ini:Engine.Engine.Canvas"), NULL, LOAD_NoFail, NULL );
+	Canvas = CastChecked<UCanvas>(StaticConstructObject( CanvasClass ));
 	Canvas->Init( this );
 
 	// Create input system.
-	UClass* InputClass = GObj.LoadClass( UInput::StaticClass, NULL, "ini:Engine.Engine.Input", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-	Input = (UInput*)GObj.ConstructObject( InputClass );
-
-	// Find an available viewport actor or spawn a new one.
-	if( GIsEditor )
-		InLevel->SpawnViewActor( this );
-
-	// Create console.
-	if( !GIsEditor )
-	{
-		UClass* ConsoleClass = GObj.LoadClass( UConsole::StaticClass, NULL, "ini:Engine.Engine.Console", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-		Console = ConstructClassObject<UConsole>( ConsoleClass );
-		Console->_Init( this );
-	}
+	UClass* InputClass = StaticLoadClass( UInput::StaticClass(), NULL, TEXT("ini:Engine.Engine.Input"), NULL, LOAD_NoFail, NULL );
+	Input = (UInput*)StaticConstructObject( InputClass );
 
 	// Set initial time.
 	LastUpdateTime = appSeconds();
@@ -286,13 +480,15 @@ void UViewport::Destroy()
 	guard(UViewport::Destroy);
 
 	// Temporary for editor!!
-	if( appStricmp(GetName(),"Standard3V")==0 && Client->Engine->Audio )
-		Client->Engine->Audio->SetViewport( NULL );
+	if( GetOuterUClient()->Engine->Audio && GetOuterUClient()->Engine->Audio->GetViewport()==this )
+		GetOuterUClient()->Engine->Audio->SetViewport( NULL );
 
 	// Close the viewport window.
 	guard(CloseWindow);
 	CloseWindow();
 	unguard;
+
+	#if _MSC_VER
 
 	// Delete the input subsystem.
 	guard(ExitInput);
@@ -310,6 +506,8 @@ void UViewport::Destroy()
 	delete Canvas;
 	unguard;
 
+	#endif
+
 	// Shut down rendering.
 	guard(DeleteRenDev);
 	if( RenDev )
@@ -320,9 +518,9 @@ void UViewport::Destroy()
 	unguard;
 
 	// Remove from viewport list.
-	Client->Viewports.RemoveItem( this );
+	GetOuterUClient()->Viewports.RemoveItem( this );
 
-	UPlayer::Destroy();
+	Super::Destroy();
 	unguardobj;
 }
 
@@ -338,7 +536,7 @@ UBOOL UViewport::IsWire()
 	guard(UViewport::IsWire);
 	return
 	Actor &&
-	(	Actor->XLevel->Model->Nodes->Num()==0
+	(	Actor->GetLevel()->Model->Nodes.Num()==0
 	||	Actor->RendMap==REN_OrthXY
 	||	Actor->RendMap==REN_OrthXZ
 	||	Actor->RendMap==REN_OrthYZ
@@ -395,196 +593,210 @@ void UViewport::Unlock( UBOOL Blit )
 }
 
 /*-----------------------------------------------------------------------------
-	Holding and unholding.
------------------------------------------------------------------------------*/
-
-//
-// Put the viewport on hold, preventing it from being resized.
-//
-void UViewport::Hold()
-{
-	guard(UViewport::Hold);
-	OnHold=1;
-	unguard;
-}
-
-//
-// Unhold the viewport, and perform any latent resizing.
-//
-void UViewport::Unhold()
-{
-	guard(UViewport::Unhold);
-	if( OnHold )
-	{
-		OnHold = 0;
-		UpdateWindow();
-	}
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
 	Command line.
 -----------------------------------------------------------------------------*/
 
 //
 // UViewport command line.
 //
-UBOOL UViewport::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UViewport::Exec);
 	check(Actor);
-	if( Input && Input->Exec(Cmd,Out) )
+	if( Input && Input->Exec(Cmd,Ar) )
 	{
 		return 1;
 	}
-	else if( RenDev && RenDev->Exec(Cmd,Out) )
+	else if( RenDev && RenDev->Exec(Cmd,Ar) )
 	{
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"SHOWALL") )
+	else if( ParseCommand(&Cmd,TEXT("GETPING")) )
 	{
-		for( INT i=0; i<Actor->XLevel->Num(); i++ )
-			if( Actor->XLevel->Element(i) )
-				Actor->XLevel->Element(i)->bHidden = 0;
+		Ar.Logf( TEXT("0") );
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"REPORT") )
+	else if( ParseCommand(&Cmd,TEXT("INJECT")) )
 	{
-		FStringOut Str;
-		FString UrlStr;
-		Actor->XLevel->URL.String(UrlStr);
-		Str.Log( "Report:\r\n" );
-		Str.Logf( "   Version: " __DATE__ " " __TIME__ "\r\n" );
-		Str.Logf( "   Player class: %s\r\n", Actor->GetClassName() );
-		Str.Logf( "   URL: %s\r\n", *UrlStr );
-		Str.Logf( "   Location: %i %i %i\r\n", (INT)Actor->Location.X, (INT)Actor->Location.Y, (INT)Actor->Location.Z );
+		UNetDriver* Driver = Actor->GetLevel()->NetDriver;
+		if( Driver && Driver->ServerConnection )
+		{
+			Ar.Logf(TEXT("Injecting: %s"),Cmd);
+			Driver->ServerConnection->Logf( Cmd );
+		}
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("NETSPEED")) )
+	{
+		INT Rate = appAtoi(Cmd);
+		UNetDriver* Driver = Actor->GetLevel()->NetDriver;
+		GetDefault<UPlayer>()->ConfiguredInternetSpeed = Rate;
+		GetDefault<UPlayer>()->SaveConfig();
+		if( Rate>=500 && Driver && Driver->ServerConnection )
+		{
+			if( !Driver->ServerConnection->URL.HasOption(TEXT("LAN")) )
+			{
+				CurrentNetSpeed = Driver->ServerConnection->CurrentNetSpeed = Clamp<INT>( Rate, 500, Driver->MaxClientRate );
+				Driver->ServerConnection->Logf( TEXT("NETSPEED %i"), Rate );
+			}
+		}
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("LANSPEED")) )
+	{
+		INT Rate = appAtoi(Cmd);
+		UNetDriver* Driver = Actor->GetLevel()->NetDriver;
+		GetDefault<UPlayer>()->ConfiguredInternetSpeed = Rate;
+		GetDefault<UPlayer>()->SaveConfig();
+		if( Rate>=500 && Driver && Driver->ServerConnection )
+		{
+			if( Driver->ServerConnection->URL.HasOption(TEXT("LAN")) )
+			{
+				CurrentNetSpeed = Driver->ServerConnection->CurrentNetSpeed = Clamp<INT>( Rate, 500, Driver->MaxClientRate );
+				Driver->ServerConnection->Logf( TEXT("NETSPEED %i"), Rate );
+			}
+		}
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("SHOWALL")) )
+	{
+		for( INT i=0; i<Actor->GetLevel()->Actors.Num(); i++ )
+			if( Actor->GetLevel()->Actors(i) )
+				Actor->GetLevel()->Actors(i)->bHidden = 0;
+		return 1;
+	}
+	else if( ParseCommand(&Cmd,TEXT("REPORT")) )
+	{
+		FStringOutputDevice Str;
+		Str.Log ( TEXT("Report:\r\n") );
+		Str.Logf( TEXT("   Version: %s %s\r\n"), appFromAnsi(__DATE__), appFromAnsi(__TIME__) );
+		Str.Logf( TEXT("   Player class: %s\r\n"), Actor->GetClass()->GetName() );
+		Str.Logf( TEXT("   URL: %s\r\n"), *Actor->GetLevel()->URL.String() );
+		Str.Logf( TEXT("   Location: %i %i %i\r\n"), (INT)Actor->Location.X, (INT)Actor->Location.Y, (INT)Actor->Location.Z );
 		if( Actor->Level->Game==NULL )
 		{
-			Str.Logf( "   Network client\r\n" );
+			Str.Logf( TEXT("   Network client\r\n") );
 		}
 		else
 		{
-			Str.Logf( "   Game class: %s\r\n", Actor->Level->Game->GetClassName() );
-			Str.Logf( "   Difficulty: %i\r\n", Actor->Level->Game->Difficulty );
+			Str.Logf( TEXT("   Game class: %s\r\n"), Actor->Level->Game->GetClass()->GetName() );
+			Str.Logf( TEXT("   Difficulty: %i\r\n"), Actor->Level->Game->Difficulty );
 		}
-		ClipboardCopy( *Str );
+		appClipboardCopy( *Str );
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"SHOT") )
+	else if( ParseCommand(&Cmd,TEXT("SHOT")) )
 	{
 		// Screenshot.
-		char File[32];
+		TCHAR File[32];
 		for( INT i=0; i<256; i++ )
 		{
-			appSprintf( File, "Shot%04i.bmp", i );
-			if( appFSize(File) < 0 )
+			appSprintf( File, TEXT("Shot%04i.bmp"), i );
+			if( GFileManager->FileSize(File) < 0 )
 				break;
 		}
-		if( appFSize(File)<0 )
+		if( GFileManager->FileSize(File)<0 )
 		{
 			FMemMark Mark(GMem);
 			FColor* Buf = new(GMem,SizeX*SizeY)FColor;
 			RenDev->ReadPixels( Buf );
-			FILE* F = appFopen( File, "w+b" );
-			if( F )
+			FArchive* Ar = GFileManager->CreateFileWriter( File );
+			if( Ar )
 			{
 				// Types.
-				#pragma pack (push,1)
+				#if _MSC_VER
+					#pragma pack (push,1)
+				#endif
 				struct BITMAPFILEHEADER
 				{
-					_WORD   bfType; 
-					DWORD   bfSize;
-					_WORD   bfReserved1; 
-					_WORD   bfReserved2;
-					DWORD   bfOffBits;
+					_WORD   bfType GCC_PACK(1);
+					DWORD   bfSize GCC_PACK(1);
+					_WORD   bfReserved1 GCC_PACK(1); 
+					_WORD   bfReserved2 GCC_PACK(1);
+					DWORD   bfOffBits GCC_PACK(1);
 				} FH; 
 				struct BITMAPINFOHEADER
 				{
-					DWORD  biSize; 
-					INT    biWidth;
-					INT    biHeight;
-					_WORD  biPlanes;
-					_WORD  biBitCount;
-					DWORD  biCompression;
-					DWORD  biSizeImage;
-					INT    biXPelsPerMeter; 
-					INT    biYPelsPerMeter;
-					DWORD  biClrUsed;
-					DWORD  biClrImportant; 
+					DWORD  biSize GCC_PACK(1); 
+					INT    biWidth GCC_PACK(1);
+					INT    biHeight GCC_PACK(1);
+					_WORD  biPlanes GCC_PACK(1);
+					_WORD  biBitCount GCC_PACK(1);
+					DWORD  biCompression GCC_PACK(1);
+					DWORD  biSizeImage GCC_PACK(1);
+					INT    biXPelsPerMeter GCC_PACK(1); 
+					INT    biYPelsPerMeter GCC_PACK(1);
+					DWORD  biClrUsed GCC_PACK(1);
+					DWORD  biClrImportant GCC_PACK(1); 
 				} IH;
-				#pragma pack (pop)
+				#if _MSC_VER
+					#pragma pack (pop)
+				#endif
 
 				// File header.
-				FH.bfType		= LittleEndian( (_WORD)('B' + 256*'M') );
-				FH.bfSize		= LittleEndian( (DWORD)(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + 3 * SizeX * SizeY) );
+				FH.bfType		= 'B' + 256*'M';
+				FH.bfSize		= sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + 3 * SizeX * SizeY;
 				FH.bfReserved1	= 0;
 				FH.bfReserved2	= 0;
-				FH.bfOffBits	= LittleEndian( (DWORD)(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER)) );
-				appFwrite( &FH, sizeof(FH), 1, F );
+				FH.bfOffBits	= sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+				Ar->Serialize( &FH, sizeof(FH) );
 
 				// Info header.
-				IH.biSize			= LittleEndian( (DWORD)sizeof(BITMAPINFOHEADER) );
-				IH.biWidth			= LittleEndian( SizeX );
-				IH.biHeight			= LittleEndian( SizeY );
-				IH.biPlanes			= LittleEndian( (_WORD)1 );
-				IH.biBitCount		= LittleEndian( (_WORD)24 );
+				IH.biSize			= sizeof(BITMAPINFOHEADER);
+				IH.biWidth			= SizeX;
+				IH.biHeight			= SizeY;
+				IH.biPlanes			= 1;
+				IH.biBitCount		= 24;
 				IH.biCompression	= 0; //BI_RGB
-				IH.biSizeImage		= LittleEndian( (DWORD)(SizeX * SizeY * 3) );
+				IH.biSizeImage		= SizeX * SizeY * 3;
 				IH.biXPelsPerMeter	= 0;
 				IH.biYPelsPerMeter	= 0;
 				IH.biClrUsed		= 0;
 				IH.biClrImportant	= 0;
-				appFwrite( &IH, sizeof(IH), 1, F );
+				Ar->Serialize( &IH, sizeof(IH) );
 
-				// Colors.
+				// Colors, bottom row first.
+				// (One loop for every compiler: rows SizeY-1..0.)
 				for( INT i=SizeY-1; i>=0; i-- )
 					for( INT j=0; j<SizeX; j++ )
-						appFwrite( &Buf[i*SizeX+j], 3, 1, F );
+						Ar->Serialize( &Buf[i*SizeX+j], 3 );
 
 				// Success.
-				appFclose( F );
+				delete Ar;
 			}
 			Mark.Pop();
 		}
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"SHOWACTORS") )
+	else if( ParseCommand(&Cmd,TEXT("SHOWACTORS")) )
 	{
 		Actor->ShowFlags |= SHOW_Actors;
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"HIDEACTORS") )
+	else if( ParseCommand(&Cmd,TEXT("HIDEACTORS")) )
 	{
 		Actor->ShowFlags &= ~SHOW_Actors;
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"RMODE") )
+	else if( ParseCommand(&Cmd,TEXT("RMODE")) )
 	{
 		INT Mode = appAtoi(Cmd);
 		if( Mode>REN_None && Mode<REN_MAX )
 			Actor->RendMap = Mode;
 		return 1;
 	}
-	else if( ParseCommand(&Cmd,"EXEC") )
+	else if( ParseCommand(&Cmd,TEXT("EXEC")) )
 	{
-		char Filename[64];
+		TCHAR Filename[64];
 		if( ParseToken( Cmd, Filename, ARRAY_COUNT(Filename), 0 ) )
-			ExecMacro( Filename, Out );
+			ExecMacro( Filename, Ar );
 		return 1;
 	}
-	else if( Actor->XLevel->Exec(Cmd,Out) )
+	else if( Console && Console->ScriptConsoleExec(Cmd,Ar,Actor) )
 	{
 		return 1;
 	}
-	else if( Client->Engine->Exec(Cmd,Out) )
-	{
-		return 1;
-	}
-	else if( Console && Console->ScriptConsoleExec(Cmd,Out) )
-	{
-		return 1;
-	}
-	else if( Actor->ScriptConsoleExec(Cmd,Out) )
+	else if( UPlayer::Exec(Cmd,Ar) )
 	{
 		return 1;
 	}
@@ -595,42 +807,42 @@ UBOOL UViewport::Exec( const char* Cmd, FOutputDevice* Out )
 //
 // Execute a macro on this viewport.
 //
-void UViewport::ExecMacro( const char* Filename, FOutputDevice* Out )
+void UViewport::ExecMacro( const TCHAR* Filename, FOutputDevice& Ar )
 {
 	guard(UViewport::ExecMacro);
 
 	// Create text buffer and prevent garbage collection.
-	UTextBuffer* Text = ImportObjectFromFile<UTextBuffer>( GObj.GetTransientPackage(), NAME_None, Filename, GSystem );
-	GObj.AddToRoot( Text );
+	UTextBuffer* Text = ImportObject<UTextBuffer>( GetTransientPackage(), NAME_None, 0, Filename );
 	if( Text )
 	{
-		debugf( "Execing %s", Filename );
-		char Temp[256];
-		const char* Data = *Text->Text;
+		Text->AddToRoot();
+		debugf( TEXT("Execing %s"), Filename );
+		TCHAR Temp[256];
+		const TCHAR* Data = *Text->Text;
 		while( ParseLine( &Data, Temp, ARRAY_COUNT(Temp) ) )
-			Exec( Temp, Out );
-		GObj.RemoveFromRoot( Text );
+			Exec( Temp, Ar );
+		Text->RemoveFromRoot();
 		delete Text;
 	}
-	else Out->Logf( NAME_ExecWarning, LocalizeError("FileNotFound","Core"), Filename );
+	else Ar.Logf( NAME_ExecWarning, LocalizeError("FileNotFound",TEXT("Core")), Filename );
 
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	UViewport FOutputDevice interface.
+	UViewport FArchive interface.
 -----------------------------------------------------------------------------*/
 
 //
 // Output a message on the viewport's console.
 //
-void UViewport::WriteBinary( const void* Data, INT Length, EName MsgType )
+void UViewport::Serialize( const TCHAR* Data, EName MsgType )
 {
-	guard(UViewport::WriteBinary);
+	guard(UViewport::Serialize);
 
 	// Pass to console.
 	if( Console )
-		Console->WriteBinary( Data, Length, MsgType );
+		Console->Serialize( Data, MsgType );
 
 	unguard;
 }
@@ -648,10 +860,11 @@ void UViewport::ReadInput( FLOAT DeltaSeconds )
 	check(Input);
 
 	// Update input.
-	UpdateInput( 0 );
+	if( DeltaSeconds!=-1.0 )
+		UpdateInput( 0 );
 
 	// Get input from input system.
-	Input->ReadInput( DeltaSeconds, GSystem );
+	Input->ReadInput( DeltaSeconds, *GLog );
 
 	unguard;
 }
@@ -680,12 +893,11 @@ void UViewport::PushHit( const HHitProxy& Hit, INT Size )
 void UViewport::PopHit( UBOOL bForce )
 {
 	guard(UViewport::PopHit);
-	debug(RenDev);
-	debug(HitTesting);
+	checkSlow(RenDev);
+	checkSlow(HitTesting);
 	check(HitSizes.Num());
 
-	RenDev->PopHit( HitSizes(HitSizes.Num()-1), bForce );
-	HitSizes.Remove(HitSizes.Num()-1);
+	RenDev->PopHit( HitSizes.Pop(), bForce );
 
 	unguard;
 }

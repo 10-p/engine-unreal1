@@ -1,9 +1,7 @@
 # SDL2Mingw.cmake — SDL2 for the MinGW-w64 (Windows) build.
 #
-# Every other platform gets SDL2 from somewhere that already exists: the system (native Linux, and MSYS2's
-# `mingw-w64-i686-SDL2`), the Emscripten `-sUSE_SDL=2` port (web), or Thirdparty/ (MSVC). A cross build from
-# Linux has none, so this fetches SDL2's official prebuilt MinGW development binaries (nothing binary is
-# vendored into git).
+# A cross build from Linux has no SDL2 to link against (native Linux and MSYS2 use the system's, the web the
+# -sUSE_SDL=2 port, MSVC Thirdparty/), so this fetches SDL2's official prebuilt MinGW development binaries.
 #
 # Sets SDL2_INCLUDE_DIR and SDL2_LIBRARY (a full link line: static SDL2 + the Win32 libraries it needs,
 # taken from the tarball's own sdl2.pc `Libs.private`).
@@ -34,7 +32,7 @@ endif()
 set(SDL2_INCLUDE_DIR "${_SDL2_MINGW_ROOT}/include")
 
 # Order matters: -lmingw32 and SDL2main precede SDL2. SDL.h renames the engine's `int main()` to `SDL_main`,
-# and SDL2main supplies the WinMain that calls it; in another order the link fails on an undefined WinMain.
+# and SDL2main supplies the WinMain that calls it.
 set(SDL2_LIBRARY
   -lmingw32
   "${_SDL2_MINGW_ROOT}/lib/libSDL2main.a"

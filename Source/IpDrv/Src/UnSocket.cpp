@@ -8,21 +8,73 @@
 #include "IpDrvPrivate.h"
 
 /*----------------------------------------------------------------------------
+	Resolve.
+----------------------------------------------------------------------------*/
+
+// Resolution thread entrypoint.
+// Platform, not compiler: see the matching declaration in IpDrvPrivate.h.
+#ifdef PLATFORM_WIN32
+DWORD STDCALL ResolveThreadEntry( void* Arg )
+#else
+void* ResolveThreadEntry( void* Arg )
+#endif
+{
+	FResolveInfo* Info = (FResolveInfo*)Arg;
+	IpSetInt( Info->Addr, 0 );
+#ifdef PLATFORM_DREAMCAST
+	// On Dreamcast, get IP from network device instead of DNS lookup
+	if( net_default_dev != NULL )
+	{
+		IpSetBytes( Info->Addr,
+			net_default_dev->ip_addr[0],
+			net_default_dev->ip_addr[1],
+			net_default_dev->ip_addr[2],
+			net_default_dev->ip_addr[3] );
+	}
+	else
+	{
+		appSprintf( Info->Error, TEXT("Network device not initialized") );
+	}
+#else
+	HOSTENT* HostEnt = NULL;
+	INT e = 0;
+	for( INT i=0; i<3; i++)
+	{
+		HostEnt = gethostbyname( appToAnsi(Info->HostName) );
+		if( HostEnt )
+			break;
+		e = WSAGetLastError();
+		if( e == WSAHOST_NOT_FOUND || e == WSANO_DATA)
+			break;
+		appSleep(1);
+	}
+
+	if( HostEnt==NULL || HostEnt->h_addrtype!=PF_INET )
+		appSprintf( Info->Error, TEXT("Can't find host %s (%s)"), Info->HostName, SocketError(e) );
+	else
+		Info->Addr = *(in_addr*)( *HostEnt->h_addr_list );
+#endif
+	Info->ThreadId = 0;
+	return 0;
+}
+
+/*----------------------------------------------------------------------------
 	Initialization.
 ----------------------------------------------------------------------------*/
 
-UBOOL InitSockets( char* Error256 )
+UBOOL InitSockets( FString& Error )
 {
 	guard(InitSockets);
 
 	// Init names.
 	#define NAMES_ONLY
-	#define DECLARE_NAME(name) IPDRV_##name = FName(#name,FNAME_Intrinsic);
+	#define AUTOGENERATE_NAME(name) extern IPDRV_API FName IPDRV_##name; IPDRV_##name=FName(TEXT(#name),FNAME_Intrinsic);
+	#define AUTOGENERATE_FUNCTION(cls,idx,name)
 	#include "IpDrvClasses.h"
 	#undef DECLARE_NAME
 	#undef NAMES_ONLY
 
-#ifdef PLATFORM_WIN32
+#if __WINSOCK__
 	// Init WSA.
 	static UBOOL Tried = 0;
 	if( !Tried )
@@ -36,16 +88,19 @@ UBOOL InitSockets( char* Error256 )
 			debugf
 			(
 				NAME_Init,
-				"WinSock: version %i.%i (%i.%i), MaxSocks=%i, MaxUdp=%i",
+				TEXT("WinSock: version %i.%i (%i.%i), MaxSocks=%i, MaxUdp=%i"),
 				WSAData.wVersion>>8,WSAData.wVersion&255,
 				WSAData.wHighVersion>>8,WSAData.wHighVersion&255,
 				WSAData.iMaxSockets,WSAData.iMaxUdpDg
 			);
-			debugf( NAME_Init, "WinSock: %s", WSAData.szDescription );
+			//debugf( NAME_Init, TEXT("WinSock: %s"), WSAData.szDescription );
+		} else {
+			TCHAR Error256[256];
+			appSprintf( Error256, TEXT("WSAStartup failed (%s)"), SocketError(Code) );
+			Error = FString::Printf( TEXT("%s"), Error256 );
 		}
-		else appSprintf( Error256, "WSAStartup failed (%s)", SocketError(Code) ); 
 	}
-#else
+#elif __BSD_SOCKETS__
 	GInitialized = 1;
 #endif
 
@@ -53,123 +108,130 @@ UBOOL InitSockets( char* Error256 )
 	unguard;
 }
 
-const char* SocketError( INT Code )
+/*----------------------------------------------------------------------------
+	Errors.
+----------------------------------------------------------------------------*/
+
+//
+// Convert error code to text.
+//
+TCHAR* SocketError( INT Code )
 {
-#ifdef PLATFORM_WIN32
+#if __WINSOCK__
 	if( Code == -1 )
 		Code = WSAGetLastError();
 	switch( Code )
 	{
-		case WSAEINTR:				return "WSAEINTR";
-		case WSAEBADF:				return "WSAEBADF";
-		case WSAEACCES:				return "WSAEACCES";
-		case WSAEFAULT:				return "WSAEFAULT";
-		case WSAEINVAL:				return "WSAEINVAL";
-		case WSAEMFILE:				return "WSAEMFILE";
-		case WSAEWOULDBLOCK:		return "WSAEWOULDBLOCK";
-		case WSAEINPROGRESS:		return "WSAEINPROGRESS";
-		case WSAEALREADY:			return "WSAEALREADY";
-		case WSAENOTSOCK:			return "WSAENOTSOCK";
-		case WSAEDESTADDRREQ:		return "WSAEDESTADDRREQ";
-		case WSAEMSGSIZE:			return "WSAEMSGSIZE";
-		case WSAEPROTOTYPE:			return "WSAEPROTOTYPE";
-		case WSAENOPROTOOPT:		return "WSAENOPROTOOPT";
-		case WSAEPROTONOSUPPORT:	return "WSAEPROTONOSUPPORT";
-		case WSAESOCKTNOSUPPORT:	return "WSAESOCKTNOSUPPORT";
-		case WSAEOPNOTSUPP:			return "WSAEOPNOTSUPP";
-		case WSAEPFNOSUPPORT:		return "WSAEPFNOSUPPORT";
-		case WSAEAFNOSUPPORT:		return "WSAEAFNOSUPPORT";
-		case WSAEADDRINUSE:			return "WSAEADDRINUSE";
-		case WSAEADDRNOTAVAIL:		return "WSAEADDRNOTAVAIL";
-		case WSAENETDOWN:			return "WSAENETDOWN";
-		case WSAENETUNREACH:		return "WSAENETUNREACH";
-		case WSAENETRESET:			return "WSAENETRESET";
-		case WSAECONNABORTED:		return "WSAECONNABORTED";
-		case WSAECONNRESET:			return "WSAECONNRESET";
-		case WSAENOBUFS:			return "WSAENOBUFS";
-		case WSAEISCONN:			return "WSAEISCONN";
-		case WSAENOTCONN:			return "WSAENOTCONN";
-		case WSAESHUTDOWN:			return "WSAESHUTDOWN";
-		case WSAETOOMANYREFS:		return "WSAETOOMANYREFS";
-		case WSAETIMEDOUT:			return "WSAETIMEDOUT";
-		case WSAECONNREFUSED:		return "WSAECONNREFUSED";
-		case WSAELOOP:				return "WSAELOOP";
-		case WSAENAMETOOLONG:		return "WSAENAMETOOLONG";
-		case WSAEHOSTDOWN:			return "WSAEHOSTDOWN";
-		case WSAEHOSTUNREACH:		return "WSAEHOSTUNREACH";
-		case WSAENOTEMPTY:			return "WSAENOTEMPTY";
-		case WSAEPROCLIM:			return "WSAEPROCLIM";
-		case WSAEUSERS:				return "WSAEUSERS";
-		case WSAEDQUOT:				return "WSAEDQUOT";
-		case WSAESTALE:				return "WSAESTALE";
-		case WSAEREMOTE:			return "WSAEREMOTE";
-		case WSAEDISCON:			return "WSAEDISCON";
-		case WSASYSNOTREADY:		return "WSASYSNOTREADY";
-		case WSAVERNOTSUPPORTED:	return "WSAVERNOTSUPPORTED";
-		case WSANOTINITIALISED:		return "WSANOTINITIALISED";
-		case WSAHOST_NOT_FOUND:		return "WSAHOST_NOT_FOUND";
-		case WSATRY_AGAIN:			return "WSATRY_AGAIN";
-		case WSANO_RECOVERY:		return "WSANO_RECOVERY";
-		case WSANO_DATA:			return "WSANO_DATA";
-		case 0:						return "WSANO_NO_ERROR";
-		default:					return "WSA_Unknown";
+		case WSAEINTR:				return TEXT("WSAEINTR");
+		case WSAEBADF:				return TEXT("WSAEBADF");
+		case WSAEACCES:				return TEXT("WSAEACCES");
+		case WSAEFAULT:				return TEXT("WSAEFAULT");
+		case WSAEINVAL:				return TEXT("WSAEINVAL");
+		case WSAEMFILE:				return TEXT("WSAEMFILE");
+		case WSAEWOULDBLOCK:		return TEXT("WSAEWOULDBLOCK");
+		case WSAEINPROGRESS:		return TEXT("WSAEINPROGRESS");
+		case WSAEALREADY:			return TEXT("WSAEALREADY");
+		case WSAENOTSOCK:			return TEXT("WSAENOTSOCK");
+		case WSAEDESTADDRREQ:		return TEXT("WSAEDESTADDRREQ");
+		case WSAEMSGSIZE:			return TEXT("WSAEMSGSIZE");
+		case WSAEPROTOTYPE:			return TEXT("WSAEPROTOTYPE");
+		case WSAENOPROTOOPT:		return TEXT("WSAENOPROTOOPT");
+		case WSAEPROTONOSUPPORT:	return TEXT("WSAEPROTONOSUPPORT");
+		case WSAESOCKTNOSUPPORT:	return TEXT("WSAESOCKTNOSUPPORT");
+		case WSAEOPNOTSUPP:			return TEXT("WSAEOPNOTSUPP");
+		case WSAEPFNOSUPPORT:		return TEXT("WSAEPFNOSUPPORT");
+		case WSAEAFNOSUPPORT:		return TEXT("WSAEAFNOSUPPORT");
+		case WSAEADDRINUSE:			return TEXT("WSAEADDRINUSE");
+		case WSAEADDRNOTAVAIL:		return TEXT("WSAEADDRNOTAVAIL");
+		case WSAENETDOWN:			return TEXT("WSAENETDOWN");
+		case WSAENETUNREACH:		return TEXT("WSAENETUNREACH");
+		case WSAENETRESET:			return TEXT("WSAENETRESET");
+		case WSAECONNABORTED:		return TEXT("WSAECONNABORTED");
+		case WSAECONNRESET:			return TEXT("WSAECONNRESET");
+		case WSAENOBUFS:			return TEXT("WSAENOBUFS");
+		case WSAEISCONN:			return TEXT("WSAEISCONN");
+		case WSAENOTCONN:			return TEXT("WSAENOTCONN");
+		case WSAESHUTDOWN:			return TEXT("WSAESHUTDOWN");
+		case WSAETOOMANYREFS:		return TEXT("WSAETOOMANYREFS");
+		case WSAETIMEDOUT:			return TEXT("WSAETIMEDOUT");
+		case WSAECONNREFUSED:		return TEXT("WSAECONNREFUSED");
+		case WSAELOOP:				return TEXT("WSAELOOP");
+		case WSAENAMETOOLONG:		return TEXT("WSAENAMETOOLONG");
+		case WSAEHOSTDOWN:			return TEXT("WSAEHOSTDOWN");
+		case WSAEHOSTUNREACH:		return TEXT("WSAEHOSTUNREACH");
+		case WSAENOTEMPTY:			return TEXT("WSAENOTEMPTY");
+		case WSAEPROCLIM:			return TEXT("WSAEPROCLIM");
+		case WSAEUSERS:				return TEXT("WSAEUSERS");
+		case WSAEDQUOT:				return TEXT("WSAEDQUOT");
+		case WSAESTALE:				return TEXT("WSAESTALE");
+		case WSAEREMOTE:			return TEXT("WSAEREMOTE");
+		case WSAEDISCON:			return TEXT("WSAEDISCON");
+		case WSASYSNOTREADY:		return TEXT("WSASYSNOTREADY");
+		case WSAVERNOTSUPPORTED:	return TEXT("WSAVERNOTSUPPORTED");
+		case WSANOTINITIALISED:		return TEXT("WSANOTINITIALISED");
+		case WSAHOST_NOT_FOUND:		return TEXT("WSAHOST_NOT_FOUND");
+		case WSATRY_AGAIN:			return TEXT("WSATRY_AGAIN");
+		case WSANO_RECOVERY:		return TEXT("WSANO_RECOVERY");
+		case WSANO_DATA:			return TEXT("WSANO_DATA");
+		case 0:						return TEXT("WSANO_ERROR");
+		default:					return TEXT("WSA_Unknown");
 	}
-#else
+#elif __BSD_SOCKETS__
 	if( Code == -1 )
 		Code = errno;
 	switch( Code )
 	{
-		case EINTR:					return "EINTR";
-		case EBADF:					return "EBADF";
-		case EACCES:				return "EACCES";
-		case EFAULT:				return "EFAULT";
-		case EINVAL:				return "EINVAL";
-		case EMFILE:				return "EMFILE";
-		case EWOULDBLOCK:			return "EWOULDBLOCK";
-		case EINPROGRESS:			return "EINPROGRESS";
-		case EALREADY:				return "EALREADY";
-		case ENOTSOCK:				return "ENOTSOCK";
-		case EDESTADDRREQ:			return "EDESTADDRREQ";
-		case EMSGSIZE:				return "EMSGSIZE";
-		case EPROTOTYPE:			return "EPROTOTYPE";
-		case ENOPROTOOPT:			return "ENOPROTOOPT";
-		case EPROTONOSUPPORT:		return "EPROTONOSUPPORT";
-		case ESOCKTNOSUPPORT:		return "ESOCKTNOSUPPORT";
-		case EOPNOTSUPP:			return "EOPNOTSUPP";
-		case EPFNOSUPPORT:			return "EPFNOSUPPORT";
-		case EAFNOSUPPORT:			return "EAFNOSUPPORT";
-		case EADDRINUSE:			return "EADDRINUSE";
-		case EADDRNOTAVAIL:			return "EADDRNOTAVAIL";
-		case ENETDOWN:				return "ENETDOWN";
-		case ENETUNREACH:			return "ENETUNREACH";
-		case ENETRESET:				return "ENETRESET";
-		case ECONNABORTED:			return "ECONNABORTED";
-		case ECONNRESET:			return "ECONNRESET";
-		case ENOBUFS:				return "ENOBUFS";
-		case EISCONN:				return "EISCONN";
-		case ENOTCONN:				return "ENOTCONN";
-		case ESHUTDOWN:				return "ESHUTDOWN";
-		case ETOOMANYREFS:			return "ETOOMANYREFS";
-		case ETIMEDOUT:				return "ETIMEDOUT";
-		case ECONNREFUSED:			return "ECONNREFUSED";
-		case ELOOP:					return "ELOOP";
-		case ENAMETOOLONG:			return "ENAMETOOLONG";
-		case EHOSTDOWN:				return "EHOSTDOWN";
-		case EHOSTUNREACH:			return "EHOSTUNREACH";
-		case ENOTEMPTY:				return "ENOTEMPTY";
-		case EUSERS:				return "EUSERS";
-		case EDQUOT:				return "EDQUOT";
-		case ESTALE:				return "ESTALE";
-		case EREMOTE:				return "EREMOTE";
-// The netdb h_errno codes are left out on Emscripten, where HOST_NOT_FOUND=1, TRY_AGAIN=2 and NO_RECOVERY=3
-// equal errno values already cased above (a duplicate case), and on PS Vita.
-#if !defined(PLATFORM_PSVITA) && !defined(__EMSCRIPTEN__)
-		case HOST_NOT_FOUND:		return "HOST_NOT_FOUND";
-		case TRY_AGAIN:				return "TRY_AGAIN";
-		case NO_RECOVERY:			return "NO_RECOVERY";
+		case EINTR:					return TEXT("EINTR");
+		case EBADF:					return TEXT("EBADF");
+		case EACCES:				return TEXT("EACCES");
+		case EFAULT:				return TEXT("EFAULT");
+		case EINVAL:				return TEXT("EINVAL");
+		case EMFILE:				return TEXT("EMFILE");
+		case EWOULDBLOCK:			return TEXT("EWOULDBLOCK");
+		case EINPROGRESS:			return TEXT("EINPROGRESS");
+		case EALREADY:				return TEXT("EALREADY");
+		case ENOTSOCK:				return TEXT("ENOTSOCK");
+		case EDESTADDRREQ:			return TEXT("EDESTADDRREQ");
+		case EMSGSIZE:				return TEXT("EMSGSIZE");
+		case EPROTOTYPE:			return TEXT("EPROTOTYPE");
+		case ENOPROTOOPT:			return TEXT("ENOPROTOOPT");
+		case EPROTONOSUPPORT:		return TEXT("EPROTONOSUPPORT");
+		case ESOCKTNOSUPPORT:		return TEXT("ESOCKTNOSUPPORT");
+		case EOPNOTSUPP:			return TEXT("EOPNOTSUPP");
+		case EPFNOSUPPORT:			return TEXT("EPFNOSUPPORT");
+		case EAFNOSUPPORT:			return TEXT("EAFNOSUPPORT");
+		case EADDRINUSE:			return TEXT("EADDRINUSE");
+		case EADDRNOTAVAIL:			return TEXT("EADDRNOTAVAIL");
+		case ENETDOWN:				return TEXT("ENETDOWN");
+		case ENETUNREACH:			return TEXT("ENETUNREACH");
+		case ENETRESET:				return TEXT("ENETRESET");
+		case ECONNABORTED:			return TEXT("ECONNABORTED");
+		case ECONNRESET:			return TEXT("ECONNRESET");
+		case ENOBUFS:				return TEXT("ENOBUFS");
+		case EISCONN:				return TEXT("EISCONN");
+		case ENOTCONN:				return TEXT("ENOTCONN");
+		case ESHUTDOWN:				return TEXT("ESHUTDOWN");
+		case ETOOMANYREFS:			return TEXT("ETOOMANYREFS");
+		case ETIMEDOUT:				return TEXT("ETIMEDOUT");
+		case ECONNREFUSED:			return TEXT("ECONNREFUSED");
+		case ELOOP:					return TEXT("ELOOP");
+		case ENAMETOOLONG:			return TEXT("ENAMETOOLONG");
+		case EHOSTDOWN:				return TEXT("EHOSTDOWN");
+		case EHOSTUNREACH:			return TEXT("EHOSTUNREACH");
+		case ENOTEMPTY:				return TEXT("ENOTEMPTY");
+		case EUSERS:				return TEXT("EUSERS");
+		case EDQUOT:				return TEXT("EDQUOT");
+		case ESTALE:				return TEXT("ESTALE");
+		case EREMOTE:				return TEXT("EREMOTE");
+#ifndef __EMSCRIPTEN__
+		// <netdb.h> resolver codes (HOST_NOT_FOUND=1/TRY_AGAIN=2/NO_RECOVERY=3): under musl (Emscripten) their
+		// values collide with errno cases above, and the web has no socket resolver.
+		case HOST_NOT_FOUND:		return TEXT("HOST_NOT_FOUND");
+		case TRY_AGAIN:				return TEXT("TRY_AGAIN");
+		case NO_RECOVERY:			return TEXT("NO_RECOVERY");
 #endif
-		case 0:						return "NO_ERROR";
-		default:					return "Unknown";
+		case 0:						return TEXT("NO_ERROR");
+		default:					return TEXT("Unknown");
 	}
 #endif
 }
@@ -180,33 +242,108 @@ const char* SocketError( INT Code )
 
 UBOOL IpMatches( sockaddr_in& A, sockaddr_in& B )
 {
-#if PLATFORM_WIN32
+#if __WINSOCK__
 	return	A.sin_addr.S_un.S_addr == B.sin_addr.S_un.S_addr
 	&&		A.sin_port             == B.sin_port
 	&&		A.sin_family           == B.sin_family;
-#else
+#elif __BSD_SOCKETS__
 	return	A.sin_addr.s_addr      == B.sin_addr.s_addr
 	&&		A.sin_port             == B.sin_port
 	&&		A.sin_family           == B.sin_family;
 #endif
 }
 
+void IpGetBytes( in_addr Addr, BYTE& Ip1, BYTE& Ip2, BYTE& Ip3, BYTE& Ip4 )
+{
+	Ip1 = IP(Addr,1);
+	Ip2 = IP(Addr,2);
+	Ip3 = IP(Addr,3);
+	Ip4 = IP(Addr,4);
+}
+
+void IpSetBytes( in_addr& Addr, BYTE Ip1, BYTE Ip2, BYTE Ip3, BYTE Ip4 )
+{
+	IP(Addr,1) = Ip1;
+	IP(Addr,2) = Ip2;
+	IP(Addr,3) = Ip3;
+	IP(Addr,4) = Ip4;
+}
+
 void IpGetInt( in_addr Addr, DWORD& Ip )
 {
-#if PLATFORM_WIN32
+#if __WINSOCK__
 	Ip = Addr.S_un.S_addr;
-#else
+#elif __BSD_SOCKETS__
 	Ip = Addr.s_addr;
 #endif
 }
 
 void IpSetInt( in_addr& Addr, DWORD Ip )
 {
-#if PLATFORM_WIN32
+#if __WINSOCK__
 	Addr.S_un.S_addr = Ip;
-#else
+#elif __BSD_SOCKETS__
 	Addr.s_addr = Ip;
 #endif
+}
+
+FString IpString( in_addr Addr, INT Port )
+{
+	guard(IpString);
+	FString Result = FString::Printf( TEXT("%i.%i.%i.%i"), IP(Addr,1), IP(Addr,2), IP(Addr,3), IP(Addr,4) );
+	if( Port )
+		Result += FString::Printf( TEXT(":%i"), Port );
+	return Result;
+	unguard;
+}
+
+INT SocketReady( SOCKET Socket, INT Wanted, INT TimeoutMs )
+{
+	INT Ready = 0;
+#if __BSD_SOCKETS__ && !defined(PLATFORM_DREAMCAST)
+	// poll() takes any descriptor (an fd_set only those below FD_SETSIZE) and skips a negative one. Its events
+	// fall into select()'s sets as Linux sorts them: hang-up and error are readable, error is writable.
+	pollfd Fd;
+	Fd.fd		= Socket;
+	Fd.events	= ((Wanted & SOCKET_Readable) ? POLLIN : 0) | ((Wanted & SOCKET_Writable) ? POLLOUT : 0)
+				| ((Wanted & SOCKET_Exception) ? POLLPRI : 0);
+	Fd.revents	= 0;
+	if( poll( &Fd, 1, TimeoutMs ) == SOCKET_ERROR )
+		return SOCKET_ERROR;
+	if( Fd.revents & POLLNVAL )
+	{
+		errno = EBADF;
+		return SOCKET_ERROR;
+	}
+	if( (Wanted & SOCKET_Readable) && (Fd.revents & (POLLIN | POLLHUP | POLLERR)) )
+		Ready |= SOCKET_Readable;
+	if( (Wanted & SOCKET_Writable) && (Fd.revents & (POLLOUT | POLLERR)) )
+		Ready |= SOCKET_Writable;
+	if( (Wanted & SOCKET_Exception) && (Fd.revents & POLLPRI) )
+		Ready |= SOCKET_Exception;
+#else
+	// A Winsock fd_set holds socket handles, whatever their value; the Dreamcast's KOS stack answers through select().
+	fd_set ReadSet, WriteSet, ExceptSet;
+	FD_ZERO( &ReadSet );
+	FD_ZERO( &WriteSet );
+	FD_ZERO( &ExceptSet );
+	FD_SET( Socket, &ReadSet );
+	FD_SET( Socket, &WriteSet );
+	FD_SET( Socket, &ExceptSet );
+	TIMEVAL Time;
+	Time.tv_sec		= TimeoutMs / 1000;
+	Time.tv_usec	= (TimeoutMs % 1000) * 1000;
+	if( select( Socket + 1, (Wanted & SOCKET_Readable) ? &ReadSet : NULL, (Wanted & SOCKET_Writable) ? &WriteSet : NULL,
+		(Wanted & SOCKET_Exception) ? &ExceptSet : NULL, &Time ) == SOCKET_ERROR )
+		return SOCKET_ERROR;
+	if( (Wanted & SOCKET_Readable) && FD_ISSET( Socket, &ReadSet ) )
+		Ready |= SOCKET_Readable;
+	if( (Wanted & SOCKET_Writable) && FD_ISSET( Socket, &WriteSet ) )
+		Ready |= SOCKET_Writable;
+	if( (Wanted & SOCKET_Exception) && FD_ISSET( Socket, &ExceptSet ) )
+		Ready |= SOCKET_Exception;
+#endif
+	return Ready;
 }
 
 /*----------------------------------------------------------------------------

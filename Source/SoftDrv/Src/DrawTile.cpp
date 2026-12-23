@@ -1,13 +1,15 @@
-/* ==============================================================================================
-
+/*==============================================================================================
 	DrawTile.cpp: Textured tile drawing.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Erik de Neve
+		* Feb 99 put in palette index==alpha support.
+		  ! Alpha translucent drawing is a Masked special case: prepare for Alpha translucency if a non-scaled 
+		    tile has its MASKED flag set AND its palette entry 0 has alpha < 255.
 	    
 	Devnotes
-	- allocates a destination-format palette for masked & normal surfaces,
+	- Allocates a destination-format palette for masked & normal surfaces,
 	  and an MMX/float palette for modulated/translucent; along lines of
 	  DrawPoly.C, with format-specific cache ID's
     - Relies on caller for correct clipping.
@@ -26,7 +28,7 @@
 	  showoff-case of MMX/32bit.
     - Mipfactor is non-configurable for tiles, use member var DetailBias as in DrawSurf ??
 	 
-============================================================================================== */
+==============================================================================================*/
 
 #include "SoftDrvPrivate.h"
 
@@ -35,10 +37,10 @@
 #define TESTMASKALL  0  // Mask ALL sprites
 #define MODINDICATOR 0  // Have modulated show up full-white 
 
-
 static DWORD SavedESP, SavedEBP, SavedEAX;
 static DWORD ModLut[1024];
 static DWORD ModLutInit = 0;
+
 
 struct LitPalette
 {
@@ -74,7 +76,7 @@ static DWORD UCoordTable[MaximumXScreenSize + 16];
 //
 void USoftwareRenderDevice::ReadPixels( FColor* Pixels )
 {
-	guardSlow(USoftwareRenderDevice::ReadPixels);
+	guard(USoftwareRenderDevice::ReadPixels);
 	Lock( FPlane(0,0,0,0), FPlane(0,0,0,0), FPlane(0,0,0,0), 0, NULL, NULL );
 	for( INT i=0; i<Viewport->SizeY; i++ )
 	{
@@ -112,9 +114,8 @@ void USoftwareRenderDevice::ReadPixels( FColor* Pixels )
 		}
 	}
 	Unlock( 0 );
-	unguardSlow;
+	unguard;
 }
-
 
 //
 // Fast clear-screen code. (Consider it a special tile drawer..)
@@ -423,7 +424,6 @@ void USoftwareRenderDevice::BlitTile32(FSpanBuffer* Span)
 				}
 			}
 #endif
-
 			// Wrapping, ASM
 #if ASM
 			static DWORD Stride, TexMapMask;
@@ -633,7 +633,6 @@ void USoftwareRenderDevice::BlitTile32(FSpanBuffer* Span)
 }
 
 
-
 // Blit unscaled masked tile (FONTS!) no fixed point coordinates needed.
 
 void USoftwareRenderDevice::BlitMask32(FSpanBuffer* Span)
@@ -809,6 +808,115 @@ void USoftwareRenderDevice::BlitMask32(FSpanBuffer* Span)
 	}
 	unguardSlow;
 }
+
+
+inline void AlphaBlendPixel32(INT J, INT Texel)
+{
+	if (Texel == NUM_PAL_COLORS) // zero alpha, just blit
+	{
+		Spr.Screen.PtrDWORD[J] = Spr.Palette.PtrDWORD[Texel];
+	}
+	else  // Do real alpha.
+	{
+		DWORD Alpha = NUM_PAL_COLORS - Texel;
+		FColor AlphaPixel,TexPix;
+
+		GET_COLOR_DWORD(AlphaPixel) = Spr.Screen.PtrDWORD[J];
+		GET_COLOR_DWORD(TexPix)     = Spr.Palette.PtrDWORD[Texel];
+		
+		// Alpha attenuate, add palette color, then saturate.
+		AlphaPixel.R = Min(((INT)(AlphaPixel.R * Alpha) >> 8) + TexPix.R, 255);
+		AlphaPixel.G = Min(((INT)(AlphaPixel.G * Alpha) >> 8) + TexPix.G, 255);
+		AlphaPixel.B = Min(((INT)(AlphaPixel.B * Alpha) >> 8) + TexPix.B, 255);
+		Spr.Screen.PtrDWORD[J] = GET_COLOR_DWORD(AlphaPixel);
+	}
+}
+
+
+void USoftwareRenderDevice::BlitAlpha32(FSpanBuffer* Span)
+{
+	guardSlow(USoftwareRenderDevice::BlitAlpha32);
+
+	Spr.VCo &= Spr.VMask;
+	Spr.UCo &= Spr.UMask;
+
+	if (!Span) 
+	{	 
+		// Detect if any texture wrapping is used.
+		if (  ( (Spr.UCo + Spr.SizeX) > (Spr.USize) ) || ( (Spr.VCo+Spr.SizeY) > (Spr.VSize) ) ) 
+		{
+			// wrapping version
+			for ( INT L = Spr.SizeY; L > 0; L--, Spr.Screen.PtrBYTE += GByteStride )
+			{								
+				INT UWalk = Spr.UCo;
+				BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo << Spr.UBits );
+				Spr.VCo = ( ++Spr.VCo & Spr.VMask );
+				
+				for ( INT J = Spr.MinX; J < Spr.MaxX; J++ )
+				{
+					BYTE Texel = TexelPtr[UWalk]; 
+					UWalk = ( (++UWalk) & Spr.UMask );
+					if (Texel) AlphaBlendPixel32(J,Texel);
+				}
+			}
+		}
+		else
+		{
+		// Non-wrapping versions.
+			for ( INT L = Spr.SizeY; L > 0; L--, Spr.Screen.PtrBYTE += GByteStride )
+			{								
+				INT UWalk = Spr.UCo;
+				BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo++ << Spr.UBits );
+				for ( INT J = Spr.MinX; J < Spr.MaxX; J++ )
+				{
+					BYTE Texel = TexelPtr[UWalk++]; 
+					if (Texel) AlphaBlendPixel32(J,Texel);
+				}
+			}
+		}
+	}
+	else
+	{
+		// Blit with span clipping. 
+
+		FSpan** Index   = Span->Index + Spr.MinY - Span->StartY;
+
+		for( INT L=Spr.MinY; L<Spr.MaxY; L++, Spr.Screen.PtrBYTE+= GByteStride )
+		{
+			BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo << Spr.UBits );
+			Spr.VCo = ( (++Spr.VCo) & Spr.VMask );
+
+			INT UWalk = Spr.UCo;
+		
+			for( FSpan* Span=*Index++; Span; Span=Span->Next )
+			{ 
+				INT SpanX0 = Spr.MinX;  
+				INT SpanX1 = Spr.MaxX;
+
+				if ( SpanX1 > Span->End ) SpanX1 = Span->End;
+
+				if ( SpanX0 < Span->Start ) 
+				{
+					UWalk = (Spr.UCo + (Span->Start - SpanX0)) & Spr.UMask; // prestepping.
+					SpanX0 = Span->Start;
+				}
+
+				if (SpanX1 > SpanX0) // Any to draw ?
+				{
+					for ( INT J = SpanX0; J < SpanX1; J++)
+					{
+						BYTE Texel = TexelPtr[UWalk]; 
+						UWalk = ( (++UWalk) & Spr.UMask );
+						//if (Texel) Spr.Screen.PtrDWORD[J] = Spr.Palette.PtrDWORD[Texel];
+						if (Texel) AlphaBlendPixel32(J,Texel);
+					}
+				}
+			} 
+		}// per line 			
+	}
+	unguardSlow;
+}
+
 
 
 
@@ -1229,6 +1337,246 @@ void USoftwareRenderDevice::BlitMask1516(FSpanBuffer* Span)
 
 
 
+inline void AlphaBlendPixel16(INT J, INT Texel)
+{
+	// Alpha blend
+	if (Texel == NUM_PAL_COLORS) // zero alpha, just blit
+	{
+		Spr.Screen.PtrWORD[J] = Spr.Palette.PtrDWORD[Texel]; 
+	}
+	else  // Do real alpha.
+	{
+		DWORD Alpha = NUM_PAL_COLORS - Texel;
+									
+		// Get screen value.
+		DWORD Screen16 = Spr.Screen.PtrWORD[J];
+
+		// Mask out the RGB values from 16 bit number.
+		DWORD ScreenR = Screen16 & EHiColor565_R;
+		DWORD ScreenG = Screen16 & EHiColor565_G;
+		DWORD ScreenB = Screen16 & EHiColor565_B;
+
+		// Scale with alpha, shift and mask into saturateable chunks (lsb's zeroed)
+		ScreenR = ((ScreenR * Alpha) >> 8) & 0xf000;
+		ScreenG = ((ScreenG * Alpha) >> 8) & 0x07C0;
+		ScreenB = ((ScreenB * Alpha) >> 8) & 0x001F;
+		
+		DWORD TestSat =  ScreenR + ScreenG + ScreenB + Spr.Palette.PtrDWORD[Texel];
+		DWORD TestMask = TestSat & 0x10820;
+		if (TestMask)
+		{
+			TestSat |= (TestMask - (TestMask >> 5)); //saturate
+		}
+		Spr.Screen.PtrWORD[J] = TestSat; 
+	}
+}
+
+
+
+
+inline void AlphaBlendPixel15(INT J, INT Texel)
+{
+	// Alpha blend
+	if (Texel == NUM_PAL_COLORS) // zero alpha, just blit
+	{
+		Spr.Screen.PtrWORD[J] = Spr.Palette.PtrDWORD[Texel]; 
+	}
+	else  // Do real alpha.
+	{
+		DWORD Alpha = NUM_PAL_COLORS - Texel;
+									
+		// Get screen value.
+		DWORD Screen15 = Spr.Screen.PtrWORD[J];
+
+		// Mask out the RGB values from 15 bit number.
+		DWORD ScreenR = Screen15 & EHiColor555_R;
+		DWORD ScreenG = Screen15 & EHiColor555_G;
+		DWORD ScreenB = Screen15 & EHiColor555_B;
+
+		// Scale with alpha, shift and mask into saturateable chunks (lsb's zeroed)
+		ScreenR = ((ScreenR * Alpha) >> 8) & 0x7800;
+		ScreenG = ((ScreenG * Alpha) >> 8) & 0x03C0;
+		ScreenB = ((ScreenB * Alpha) >> 8) & 0x001E;
+		
+		DWORD TestSat = ScreenR + ScreenG + ScreenB + Spr.Palette.PtrDWORD[Texel];
+		DWORD TestMask = TestSat & 0x08420;
+		if (TestMask)
+		{
+			TestSat |= (TestMask - (TestMask >> 5)); //saturate
+		}
+		Spr.Screen.PtrWORD[J] = TestSat; 
+	}
+}
+
+
+inline void USoftwareRenderDevice::BlitAlpha16(FSpanBuffer* Span)
+{
+	guardSlow(USoftwareRenderDevice::BlitAlpha16);
+
+	Spr.VCo &= Spr.VMask;
+	Spr.UCo &= Spr.UMask;
+
+	if (!Span) 
+	{	 
+		// Blit without span clipping.
+		// Detect any wrapping ?
+		if ( ( (Spr.UCo + Spr.SizeX) > (Spr.USize) ) || ( (Spr.VCo+Spr.SizeY) > (Spr.VSize) ) ) 
+		{
+			for ( INT L = Spr.MinY; L < Spr.MaxY; L++, Spr.Screen.PtrBYTE += GByteStride )
+			{								
+				INT UWalk = Spr.UCo;
+				BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo << Spr.UBits );
+				Spr.VCo = ( ++Spr.VCo & Spr.VMask );
+				
+				for ( INT J = Spr.MinX; J < Spr.MaxX; J++ )
+				{
+					BYTE Texel = TexelPtr[UWalk]; 
+					UWalk = ( (++UWalk) & Spr.UMask );
+
+					if (Texel) AlphaBlendPixel16(J,Texel);					
+				}
+			}
+		}
+		else 
+		{
+			// non-wrapping versions
+			for ( INT L = Spr.SizeY; L > 0; L--, Spr.Screen.PtrBYTE += GByteStride )
+			{								
+				INT UWalk = Spr.UCo;
+				BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo++ << Spr.UBits );
+				for ( INT J = Spr.MinX; J < Spr.MaxX; J++ )
+				{
+					BYTE Texel = TexelPtr[UWalk++]; 
+
+					if (Texel) AlphaBlendPixel16(J,Texel);
+				}
+			}
+		}
+	}
+	else
+	{
+		// Blit with span clipping. 
+		FSpan** Index   = Span->Index + Spr.MinY - Span->StartY;
+
+		for( INT L=Spr.MinY; L<Spr.MaxY; L++, Spr.Screen.PtrBYTE+= GByteStride )
+		{
+			BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo << Spr.UBits );
+			Spr.VCo = ( (++Spr.VCo) & Spr.VMask );
+
+			INT UWalk = Spr.UCo;
+		
+			for( FSpan* Span=*Index++; Span; Span=Span->Next )
+			{ 
+				INT SpanX0 = Spr.MinX;  
+				INT SpanX1 = Spr.MaxX;
+
+				if ( SpanX1 > Span->End ) SpanX1 = Span->End;
+
+				if ( SpanX0 < Span->Start ) 
+				{
+					UWalk = (Spr.UCo + (Span->Start - SpanX0)) & Spr.UMask; // prestepping.
+					SpanX0 = Span->Start;
+				}
+				if (SpanX1 > SpanX0) // Any to draw ?
+				{
+					for ( INT J = SpanX0; J < SpanX1; J++)
+					{
+						BYTE Texel = TexelPtr[UWalk]; 
+						UWalk = ( (++UWalk) & Spr.UMask );
+
+						if (Texel) AlphaBlendPixel16(J,Texel);
+					}
+				}
+			} 
+		}// per line 			
+	}
+	unguardSlow;
+}
+
+
+void USoftwareRenderDevice::BlitAlpha15(FSpanBuffer* Span)
+{
+	guardSlow(USoftwareRenderDevice::BlitAlpha15);
+
+	Spr.VCo &= Spr.VMask;
+	Spr.UCo &= Spr.UMask;
+
+	if (!Span) 
+	{	 
+		// Blit without span clipping.
+		// Detect any wrapping ?
+		if ( ( (Spr.UCo + Spr.SizeX) > (Spr.USize) ) || ( (Spr.VCo+Spr.SizeY) > (Spr.VSize) ) ) 
+		{
+			for ( INT L = Spr.MinY; L < Spr.MaxY; L++, Spr.Screen.PtrBYTE += GByteStride )
+			{								
+				INT UWalk = Spr.UCo;
+				BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo << Spr.UBits );
+				Spr.VCo = ( ++Spr.VCo & Spr.VMask );
+				
+				for ( INT J = Spr.MinX; J < Spr.MaxX; J++ )
+				{
+					BYTE Texel = TexelPtr[UWalk]; 
+					UWalk = ( (++UWalk) & Spr.UMask );
+
+					if (Texel) AlphaBlendPixel15(J,Texel);					
+				}
+			}
+		}
+		else 
+		{
+			// non-wrapping versions
+			for ( INT L = Spr.SizeY; L > 0; L--, Spr.Screen.PtrBYTE += GByteStride )
+			{								
+				INT UWalk = Spr.UCo;
+				BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo++ << Spr.UBits );
+				for ( INT J = Spr.MinX; J < Spr.MaxX; J++ )
+				{
+					BYTE Texel = TexelPtr[UWalk++]; 
+
+					if (Texel) AlphaBlendPixel15(J,Texel);
+				}
+			}
+		}
+	}
+	else
+	{
+		// Blit with span clipping. 
+		FSpan** Index   = Span->Index + Spr.MinY - Span->StartY;
+
+		for( INT L=Spr.MinY; L<Spr.MaxY; L++, Spr.Screen.PtrBYTE+= GByteStride )
+		{
+			BYTE* TexelPtr = &Spr.TexBase[0] + ( Spr.VCo << Spr.UBits );
+			Spr.VCo = ( (++Spr.VCo) & Spr.VMask );
+
+			INT UWalk = Spr.UCo;
+		
+			for( FSpan* Span=*Index++; Span; Span=Span->Next )
+			{ 
+				INT SpanX0 = Spr.MinX;  
+				INT SpanX1 = Spr.MaxX;
+
+				if ( SpanX1 > Span->End ) SpanX1 = Span->End;
+
+				if ( SpanX0 < Span->Start ) 
+				{
+					UWalk = (Spr.UCo + (Span->Start - SpanX0)) & Spr.UMask; // prestepping.
+					SpanX0 = Span->Start;
+				}
+				if (SpanX1 > SpanX0) // Any to draw ?
+				{
+					for ( INT J = SpanX0; J < SpanX1; J++)
+					{
+						BYTE Texel = TexelPtr[UWalk]; 
+						UWalk = ( (++UWalk) & Spr.UMask );
+
+						if (Texel) AlphaBlendPixel15(J,Texel);
+					}
+				}
+			} 
+		}// per line 			
+	}
+	unguardSlow;
+}
 
 
 
@@ -2671,35 +3019,12 @@ inline void FlashSprite16Modulated
 	unguardSlow;
 }
 
-
-
 void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U, FLOAT V, FLOAT UL, FLOAT VL, FSpanBuffer* Span, FLOAT Z, FPlane Light, FPlane Fog, DWORD PolyFlags )
 {
-	guardSlow(USoftwareRenderDevice::DrawTile);
-
+	guard(USoftwareRenderDevice::DrawTile);
 
 	// if (Z < 2.0) then do NOT do Screenflashing; means sprites are above the screen.
 	// If PolyFlags & PF_RenderHint, this will be a non-scaled sprite (ie font character, hud icon).
-
-    // GIsMMX = 0; 
-
-	// PolyFlags = PF_Modulated;
-	
-	// For testing: equivalent of DrawTile by calling DrawGouraudPoly.
-
-	/*	
-	// Build poly.
-	FLOAT RZ = 1.0/Z;
-	FTransTexture P[4];
-	P[0].ScreenX = X   +0.5; P[0].ScreenY = Y+YL+0.5; P[0].U = U;    P[0].V = V+VL; P[0].Light = Light; P[0].Fog = Fog; P[0].Point.Z=Z; P[0].RZ=RZ;
-	P[1].ScreenX = X   +0.5; P[1].ScreenY = Y   +0.5; P[1].U = U;    P[1].V = V;    P[1].Light = Light; P[1].Fog = Fog; P[1].Point.Z=Z; P[1].RZ=RZ;
-	P[2].ScreenX = X+XL+0.5; P[2].ScreenY = Y   +0.5; P[2].U = U+UL; P[2].V = V;    P[2].Light = Light; P[2].Fog = Fog; P[2].Point.Z=Z; P[2].RZ=RZ;
-	P[3].ScreenX = X+XL+0.5; P[3].ScreenY = Y+YL+0.5; P[3].U = U+UL; P[3].V = V+VL; P[3].Light = Light; P[3].Fog = Fog; P[3].Point.Z=Z; P[3].RZ=RZ;
-	// Draw that cutie.
-	DrawGouraudPolygon( Frame, Texture, P, 4, PolyFlags, Span );
-	return;
-	*/
-	
 	//
 	// Fast tile drawer; maintain and rebuild ONE cached palette per unique texture palette,
 	// in a ready-to-write destination 15/16/32 bit color depth format.
@@ -2707,43 +3032,37 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 	// - Causes lots of recomputation when screenflashes happen, and when variable-transparency 
 	//   projectiles go off -> but, unless textures are all < 16x16, palette conversion gives back plenty of speed.
 	//   Worst case: lots of small distant projectiles all with variable transparency.
-	//
-	//   >> One concern: UnCache speed !! if needed, use custom caching routines, or even adapt stuff -
-	//   -> keep stuff locked in cache, possibly ?
-
-	// Stats. Static INT RemakeCalled = 0;
-	// if (!(FrameLocksCounter & 63)) debugf(NAME_Log," Palette remake: %i  Framelocks: %i  Surfpals: %i", RemakeCalled,FrameLocksCounter,SurfPalBuilds);
 
 	FSpanBuffer* InitialSpan = Span;
 	FVector FinalLight,FinalFog;
 
 	if ( Z < 2.0) // on top of screenflash....
 	{
-		FinalLight.R = MinPositiveFloat(GMasterScale*Light.R, GMaxColor.R);
-		FinalLight.G = MinPositiveFloat(GMasterScale*Light.G, GMaxColor.G);
-		FinalLight.B = MinPositiveFloat(GMasterScale*Light.B, GMaxColor.B);
-		FinalFog.R = 0.f;
-		FinalFog.G = 0.f;
-		FinalFog.B = 0.f;
+		FinalLight.X = MinPositiveFloat(GMasterScale*Light.X, GMaxColor.X);
+		FinalLight.Y = MinPositiveFloat(GMasterScale*Light.Y, GMaxColor.Y);
+		FinalLight.Z = MinPositiveFloat(GMasterScale*Light.Z, GMaxColor.Z);
+		FinalFog.X = 0.f;
+		FinalFog.Y = 0.f;
+		FinalFog.Z = 0.f;
 	}
 	else
 	if (PolyFlags & PF_RenderFog)   // any VOLUMETRIC FOG supplied ? (Code currently NEVER does that on sprites tho...)
 	{
-		FinalFog.R		= MinPositiveFloat( Fog.R * GFloatScale.R + GFloatFog.R, GMaxColor.R );
-		FinalFog.G		= MinPositiveFloat( Fog.G * GFloatScale.G + GFloatFog.G, GMaxColor.G );
-		FinalFog.B		= MinPositiveFloat( Fog.B * GFloatScale.B + GFloatFog.B, GMaxColor.B );
-		FinalLight.R	= MinPositiveFloat( Light.R * GFloatScale.R, GMaxColor.R - FinalFog.R );
-		FinalLight.G	= MinPositiveFloat( Light.G * GFloatScale.G, GMaxColor.G - FinalFog.G );
-		FinalLight.B	= MinPositiveFloat( Light.B * GFloatScale.B, GMaxColor.B - FinalFog.B );
+		FinalFog.X		= MinPositiveFloat( Fog.X * GFloatScale.X + GFloatFog.X, GMaxColor.X );
+		FinalFog.Y		= MinPositiveFloat( Fog.Y * GFloatScale.Y + GFloatFog.Y, GMaxColor.Y );
+		FinalFog.Z		= MinPositiveFloat( Fog.Z * GFloatScale.Z + GFloatFog.Z, GMaxColor.Z );
+		FinalLight.X	= MinPositiveFloat( Light.X * GFloatScale.X, GMaxColor.X - FinalFog.X );
+		FinalLight.Y	= MinPositiveFloat( Light.Y * GFloatScale.Y, GMaxColor.Y - FinalFog.Y );
+		FinalLight.Z	= MinPositiveFloat( Light.Z * GFloatScale.Z, GMaxColor.Z - FinalFog.Z );
 	}
 	else // Use only global fog.
 	{
-		FinalFog.R		= GFloatFog.R;
-		FinalFog.G		= GFloatFog.G;
-		FinalFog.B		= GFloatFog.B;
-		FinalLight.R	= MinPositiveFloat( Light.R * GFloatScale.R, GFloatRange.R );
-		FinalLight.G	= MinPositiveFloat( Light.G * GFloatScale.G, GFloatRange.G );
-		FinalLight.B	= MinPositiveFloat( Light.B * GFloatScale.B, GFloatRange.B );		
+		FinalFog.X		= GFloatFog.X;
+		FinalFog.Y		= GFloatFog.Y;
+		FinalFog.Z		= GFloatFog.Z;
+		FinalLight.X	= MinPositiveFloat( Light.X * GFloatScale.X, GFloatRange.X );
+		FinalLight.Y	= MinPositiveFloat( Light.Y * GFloatScale.Y, GFloatRange.Y );
+		FinalLight.Z	= MinPositiveFloat( Light.Z * GFloatScale.Z, GFloatRange.Z );		
 	}
 
 	//
@@ -2758,9 +3077,8 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 		{
 			SavedX = Viewport->SizeX;
 			SavedY = Viewport->SizeY;
-			// Clamp the span-table height to the array capacity so SizeY > MaximumYScreenSize cannot overrun
-			// SpanIndex (an overrun turns DefaultSpan.Next into a self-loop and hangs the span walk). Above the
-			// ceiling the bottom rows are not spanned.
+			// Clamp the span-table height to the array capacity, so SizeY > MaximumYScreenSize cannot overrun
+			// SpanIndex; above the ceiling the bottom rows are not spanned.
 			const INT SpanY = Min( Viewport->SizeY, (INT)MaximumYScreenSize );
 			TempSpanBuffer.Index  = SpanIndex;
 			TempSpanBuffer.StartY = 0;
@@ -2785,22 +3103,22 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 
 
 	// #debug clipping check -> Should not happen, since clipped at a higher level... 
-#if DO_SLOW_GUARD
+#if DO_GUARD_SLOW
 
-	if (Spr.MinX == 0x80000000) appErrorf("-Maxint coordinate MinX detected.");
-	if (Spr.MaxX == 0x80000000) appErrorf("-Maxint coordinate MaxX detected.");
-	if (Spr.MinY == 0x80000000) appErrorf("-Maxint coordinate MinY detected.");
-	if (Spr.MaxY == 0x80000000) appErrorf("-Maxint coordinate MaxY detected.");
+	if (Spr.MinX == 0x80000000) appErrorf(TEXT("-Maxint coordinate MinX detected."));
+	if (Spr.MaxX == 0x80000000) appErrorf(TEXT("-Maxint coordinate MaxX detected."));
+	if (Spr.MinY == 0x80000000) appErrorf(TEXT("-Maxint coordinate MinY detected."));
+	if (Spr.MaxY == 0x80000000) appErrorf(TEXT("-Maxint coordinate MaxY detected."));
 
 	// check clipping bounds
 	if ( (Spr.MinX < 0) ||
 		 (Spr.MinY < 0) ||
 		 (Spr.MaxX >Viewport->SizeX) ||
 		 (Spr.MaxY >Viewport->SizeY) )
-		appErrorf(" Warning - BAD tile clipping detected: X Y X1 Y1  %i %i %i %i ", Spr.MinX, Spr.MinY, Spr.MaxX, Spr.MaxY );
+		appErrorf(TEXT(" Warning - BAD tile clipping detected: X Y X1 Y1  %i %i %i %i "), Spr.MinX, Spr.MinY, Spr.MaxX, Spr.MaxY );
 
 	if ( (Spr.MinX > Spr.MaxX) || (Spr.MinY > Spr.MaxY) )
-		appErrorf(" Warning - BAD tile size detected: X Y X1 Y1  %i %i %i %i ", Spr.MinX, Spr.MinY, Spr.MaxX, Spr.MaxY );
+		appErrorf(TEXT(" Warning - BAD tile size detected: X Y X1 Y1  %i %i %i %i "), Spr.MinX, Spr.MinY, Spr.MaxX, Spr.MaxY );
 
 
 	/*
@@ -2837,7 +3155,6 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 		}
 		*/
 #endif
-
 	
 	INT OldMinY = Spr.MinY;
 	Spr.MinY	= Max( Spr.MinY,Span->StartY);
@@ -2847,42 +3164,52 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 	Spr.SizeX	= Spr.MaxX-Spr.MinX;  
 	Spr.SizeY	= Spr.MaxY-Spr.MinY;
 
-	// check sizes, AND see if we actually have a palette and a texture... superfluous checks ?
+	// Check sizes, AND see if we actually have a palette and a texture... superfluous checks ?
 	if ( (Spr.SizeX <= 0) || (Spr.SizeY <= 0) || (! (&Texture)) || (! Texture.Palette) )  return;
 
 	LitPalette* SpritePalet = NULL;
 	INT RemakeColors = 0;
 	INT NewPaletteSize = NUM_PAL_COLORS * 4;
-	
-	FCacheItem* Item; 
+	UBOOL AlphaFlag = false;
 
-	BYTE PaletteCID = CID_LitTilePal;
-	if (PolyFlags & (PF_Translucent | PF_Modulated))
+	// Digest texture->UScale, VScale: first a quick check to see if they're both ONE ...
+	// if so, leave  U/UL/V/VL unscaled.
+	if ( (1.f != Texture.UScale) || (1.f != Texture.VScale) )
 	{
-		// Transparent special cases.
-		if (PolyFlags & PF_Translucent) 
+		FLOAT InvTexUScale = 1.f/Texture.UScale;
+		FLOAT InvTexVScale = 1.f/Texture.VScale;
+
+		U  *=InvTexUScale;
+		UL *=InvTexUScale;
+		V  *=InvTexVScale;
+		VL *=InvTexVScale;
+	}
+	// 1:1 scaling detector
+	if ( EqualPositiveFloat(XL,UL) && EqualPositiveFloat(YL,VL) ) PolyFlags |= PF_RenderHint;
+			
+	FCacheItem* Item; 
+	BYTE PaletteCID = CID_LitTilePal; //Default.
+
+	if (PolyFlags & (PF_Translucent | PF_Modulated))
+	{		
+		if (PolyFlags & PF_Translucent)
 		{	
-			//if (! ((GIsMMX) && (Viewport->ColorBytes ==4)) ) // Special palette xcept for MMX32bit translucency.
 			PaletteCID = CID_LitTileTrans;
 		}
-		else // MMX+Modulation+32-bits: => use special 15:15:15:15 MMX palette.
-		{
-			PaletteCID = CID_LitTileMod;// MMX 32-bit modulation 
-			/*
-			if ( (GIsMMX)  && (Viewport->ColorBytes == 4)  ) 
-			{
-				PaletteCID = CID_LitTileMod;// MMX 32-bit modulation 
-			}
-			else // non (MMX32) modulation schemes.
-			{
-				PaletteCID = CID_LitTileMod;
-			}
-			*/
+		else 
+		{		
+			PaletteCID = CID_LitTileMod;  // MMX 32-bit modulation  			
 		}
+	}
+	else if ( (PolyFlags & PF_RenderHint) && (PolyFlags & PF_Masked) && (Texture.Palette[128].A != 255) ) 
+	{
+		// Alpha translucency is a masked special case: detect intended Alpha translucency if palette[0].A < 255....
+		AlphaFlag = true;
+		PaletteCID = CID_LitTileTrans;
 	}
 
 
-	QWORD CacheID = ((Texture.PaletteCacheID)&~(QWORD)255) + PaletteCID + 65536 * Viewport->ByteID();
+	QWORD CacheID = ((Texture.PaletteCacheID)&~(QWORD)255) + PaletteCID + ((QWORD)Viewport->ByteID()<<16);
 	SpritePalet = (LitPalette*)GCache.Get(CacheID,Item);
 
 	if ( SpritePalet ) 
@@ -2895,7 +3222,7 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 	{
 		// Allocate a new Spritepalet, including the (colordepth specific) palette memory.
 		SpritePalet = (LitPalette*)GCache.Create( CacheID, Item, sizeof( LitPalette ) +  NewPaletteSize );
-		// The palette memory follows the struct; addressing it as SpritePalet + 1 holds for any pointer size.
+		// The palette memory follows the struct (not `&OutPalette + 4`, which assumes a 4-byte pointer).
 		SpritePalet->OutPalette.PtrVOID = (BYTE*)(SpritePalet + 1); // point to allocated palette
 		RemakeColors = 1;
 	}
@@ -2920,9 +3247,9 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 		// Only fog if Z >=1.0 else it's unfogged hud/menu stuff.
 		if ( !(PolyFlags  & (PF_Modulated|PF_Translucent)) && (Z >= 2.0) )
 		{
-			FinalFog.R =  255.0 * FinalFog.R;
-			FinalFog.G =  255.0 * FinalFog.G;
-			FinalFog.B =  255.0 * FinalFog.B;
+			FinalFog.X =  255.0f * FinalFog.X;
+			FinalFog.Y =  255.0f * FinalFog.Y;
+			FinalFog.Z =  255.0f * FinalFog.Z;
 		}
 		else FinalFog = FVector(0,0,0);
 		
@@ -2930,9 +3257,9 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 		{
 			for (INT C=0; C<NUM_PAL_COLORS; C++)
 			{
-				SpritePalet->OutPalette.PtrWORD[C*4+0] = Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255) << 7;
-				SpritePalet->OutPalette.PtrWORD[C*4+1] = Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255) << 7;
-				SpritePalet->OutPalette.PtrWORD[C*4+2] = Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255) << 7;
+				SpritePalet->OutPalette.PtrWORD[C*4+0] = Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255) << 7;
+				SpritePalet->OutPalette.PtrWORD[C*4+1] = Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255) << 7;
+				SpritePalet->OutPalette.PtrWORD[C*4+2] = Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255) << 7;
 			}
 		}
 		else if (PaletteCID == CID_LitTileMod) 
@@ -2951,16 +3278,16 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 			if (PaletteCID == CID_LitTilePal)
 				for (INT C=0; C<NUM_PAL_COLORS; C++)
 				{
-					SpritePalet->OutPalette.PtrBYTE[C*4+0] = Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255);
-					SpritePalet->OutPalette.PtrBYTE[C*4+1] = Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255);
-					SpritePalet->OutPalette.PtrBYTE[C*4+2] = Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255);
+					SpritePalet->OutPalette.PtrBYTE[C*4+0] = Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255);
+					SpritePalet->OutPalette.PtrBYTE[C*4+1] = Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255);
+					SpritePalet->OutPalette.PtrBYTE[C*4+2] = Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255);
 				}
 			else if (PaletteCID == CID_LitTileTrans)
 				for (INT C=0; C<NUM_PAL_COLORS; C++)
 				{
-					SpritePalet->OutPalette.PtrBYTE[C*4+0] =       Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255);
-					SpritePalet->OutPalette.PtrBYTE[C*4+1] = 254 & Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255);
-					SpritePalet->OutPalette.PtrBYTE[C*4+2] = 254 & Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255);
+					SpritePalet->OutPalette.PtrBYTE[C*4+0] =       Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255);
+					SpritePalet->OutPalette.PtrBYTE[C*4+1] = 254 & Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255);
+					SpritePalet->OutPalette.PtrBYTE[C*4+2] = 254 & Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255);
 					SpritePalet->OutPalette.PtrBYTE[C*4+3] = 0; // needed for overflow determination
 				}
 		}
@@ -2969,17 +3296,17 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 			if (PaletteCID == CID_LitTilePal)			
 				for (INT C=0; C<NUM_PAL_COLORS; C++)
 				{
-					DWORD R = Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255);
-					DWORD G = Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255);
-					DWORD B = Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255);
+					DWORD R = Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255);
+					DWORD G = Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255);
+					DWORD B = Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255);
 					SpritePalet->OutPalette.PtrDWORD[C] = (_WORD) ( (DWORD)((R&0xf8)<<8 ) + (DWORD)((G&0xfc)<< 3) + (DWORD)((B&0xf8)>>3) );
 				}
 			else if (PaletteCID == CID_LitTileTrans)
 				for (INT C=0; C<NUM_PAL_COLORS; C++)
 				{
-					DWORD R = Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255);
-					DWORD G = Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255);
-					DWORD B = Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255);
+					DWORD R = Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255);
+					DWORD G = Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255);
+					DWORD B = Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255);
 					SpritePalet->OutPalette.PtrDWORD[C] = (_WORD) ( (DWORD)((R&0xf0)<<8 ) + (DWORD)((G&0xf8)<< 3) + (DWORD)((B&0xf8)>>3) );
 				}
 		}
@@ -2988,17 +3315,17 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 			if (PaletteCID == CID_LitTilePal)			
 				for (INT C=0; C<NUM_PAL_COLORS; C++)
 				{
-					DWORD R = Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255);
-					DWORD G = Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255);
-					DWORD B = Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255);
+					DWORD R = Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255);
+					DWORD G = Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255);
+					DWORD B = Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255);
 					SpritePalet->OutPalette.PtrDWORD[C] = (_WORD) ( (DWORD)((R&0xf8)<<7 ) + (DWORD)((G&0xf8)<< 2) + (DWORD)((B&0xf8)>>3) );
 				}
 			else if (PaletteCID == CID_LitTileTrans)
 				for (INT C=0; C<NUM_PAL_COLORS; C++)
 				{
-					DWORD R = Min( appRound(FinalLight.R * Texture.Palette[C].R + FinalFog.R),255);
-					DWORD G = Min( appRound(FinalLight.G * Texture.Palette[C].G + FinalFog.G),255);
-					DWORD B = Min( appRound(FinalLight.B * Texture.Palette[C].B + FinalFog.B),255);
+					DWORD R = Min( appRound(FinalLight.X * Texture.Palette[C].R + FinalFog.X),255);
+					DWORD G = Min( appRound(FinalLight.Y * Texture.Palette[C].G + FinalFog.Y),255);
+					DWORD B = Min( appRound(FinalLight.Z * Texture.Palette[C].B + FinalFog.Z),255);
 					SpritePalet->OutPalette.PtrDWORD[C] = (_WORD) ( (DWORD)((R&0xf0)<<7 ) + (DWORD)((G&0xf0)<< 2) + (DWORD)((B&0xf8)>>3) );
 				}
 		}
@@ -3007,25 +3334,6 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 	}// remakecolors
 
 	guardSlow(USoftwareRenderDevice::PrepareSpr);
-
-	//
-	// Digest texture->UScale, VScale: first a quick check to see if they're both ONE ...
-	// if so, leave  U/UL/V/VL unscaled.
-	//
-
-	if ( (1.f != Texture.UScale) || (1.f != Texture.VScale) )
-	{
-		FLOAT InvTexUScale = 1.f/Texture.UScale;
-		FLOAT InvTexVScale = 1.f/Texture.VScale;
-
-		U  *=InvTexUScale;
-		UL *=InvTexUScale;
-		V  *=InvTexVScale;
-		VL *=InvTexVScale;
-	}
-
-	// 1:1 scaling detector
-	if ( EqualPositiveFloat(XL,UL) && EqualPositiveFloat(YL,VL) ) PolyFlags |= PF_RenderHint;
 
 	// Prepare setup globals structure Spr.
 	if ( (PolyFlags & PF_RenderHint) && !(PolyFlags & (PF_Translucent|PF_Modulated)) )
@@ -3042,16 +3350,33 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 		Spr.Palette  = SpritePalet->OutPalette;
 		Spr.Screen   = Frame->Screen(0, Spr.MinY );
 
+
 		if (PolyFlags & PF_Masked) 
 		{
-			if	(Viewport->ColorBytes == 4)	
-				BlitMask32( InitialSpan ); 
-			else
-				BlitMask1516( InitialSpan );
+			if (AlphaFlag) 
+			{
+
+				if( Viewport->ColorBytes == 4 )
+					BlitAlpha32( InitialSpan ); 
+				else
+				{
+					if (Viewport->Caps & CC_RGB565) 
+						BlitAlpha16( InitialSpan );
+					else
+					    BlitAlpha15( InitialSpan );
+				}
+			}
+			else // Regular masking.
+			{
+				if( Viewport->ColorBytes == 4 )
+					BlitMask32( InitialSpan ); 
+				else
+					BlitMask1516( InitialSpan );
+			}
 		}
 		else
 		{
-			if	(Viewport->ColorBytes == 4)	
+			if( Viewport->ColorBytes == 4 )	
 				BlitTile32( InitialSpan ); 
 			else
 				BlitTile1516( InitialSpan );
@@ -3086,7 +3411,7 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 		Spr.VCoDelta	= appRound ( FVDelta * MipScale );
 		Spr.UCo			= appRound ( U * MipScale );
 		Spr.VCo			= appRound ( ( (FLOAT)ClipY * FVDelta + V )* MipScale );
-		FMipmap* Mip	= Texture.Mips[iMip];
+		FMipmapBase* Mip= Texture.Mips[iMip];
 
 		Spr.UMask		= Mip->USize - 1;
 		Spr.VMask		= Mip->VSize - 1;
@@ -3281,10 +3606,8 @@ void USoftwareRenderDevice::DrawTile( FSceneNode* Frame, FTextureInfo& Texture, 
 
 	Item->Unlock(); 	
 
-	unguardSlow;
+	unguard;
 }
-
-
 
 /*-----------------------------------------------------------------------------
 	The end.

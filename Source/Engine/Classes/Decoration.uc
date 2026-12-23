@@ -1,9 +1,9 @@
 //=============================================================================
 // Decoration.
 //=============================================================================
-class Decoration expands Actor
+class Decoration extends Actor
 	abstract
-	intrinsic;
+	native;
 
 // If set, the pyrotechnic or explosion when item is damaged.
 var() class<actor> EffectWhenDestroyed;
@@ -20,13 +20,17 @@ var() class<inventory> content3;
 var() sound EndPushSound;
 var bool bPushSoundPlaying;
 
+simulated function FollowHolder(Actor Other);
+
+function Drop(vector newVel);
+
 function Landed(vector HitNormall)
 {
 	if( bWasCarried && !SetLocation(Location) )
 	{
 		if( Instigator!=None && (VSize(Instigator.Location - Location) < CollisionRadius + Instigator.CollisionRadius) )
 			SetLocation(Instigator.Location);
-		TakeDamage( 1000, Instigator, Vect(0,0,1), Vect(0,0,1)*900,'exploded' );
+		TakeDamage( 1000, Instigator, Location, Vect(0,0,1)*900,'exploded' );
 	}
 	bWasCarried = false;
 	bBobbing = false;
@@ -138,6 +142,9 @@ function Destroyed()
 	if( Event != '' )
 		foreach AllActors( class 'Actor', A, Event )
 			A.Trigger( Self, None );
+
+	if ( bPushSoundPlaying )
+		PlaySound(EndPushSound, SLOT_Misc,0.0);
 			
 	Super.Destroyed();
 }

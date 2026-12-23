@@ -1,6 +1,6 @@
 /*=============================================================================
 	Render.cpp: Unreal rendering package.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #include "RenderPrivate.h"
@@ -8,6 +8,8 @@
 /*-----------------------------------------------------------------------------
 	Package implementation.
 -----------------------------------------------------------------------------*/
+
+RENDER_API FMemStack GDynMem, GSceneMem;
 
 IMPLEMENT_PACKAGE(Render);
 

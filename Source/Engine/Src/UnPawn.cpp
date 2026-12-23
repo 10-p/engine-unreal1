@@ -2,7 +2,7 @@
 	UnPawn.cpp: APawn AI implementation
 
   This contains both C++ methods (movement and reachability), as well as some 
-  AI related intrinsics
+  AI related natives
 
 	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
 
@@ -11,6 +11,8 @@
 =============================================================================*/
 
 #include "EnginePrivate.h"
+#include "UnNet.h"
+
 /*-----------------------------------------------------------------------------
 	APawn object implementation.
 -----------------------------------------------------------------------------*/
@@ -24,150 +26,189 @@ IMPLEMENT_CLASS(APlayerPawn);
 
 enum EAIFunctions
 {
-	AI_MoveTo = 500,
 	AI_PollMoveTo = 501,
-	AI_MoveToward = 502,
 	AI_PollMoveToward = 503,
-	AI_StrafeTo = 504,
 	AI_PollStrafeTo = 505,
-	AI_StrafeFacing = 506,
 	AI_PollStrafeFacing = 507,
-	AI_TurnTo = 508,
 	AI_PollTurnTo = 509,
-	AI_TurnToward = 510,
 	AI_PollTurnToward = 511,
-	AI_MakeNoise = 512,
-	AI_LineOfSightTo = 514,
-	AI_FindPathToward = 517,
-	AI_FindPathTo = 518,
-	AI_DescribeSpec = 519,
-	AI_ActorReachable = 520,
-	AI_PointReachable = 521,
-	AI_ClearPaths = 522,
-	AI_EAdjustJump = 523,
-	AI_FindStairRotation = 524, 
-	AI_FindRandomDest = 525,
-	AI_PickWallAdjust = 526,
-	AI_WaitForLanding = 527,
 	AI_PollWaitForLanding = 528,
-	AI_AddPawn = 529,
-	AI_RemovePawn = 530,
-	AI_PickTarget = 531,
-	AI_PlayerCanSeeMe = 532, 
-	AI_CanSee = 533,
-	AI_PickAnyTarget = 534,
-	AI_StopWaiting = 535,
-	AI_SaveConfig = 536, // in core
-	AI_ConsoleCommand = 537,
-	AI_GetFolderName = 538,
-	AI_GetMapName = 539,
-	AI_FindBestInventoryPath = 540,
-	AI_DynamicLoadObject = 541,
-	AI_ConsoleCommandResult = 542,
-	AI_ResetConfig = 543, // in core
-	AI_ResetKeyboard = 544,
-	AI_GetNextSkin = 545,
-	AI_UpdateURL = 546
 };
 
-void APlayerPawn::execUpdateURL( FFrame& Stack, BYTE*& Result )
+void AActor::execGetNextInt( FFrame& Stack, RESULT_DECL )
+{
+	guard(AActor::execGetNextInt);
+
+	P_GET_STR(ClassName);
+	P_GET_INT(CurrentInt);
+	P_FINISH;
+
+	UClass* TempClass = FindObjectChecked<UClass>( ANY_PACKAGE, *ClassName );
+
+	TArray<FRegistryObjectInfo> List;
+	GetRegistryObjects( List, UClass::StaticClass(), TempClass, 0 );
+
+	*(FString*)Result = (CurrentInt<List.Num()) ? List(CurrentInt).Object : TEXT("");
+
+	unguard;
+}
+
+void AActor::execGetNextIntDesc( FFrame& Stack, RESULT_DECL )
+{
+	guard(AActor::execGetNextIntDesc);
+
+	P_GET_STR(ClassName);
+	P_GET_INT(CurrentInt);
+	P_GET_STR_REF(EntryName);
+	P_GET_STR_REF(Description);
+	P_FINISH;
+
+	UClass* TempClass = FindObjectChecked<UClass>( ANY_PACKAGE, *ClassName );
+
+	TArray<FRegistryObjectInfo> List;
+	GetRegistryObjects( List, UClass::StaticClass(), TempClass, 0 );
+
+	*EntryName = (CurrentInt<List.Num()) ? List(CurrentInt).Object : TEXT("");
+	*Description = (CurrentInt<List.Num()) ? List(CurrentInt).Description : TEXT("");
+
+	unguard;
+}
+
+void APlayerPawn::execUpdateURL( FFrame& Stack, RESULT_DECL )
 {
 	guard(APlayerPawn::execUpdateURL);
 
-	P_GET_STRING(NewOption);
+	P_GET_STR(NewOption);
+	P_GET_STR(NewValue);
+	P_GET_UBOOL(bSaveDefault);
 	P_FINISH;
 
-	UGameEngine* GameEngine = (UGameEngine*)GetLevel()->Engine;
-	GameEngine->LastURL.AddOption(NewOption);
-	// And persist it into [DefaultPlayer], so an in-game rename (`PlayerPawn.SetName` -> `UpdateURL "Name=<x>"`)
-	// survives the next launch and the launcher sees it. Unconditionally: every script caller of UpdateURL
-	// (name, skin, face, class) passes a [DefaultPlayer] profile field, and the call has no "save" flag.
-	char Key[1024];
-	appStrncpy( Key, NewOption, ARRAY_COUNT(Key) );
-	char* Eq = appStrstr( Key, "=" );
-	if( Eq )
-	{
-		*Eq = 0;
-		// Say what was persisted, and under which key: SetName is reached only from the viewport console
-		// (ue_exec_command cannot reach a PlayerPawn exec), so the log is where a rename shows.
-		debugf( NAME_Log, "[ufront/profile] UpdateURL '%s' -> [DefaultPlayer] %s (default ini)", NewOption, Key );
-		GameEngine->LastURL.SaveURLConfig( "DefaultPlayer", Key );
-	}
-	else
-	{
-		debugf( NAME_Log, "[ufront/profile] UpdateURL '%s' has no '=' — nothing persisted", NewOption );
-	}
+	UGameEngine* GameEngine = CastChecked<UGameEngine>( GetLevel()->Engine );
+	GameEngine->LastURL.AddOption( *(NewOption + TEXT("=") + NewValue) );
+	if( bSaveDefault )
+		GameEngine->LastURL.SaveURLConfig( TEXT("DefaultPlayer"), *NewOption, TEXT("User") );
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( APlayerPawn, AI_UpdateURL, execUpdateURL);
 
-void AActor::execGetNextSkin( FFrame& Stack, BYTE*& Result )
+void APlayerPawn::execGetDefaultURL( FFrame& Stack, RESULT_DECL )
+{
+	guard(APlayerPawn::execGetDefaultURL);
+
+	P_GET_STR(Option);
+	P_FINISH;
+
+	FURL URL;
+	URL.LoadURLConfig( TEXT("DefaultPlayer"), TEXT("User") );
+
+	*(FString*)Result = FString( URL.GetOption(*(Option + FString(TEXT("="))), TEXT("")) );
+	unguard;
+}
+
+void AActor::execGetURLMap( FFrame& Stack, RESULT_DECL )
+{
+	guard(AActor::execGetURLMap);
+
+	P_FINISH;
+
+	*(FString*)Result = ((UGameEngine*)GetLevel()->Engine)->LastURL.Map;
+	unguard;
+}
+
+void AActor::execGetNextSkin( FFrame& Stack, RESULT_DECL )
 {
 	guard(AActor::execGetNextSkin);
 
-	P_GET_STRING(Prefix);
-	P_GET_STRING(CurrentSkin);
+	P_GET_STR(Prefix);
+	P_GET_STR(CurrentSkin);
 	P_GET_INT(Dir);
+	P_GET_STR_REF(SkinName);
+	P_GET_STR_REF(SkinDesc);
 	P_FINISH;
 
-	*(char*)Result = 0;
-
 	TArray<FRegistryObjectInfo> List;
-	GObj.GetRegistryObjects( List, UTexture::StaticClass, NULL, 0 );
-	char PrevSkin[64];
-	PrevSkin[0] = 0;
-	char NextSkin[64];
-	char FirstSkin[64];
-	FirstSkin[0] = 0;
-	int bLeaveOnNext = 0;
-	int bLeaveOnLast = 0;
-	int N = appStrlen(Prefix);
+	GetRegistryObjects( List, UTexture::StaticClass(), NULL, 0 );
+
+	INT UseSkin = -1;
+	INT FirstSkin = -1;
+	INT PrevSkin = -1;
+	INT UseNext = 0;
+
+	INT n = appStrlen( *Prefix );
 
 	for( INT i=0; i<List.Num(); i++ )
 	{
-		if ( appStricmp(List(i).Object, CurrentSkin) == 0 ) 
+		// if it matches the prefix
+		if( appStrnicmp(*List(i).Object, *Prefix, n) == 0 )
 		{
-			if ( Dir == -1 )
+			if( UseNext )
 			{
-				if ( PrevSkin[0] )
-				{
-					appStrcpy( (char*)Result, PrevSkin);
-					return;
-				}
-				else
-					bLeaveOnLast = 1;
+				UseSkin = i;
+				UseNext = 0;
+				break;
 			}
-			else
-				bLeaveOnNext = 1;
-		}
-		else 
-		{
-			appStrncpy( NextSkin, List(i).Object, N+1 );
-			if ( appStricmp(NextSkin,Prefix) == 0 )
-			{
-				if ( !FirstSkin[0] )
-					appStrcpy( FirstSkin, List(i).Object);
-				if ( bLeaveOnNext )
-				{
-					appStrcpy( (char*)Result, List(i).Object);
-					return;
-				}
-				else
-					appStrcpy( PrevSkin, List(i).Object);
-			}
-		}
-	}
 
-	if ( bLeaveOnLast )
-		appStrcpy( (char*)Result, PrevSkin);
+			if( FirstSkin == -1 )
+				FirstSkin = i;
+
+			if( appStricmp(*List(i).Object, *CurrentSkin) == 0 ) 
+			{
+				if ( Dir == -1 )
+				{
+					UseSkin = PrevSkin;
+					break;
+				}
+				else if ( Dir == 0 )
+				{
+					UseSkin = i;
+					break;
+				}
+				else
+				{
+					UseNext = 1;
+				}
+			}
+			PrevSkin = i;
+		}	
+	}
+	
+	if( UseNext )
+		UseSkin = FirstSkin;
+
+	// if we wanted to use the previous skin and
+	// it didn't exist, choose the last skin.
+	if( UseSkin == -1 )
+		UseSkin = PrevSkin;
+
+	if( UseSkin >= 0 && UseSkin < List.Num() )
+	{
+		*SkinName = List(UseSkin).Object;
+		*SkinDesc = List(UseSkin).Description;
+	}
 	else
-		appStrcpy( (char*)Result, FirstSkin);
+	{
+		*SkinName = TEXT("");
+		*SkinDesc = TEXT("");
+	}
 
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( AActor, AI_GetNextSkin, execGetNextSkin);
 
-void APlayerPawn::execResetKeyboard( FFrame& Stack, BYTE*& Result )
+void APlayerPawn::execGetEntryLevel( FFrame& Stack, RESULT_DECL )
+{
+	guard(APlayerPawn::execGetEntryLevel);
+	P_FINISH;
+
+	check(XLevel);
+	check(XLevel->Engine);
+	check((UGameEngine*)(XLevel->Engine));
+	check(((UGameEngine*)(XLevel->Engine))->GEntry);
+
+	*(ALevelInfo**)Result = ((UGameEngine*)(XLevel->Engine))->GEntry->GetLevelInfo();
+
+	unguard;
+}
+
+void APlayerPawn::execResetKeyboard( FFrame& Stack, RESULT_DECL )
 {
 	guard(APlayerPawn::execResetKeyboard);
 
@@ -175,12 +216,11 @@ void APlayerPawn::execResetKeyboard( FFrame& Stack, BYTE*& Result )
 
 	UViewport* Viewport = Cast<UViewport>(Player);
 	if( Viewport && Viewport->Input )
-		GObj.ResetConfig(Viewport->Input->GetClass());
+		ResetConfig(Viewport->Input->GetClass());
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( APlayerPawn, AI_ResetKeyboard, execResetKeyboard);
 
-void APawn::execFindBestInventoryPath( FFrame& Stack, BYTE*& Result )
+void APawn::execFindBestInventoryPath( FFrame& Stack, RESULT_DECL )
 {
 	guard(APawn::execFindBestInventoryPath);
 
@@ -188,7 +228,7 @@ void APawn::execFindBestInventoryPath( FFrame& Stack, BYTE*& Result )
 	P_GET_UBOOL(bPredictRespawns);
 	P_FINISH;
 
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	AActor * bestPath = NULL;
 	AActor * newPath;
 	FLOAT BestWeight = findPathTowardBestInventory(newPath, 1, *Weight, bPredictRespawns);
@@ -212,120 +252,111 @@ void APawn::execFindBestInventoryPath( FFrame& Stack, BYTE*& Result )
 		if ( bestPath == SpecialGoal )
 			SpecialGoal = NULL;
 	}
-	uunclock(XLevel->FindPathCycles);
-	//debugf("Find path to time was %f", XLevel->FindPathCycles * GApp->MSecPerCycle);
+	unclock(GetLevel()->FindPathCycles);
+	//debugf("Find path to time was %f", GetLevel()->FindPathCycles * MSecPerCycle);
 
 	*(AActor**)Result = bestPath; 
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_FindBestInventoryPath, execFindBestInventoryPath);
 
-void AActor::execGetMapName( FFrame& Stack, BYTE*& Result )
+void AActor::execGetMapName( FFrame& Stack, RESULT_DECL )
 {
 	guard(AActor::execGetMapName);
 
-	P_GET_STRING(Prefix);
-	P_GET_STRING(MapName);
+	P_GET_STR(Prefix);
+	P_GET_STR(MapName);
 	P_GET_INT(Dir);
 	P_FINISH;
 
-	*(char*)Result = 0;
-	char Wildcard[256];
+	*(FString*)Result = TEXT("");
+	TCHAR Wildcard[256];
 	TArray<FString> MapNames;
-	appSprintf( Wildcard, "*.%s", *FURL::DefaultMapExt );
-	INT i;
-	for( i=0; i<ARRAY_COUNT(GSys->Paths); i++ )
+	appSprintf( Wildcard, TEXT("*.%s"), *FURL::DefaultMapExt );
+	for( INT DoCD=0; DoCD<1+(GCdPath[0]!=0); DoCD++ )
 	{
-		if( appStrstr( GSys->Paths[i], Wildcard ) )
+		for( INT i=0; i<GSys->Paths.Num(); i++ )
 		{
-			char Tmp[256];
-			appStrcpy( Tmp, PATH(GSys->Paths[i]) );
-			*appStrstr( Tmp, Wildcard )=0;
-			appStrcat( Tmp, Prefix );
-			appStrcat( Tmp, Wildcard );
-			TArray<FString>	TheseNames = appFindFiles(Tmp);
-			for( INT i=0; i<TheseNames.Num(); i++ )
+			if( appStrstr( *GSys->Paths(i), Wildcard ) )
 			{
-				INT j;
-				for( j=0; j<MapNames.Num(); j++ )
-					if( appStricmp(*MapNames(j),*TheseNames(i))==0 )
-						break;
-				if( j==MapNames.Num() )
-					new(MapNames)FString(TheseNames(i));
+				TCHAR Tmp[256]=TEXT("");
+				if( DoCD )
+				{
+					appStrcat( Tmp, GCdPath );
+					appStrcat( Tmp, TEXT("System") PATH_SEPARATOR );
+				}
+				appStrcat( Tmp, *GSys->Paths(i) );
+				*appStrstr( Tmp, Wildcard )=0;
+				appStrcat( Tmp, *Prefix );
+				appStrcat( Tmp, Wildcard );
+				TArray<FString>	TheseNames = GFileManager->FindFiles(Tmp,1,0);
+				for( INT i=0; i<TheseNames.Num(); i++ )
+				{
+					INT j;
+					for( j=0; j<MapNames.Num(); j++ )
+						if( appStricmp(*MapNames(j),*TheseNames(i))==0 )
+							break;
+					if( j==MapNames.Num() )
+						new(MapNames)FString(TheseNames(i));
+				}
 			}
 		}
 	}
-	for( i=0; i<MapNames.Num(); i++ )
+	for( INT i=0; i<MapNames.Num(); i++ )
 	{
-		if( appStrcmp(*MapNames(i), MapName)==0 )
+		if( appStrcmp(*MapNames(i),*MapName)==0 )
 		{
 			INT Offset = i+Dir;
 			if( Offset < 0 )
 				Offset = MapNames.Num() - 1;
 			else if( Offset >= MapNames.Num() )
 				Offset = 0;
-			appStrcpy( (char*)Result, *MapNames(Offset) );
+			*(FString*)Result = MapNames(Offset);
 			return;
 		}
 	}
 	if( MapNames.Num() > 0 )
-		appStrcpy( (char*)Result, *MapNames(0));
+		*(FString*)Result = MapNames(0);
+	else
+		*(FString*)Result = FString(TEXT(""));
 
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( AActor, AI_GetMapName, execGetMapName);
 
-void APlayerPawn::execConsoleCommandResult( FFrame& Stack, BYTE*& Result )
-{
-	guard(APlayerPawn::execConsoleCommandResult);
-
-	P_GET_STRING(Command);
-	P_FINISH;
-
-	UViewport* Viewport = Cast<UViewport>(Player);
-	FStringOut StrOut;
-	if( Viewport )
-		Viewport->Exec(Command, &StrOut);
-	appStrcpy( (char *)Result, *StrOut );
-
-	unguard;
-}
-AUTOREGISTER_INTRINSIC( APlayerPawn, AI_ConsoleCommandResult, execConsoleCommandResult);
- 
-void APlayerPawn::execConsoleCommand( FFrame& Stack, BYTE*& Result )
+void APlayerPawn::execConsoleCommand( FFrame& Stack, RESULT_DECL )
 {
 	guard(APlayerPawn::execConsoleCommand);
 
-	P_GET_STRING(Command);
+	P_GET_STR(Command);
 	P_FINISH;
 
-	UViewport* Viewport = Cast<UViewport>(Player);
-	if( Viewport )
-		Viewport->Exec(Command, Viewport);
-
+	*(FString*)Result = TEXT("");
+	if( Player )
+	{
+		FStringOutputDevice StrOut;
+		Player->Exec( *Command, StrOut );
+		*(FString*)Result = *StrOut;
+	}
 	unguard;
 }
-AUTOREGISTER_INTRINSIC( APlayerPawn, AI_ConsoleCommand, execConsoleCommand);
 
-void APawn::execStopWaiting( FFrame& Stack, BYTE*& Result )
+void APawn::execStopWaiting( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execStopWaiting);
 
 	P_FINISH;
 
-	if( GetMainFrame()->LatentAction == EPOLL_Sleep )
+	if( GetStateFrame()->LatentAction == EPOLL_Sleep )
 		LatentFloat = -1.0;
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, INDEX_NONE, execStopWaiting);
 
 /* CanSee()
 returns true if LineOfSightto object and it is within creature's 
 peripheral vision
 */
 
-void APawn::execCanSee( FFrame& Stack, BYTE*& Result )
+void APawn::execCanSee( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execCanSee);
 
@@ -335,61 +366,86 @@ void APawn::execCanSee( FFrame& Stack, BYTE*& Result )
 	*(DWORD*)Result = LineOfSightTo(Other, 1);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_CanSee, execCanSee);
 
 /* PlayerCanSeeMe()
 	returns true if actor is visible to some player
 */
-void AActor::execPlayerCanSeeMe( FFrame& Stack, BYTE*& Result )
+void AActor::execPlayerCanSeeMe( FFrame& Stack, RESULT_DECL )
 {
-	guardSlow(AActor::PlayerCanSeeMe);
+	guard(AActor::PlayerCanSeeMe);
 	P_FINISH;
-	APawn *next = GetLevel()->GetLevelInfo()->PawnList;
+
 	int seen = 0;
-	while ( next )
+	int NetMode = GetLevel()->GetLevelInfo()->NetMode;
+	if ( (NetMode == NM_Standalone)
+		|| ((NetMode == NM_Client) && (bNetTemporary || (Role == ROLE_Authority))) )
 	{
-		if ( next->IsA(APlayerPawn::StaticClass) )
-		{
-			float distSq = (Location - next->Location).SizeSquared();
-			if ( (distSq < 110000.f * CollisionRadius) 
-				&& (next->bBehindView 
-					|| (Square(next->ViewRotation.Vector() | (Location - next->Location)) >= 0.25 * distSq))
-				&& next->LineOfSightTo(this) )
+		// just check local player visibility
+		for( INT i=0; i<GetLevel()->Engine->Client->Viewports.Num(); i++ )
+			if ( TestCanSeeMe( GetLevel()->Engine->Client->Viewports(i)->Actor ) )
 			{
 				seen = 1;
 				break;
 			}
-		}
-	next = next->nextPawn;
 	}
-
+	else
+	{
+		for ( APawn *next=GetLevel()->GetLevelInfo()->PawnList; next!=NULL; next=next->nextPawn )
+			if ( TestCanSeeMe((APlayerPawn *)next) )
+			{
+				seen = 1;
+				break;
+			}
+	}
 	*(DWORD*)Result = seen;
-	unguardSlow;
+	unguard;
 }
-AUTOREGISTER_INTRINSIC( AActor, AI_PlayerCanSeeMe, execPlayerCanSeeMe );
 
-/* execDescribeSpec - temporary debug
+int AActor::TestCanSeeMe( APlayerPawn *Viewer )
+{
+	guard(AActor::TestCanSeeMe);
+
+	if ( !Viewer )
+		return 0;
+	if ( Viewer->ViewTarget == this )
+		return 1;
+
+	float distSq = (Location - Viewer->Location).SizeSquared();
+	return ( (distSq < 100000.f * (CollisionRadius + 3.6)) 
+		&& (Viewer->bBehindView 
+			|| (Square(Viewer->ViewRotation.Vector() | (Location - Viewer->Location)) >= 0.25 * distSq))
+		&& Viewer->LineOfSightTo(this) );
+
+	unguard;
+}
+
+/* execDescribeSpec - returns spec components to script
 */
-void ANavigationPoint::execdescribeSpec( FFrame& Stack, BYTE*& Result )
+void ANavigationPoint::execdescribeSpec( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(ANavigationPoint::execdescribeSpec);
 
 	P_GET_INT(iSpec);
+	P_GET_ACTOR_REF(Start);
+	P_GET_ACTOR_REF(End);
+	P_GET_INT_REF(reachFlags);
+	P_GET_INT_REF(distance);
 	P_FINISH;
 
 	FReachSpec spec = GetLevel()->ReachSpecs(iSpec);
-	debugf(NAME_DevPath,"Reachspec from %s to %s", spec.Start->GetName(), spec.End->GetName());
-	debugf(NAME_DevPath,"Distance %d, Height %f , Radius %f, reachflags %d", spec.distance, spec.CollisionHeight, spec.CollisionRadius, spec.reachFlags);
+	*Start          = spec.Start;
+	*End            = spec.End;
+	*reachFlags     = spec.reachFlags;
+	*distance       = spec.distance;
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( ANavigationPoint, AI_DescribeSpec, execdescribeSpec );
 
 /*-----------------------------------------------------------------------------
 	Pawn related functions.
 -----------------------------------------------------------------------------*/
 
-void APawn::execPickTarget( FFrame& Stack, BYTE*& Result )
+void APawn::execPickTarget( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPickTarget);
 
@@ -399,11 +455,12 @@ void APawn::execPickTarget( FFrame& Stack, BYTE*& Result )
 	P_GET_VECTOR(projStart);
 	P_FINISH;
 	APawn *pick = NULL;
-	APawn *next = GetLevel()->GetLevelInfo()->PawnList;
-
-	while ( next )
+	for ( APawn *next=GetLevel()->GetLevelInfo()->PawnList; next!=NULL; next=next->nextPawn )
 	{
-		if ( (next != this) && (next->Health > 0) && next->bProjTarget )
+		if ( (next != this) && (next->Health > 0) && next->bProjTarget
+			&& (!PlayerReplicationInfo || !next->PlayerReplicationInfo
+				|| !GetLevel()->GetLevelInfo()->Game->bTeamGame
+				|| (PlayerReplicationInfo->Team != next->PlayerReplicationInfo->Team)) )
 		{
 			FLOAT newAim = FireDir | (next->Location - projStart);
 			if ( newAim > 0 )
@@ -422,15 +479,13 @@ void APawn::execPickTarget( FFrame& Stack, BYTE*& Result )
 				}
 			}
 		}
-		next = next->nextPawn;
 	}
 
 	*(APawn**)Result = pick; 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PickTarget, execPickTarget);
 
-void APawn::execPickAnyTarget( FFrame& Stack, BYTE*& Result )
+void APawn::execPickAnyTarget( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPickAnyTarget);
 
@@ -441,11 +496,11 @@ void APawn::execPickAnyTarget( FFrame& Stack, BYTE*& Result )
 	P_FINISH;
 	AActor *pick = NULL;
 
-	for( INT iActor=0; iActor<XLevel->Num(); iActor++ )
-		if( XLevel->Actors(iActor) )
+	for( INT iActor=0; iActor<GetLevel()->Actors.Num(); iActor++ )
+		if( GetLevel()->Actors(iActor) )
 		{
-			AActor* next = XLevel->Actors(iActor);
-			if ( next->bProjTarget && !next->IsA(APawn::StaticClass) )
+			AActor* next = GetLevel()->Actors(iActor);
+			if ( next->bProjTarget && !next->IsA(APawn::StaticClass()) )
 			{
 				FLOAT newAim = FireDir | (next->Location - projStart);
 				if ( newAim > 0 )
@@ -469,9 +524,8 @@ void APawn::execPickAnyTarget( FFrame& Stack, BYTE*& Result )
 	*(AActor**)Result = pick; 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PickAnyTarget, execPickAnyTarget);
 
-void APawn::execAddPawn( FFrame& Stack, BYTE*& Result )
+void APawn::execAddPawn( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execAddPawn);
 
@@ -481,9 +535,8 @@ void APawn::execAddPawn( FFrame& Stack, BYTE*& Result )
 	GetLevel()->GetLevelInfo()->PawnList = this;
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_AddPawn, execAddPawn);
 
-void APawn::execRemovePawn( FFrame& Stack, BYTE*& Result )
+void APawn::execRemovePawn( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execRemovePawn);
 
@@ -507,12 +560,11 @@ void APawn::execRemovePawn( FFrame& Stack, BYTE*& Result )
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_RemovePawn, execRemovePawn);
 
 /* execWaitForLanding()
 wait until physics is not PHYS_Falling
 */
-void APawn::execWaitForLanding( FFrame& Stack, BYTE*& Result )
+void APawn::execWaitForLanding( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execWaitForLanding);
 
@@ -520,45 +572,41 @@ void APawn::execWaitForLanding( FFrame& Stack, BYTE*& Result )
 
 	LatentFloat = 2.5;
 	if (Physics == PHYS_Falling)
-		GetMainFrame()->LatentAction = AI_PollWaitForLanding;
+		GetStateFrame()->LatentAction = AI_PollWaitForLanding;
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_WaitForLanding, execWaitForLanding);
 
-void APawn::execPollWaitForLanding( FFrame& Stack, BYTE*& Result )
+void APawn::execPollWaitForLanding( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollWaitForLanding);
-
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
-
-	if (Pawn->Physics != PHYS_Falling)
-		Pawn->GetMainFrame()->LatentAction = 0;
+	if( Physics != PHYS_Falling )
+	{
+		GetStateFrame()->LatentAction = 0;
+	}
 	else
 	{
 		FLOAT DeltaSeconds = *(FLOAT*)Result;
 		LatentFloat -= DeltaSeconds;
 		if ( LatentFloat < 0 )
-			Pawn->eventLongFall();
+			eventLongFall();
 	}
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollWaitForLanding, execPollWaitForLanding);
+IMPLEMENT_FUNCTION( APawn, AI_PollWaitForLanding, execPollWaitForLanding);
 
-void APawn::execPickWallAdjust( FFrame& Stack, BYTE*& Result )
+void APawn::execPickWallAdjust( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPickWallAdjust);
 
 	P_FINISH;
 
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	*(DWORD*)Result = PickWallAdjust();
-	uunclock(XLevel->FindPathCycles);
+	unclock(GetLevel()->FindPathCycles);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PickWallAdjust, execPickWallAdjust);
 
-void APawn::execFindStairRotation( FFrame& Stack, BYTE*& Result )
+void APawn::execFindStairRotation( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execFindStairRotation);
 
@@ -596,7 +644,7 @@ void APawn::execFindStairRotation( FFrame& Stack, BYTE*& Result )
 			{
 				Spot = EyeSpot + Dist * Dir;
 				GetLevel()->SingleLineCheck(Hit, this, Spot - FVector(0,0,Down), Spot, TRACE_VisBlocking, CollisionSlice);
-				stairRot = ::Max(0, ViewRotation.Pitch);
+				stairRot = ::Max<INT>(0, ViewRotation.Pitch);
 				if ( Down * Hit.Time < firstDown - 10 ) 
 					stairRot = 5400;
 			}
@@ -607,7 +655,7 @@ void APawn::execFindStairRotation( FFrame& Stack, BYTE*& Result )
 				{
 					Spot = EyeSpot + Dist * Dir;
 					GetLevel()->SingleLineCheck(Hit, this, Spot - FVector(0,0,Down), Spot, TRACE_VisBlocking, CollisionSlice);
-					stairRot = Min(0, ViewRotation.Pitch);
+					stairRot = Min<INT>(0, ViewRotation.Pitch);
 					if (Down * Hit.Time > firstDown + 10)
 						stairRot = -5000;
 				}
@@ -627,9 +675,8 @@ void APawn::execFindStairRotation( FFrame& Stack, BYTE*& Result )
 	*(DWORD*)Result = stairRot; 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_FindStairRotation, execFindStairRotation);
 
-void APawn::execEAdjustJump( FFrame& Stack, BYTE*& Result )
+void APawn::execEAdjustJump( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execEAdjustJump);
 
@@ -642,9 +689,8 @@ void APawn::execEAdjustJump( FFrame& Stack, BYTE*& Result )
 	*(FVector*)Result = vel;
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_EAdjustJump, execEAdjustJump);
 
-void APawn::execactorReachable( FFrame& Stack, BYTE*& Result )
+void APawn::execactorReachable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execActorReachable);
 
@@ -653,20 +699,25 @@ void APawn::execactorReachable( FFrame& Stack, BYTE*& Result )
 	
 	if ( !actor )
 	{
-		//debugf(NAME_DevPath,"Warning: No goal for ActorReachable by %s in %s",GetName(), GetMainFrame()->Describe() );
+		//debugf(NAME_DevPath,"Warning: No goal for ActorReachable by %s in %s",GetName(), GetStateFrame()->Describe() );
 		*(DWORD*)Result = 0; 
 		return;
 	}
-	uclock(XLevel->FindPathCycles);
-	if ( actor->IsA(AInventory::StaticClass) && ((AInventory *)actor)->myMarker )
+	clock(GetLevel()->FindPathCycles);
+	AActor *RealActor = NULL;
+
+	if ( actor->IsA(AInventory::StaticClass()) && ((AInventory *)actor)->myMarker )
+	{
+		RealActor = actor;
 		actor = ((AInventory *)actor)->myMarker;
-	if ( actor->IsA(ANavigationPoint::StaticClass) && GetLevel()->ReachSpecs.Num() && (CollisionRadius <= MAXCOMMONRADIUS) )
+	}
+	if ( actor->IsA(ANavigationPoint::StaticClass()) && GetLevel()->ReachSpecs.Num() && (CollisionRadius <= MAXCOMMONRADIUS) )
 	{
 		FLOAT MaxDistSq = ::Max(48.f, CollisionRadius);
 		FVector Dir;
 		INT bOnPath = 0;
 		MaxDistSq = MaxDistSq * MaxDistSq;
-		if ( MoveTarget && MoveTarget->IsA(ANavigationPoint::StaticClass)
+		if ( MoveTarget && MoveTarget->IsA(ANavigationPoint::StaticClass())
 			&& (Abs(MoveTarget->Location.Z - Location.Z) < CollisionHeight) ) 
 		{
 			Dir = MoveTarget->Location - Location;
@@ -677,7 +728,7 @@ void APawn::execactorReachable( FFrame& Stack, BYTE*& Result )
 				if ( (MoveTarget == actor) || CanMoveTo(MoveTarget, actor) )
 				{
 					*(DWORD*)Result = 1;
-					uunclock(XLevel->FindPathCycles);
+					unclock(GetLevel()->FindPathCycles);
 					return;
 				}
 			}
@@ -695,7 +746,7 @@ void APawn::execactorReachable( FFrame& Stack, BYTE*& Result )
 					if ( (Nav == actor) || CanMoveTo(Nav, actor) )
 					{
 						*(DWORD*)Result = 1;
-						uunclock(XLevel->FindPathCycles);
+						unclock(GetLevel()->FindPathCycles);
 						return;
 					}
 				}
@@ -705,29 +756,30 @@ void APawn::execactorReachable( FFrame& Stack, BYTE*& Result )
 		if ( bOnPath && (Physics != PHYS_Flying) )
 		{
 			*(DWORD*)Result = 0;
-			uunclock(XLevel->FindPathCycles);
+			unclock(GetLevel()->FindPathCycles);
 			return;
 		}
 	}	
+	if ( RealActor )
+		actor = RealActor;
+
 	*(DWORD*)Result = actorReachable(actor);  
-	uunclock(XLevel->FindPathCycles);
+	unclock(GetLevel()->FindPathCycles);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_ActorReachable, execactorReachable);
 
-void APawn::execpointReachable( FFrame& Stack, BYTE*& Result )
+void APawn::execpointReachable( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPointReachable);
 
 	P_GET_VECTOR(point);
 	P_FINISH;
 
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	*(DWORD*)Result = pointReachable(point);  
-	uunclock(XLevel->FindPathCycles);
+	unclock(GetLevel()->FindPathCycles);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PointReachable, execpointReachable);
 
 /* FindPathTo()
 returns the best pathnode toward a point - even if point is directly reachable
@@ -740,16 +792,16 @@ calling FindPathTo with clearpath = 0
   maxNodes (max number of nodes), etc.
 */
 
-void APawn::execFindPathTo( FFrame& Stack, BYTE*& Result )
+void APawn::execFindPathTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execFindPathTo);
 
 	P_GET_VECTOR(point);
-	P_GET_INT_OPT(bSinglePath, 0); 
-	P_GET_UBOOL_OPT(bClearPaths, 1);
+	P_GET_INT_OPTX(bSinglePath, 0); 
+	P_GET_UBOOL_OPTX(bClearPaths, 1);
 	P_FINISH;
 
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	AActor * bestPath = NULL;
 	AActor * newPath;
 	if (findPathTo(point, bSinglePath, newPath, bClearPaths))
@@ -766,30 +818,29 @@ void APawn::execFindPathTo( FFrame& Stack, BYTE*& Result )
 
 	if ( bestPath == SpecialGoal )
 		SpecialGoal = NULL;
-	uunclock(XLevel->FindPathCycles);
-	//debugf("Find path to time was %f", XLevel->FindPathCycles * GApp->MSecPerCycle);
+	unclock(GetLevel()->FindPathCycles);
+	//debugf("Find path to time was %f", GetLevel()->FindPathCycles * MSecPerCycle);
 
 	*(AActor**)Result = bestPath; 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_FindPathTo, execFindPathTo);
 
-void APawn::execFindPathToward( FFrame& Stack, BYTE*& Result )
+void APawn::execFindPathToward( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execFindPathToward);
 
 	P_GET_ACTOR(goal);
-	P_GET_INT_OPT(bSinglePath, 0);
-	P_GET_UBOOL_OPT(bClearPaths, 1);
+	P_GET_INT_OPTX(bSinglePath, 0);
+	P_GET_UBOOL_OPTX(bClearPaths, 1);
 	P_FINISH;
 
 	if ( !goal )
 	{
-		//debugf(NAME_DevPath,"Warning: No goal for FindPathToward by %s in %s",GetName(), GetMainFrame()->Describe() );
+		//debugf(NAME_DevPath,"Warning: No goal for FindPathToward by %s in %s",GetName(), GetStateFrame()->Describe() );
 		*(AActor**)Result = NULL; 
 		return;
 	}
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	AActor * bestPath = NULL;
 	AActor * newPath;
 	if (findPathToward(goal, bSinglePath, newPath, bClearPaths))
@@ -806,25 +857,24 @@ void APawn::execFindPathToward( FFrame& Stack, BYTE*& Result )
 
 	if ( bestPath == SpecialGoal )
 		SpecialGoal = NULL;
-	uunclock(XLevel->FindPathCycles);
-	//debugf("Find path toward time was %f", XLevel->FindPathCycles * GApp->MSecPerCycle);
+	unclock(GetLevel()->FindPathCycles);
+	//debugf("Find path toward time was %f", GetLevel()->FindPathCycles * MSecPerCycle);
 
 	*(AActor**)Result = bestPath; 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_FindPathToward, execFindPathToward);
 
 /* FindRandomDest()
 returns a random pathnode which is reachable from the creature's location
 */
-void APawn::execFindRandomDest( FFrame& Stack, BYTE*& Result )
+void APawn::execFindRandomDest( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execFindPathTo);
 
-	P_GET_UBOOL_OPT(bClearPaths, 1);
+	P_GET_UBOOL_OPTX(bClearPaths, 1);
 	P_FINISH;
 
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	if (bClearPaths)
 		clearPaths();
 	ANavigationPoint * bestPath = NULL;
@@ -832,44 +882,41 @@ void APawn::execFindRandomDest( FFrame& Stack, BYTE*& Result )
 	if ( findRandomDest(newPath) )
 		bestPath = (ANavigationPoint *)newPath;
 
-	uunclock(XLevel->FindPathCycles);
+	unclock(GetLevel()->FindPathCycles);
 
 	*(ANavigationPoint**)Result = bestPath; 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_FindRandomDest, execFindRandomDest);
 
-void APawn::execClearPaths( FFrame& Stack, BYTE*& Result )
+void APawn::execClearPaths( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execClearPaths);
 
 	P_FINISH;
 
-	uclock(XLevel->FindPathCycles);
+	clock(GetLevel()->FindPathCycles);
 	clearPaths(); 
-	uunclock(XLevel->FindPathCycles);
+	unclock(GetLevel()->FindPathCycles);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_ClearPaths, execClearPaths);
 
 /*MakeNoise
 - check to see if other creatures can hear this noise
 */
-void AActor::execMakeNoise( FFrame& Stack, BYTE*& Result )
+void AActor::execMakeNoise( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(AActor::execMakeNoise);
 
 	P_GET_FLOAT(Loudness);
 	P_FINISH;
 	
-	//debugf(" %s Make Noise with instigator", GetFullName(),Instigator->GetClassName());
+	//debugf(" %s Make Noise with instigator", GetFullName(),Instigator->GetClass()->GetName());
 	if ( GetLevel()->GetLevelInfo()->NetMode != NM_Client )
 		CheckNoiseHearing(Loudness);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( AActor, AI_MakeNoise, execMakeNoise);
 
-void APawn::execLineOfSightTo( FFrame& Stack, BYTE*& Result )
+void APawn::execLineOfSightTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execLineOfSightTo);
 
@@ -879,19 +926,18 @@ void APawn::execLineOfSightTo( FFrame& Stack, BYTE*& Result )
 	*(DWORD*)Result = LineOfSightTo(Other);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_LineOfSightTo, execLineOfSightTo);
 
 /* execMoveTo()
 start moving to a point -does not use routing
 Destination is set to a point
 //FIXME - don't use ground speed for flyers (or set theirs = flyspeed)
 */
-void APawn::execMoveTo( FFrame& Stack, BYTE*& Result )
+void APawn::execMoveTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execMoveTo);
 
 	P_GET_VECTOR(dest);
-	P_GET_FLOAT_OPT(speed, 1.0);
+	P_GET_FLOAT_OPTX(speed, 1.0);
 	P_FINISH;
 
 	FVector Move = dest - Location;
@@ -900,51 +946,46 @@ void APawn::execMoveTo( FFrame& Stack, BYTE*& Result )
 	DesiredSpeed = ::Max(0.f, Min(MaxDesiredSpeed, speed));
 	FLOAT MoveSize = Move.Size();
 	setMoveTimer(MoveSize); 
-	GetMainFrame()->LatentAction = AI_PollMoveTo;
+	GetStateFrame()->LatentAction = AI_PollMoveTo;
 	Destination = dest;
 	Focus = dest;
 	rotateToward(Focus);
 	moveToward(Destination);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_MoveTo, execMoveTo);
 
-void APawn::execPollMoveTo( FFrame& Stack, BYTE*& Result )
+void APawn::execPollMoveTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollMoveTo);
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
-
-	Pawn->rotateToward(Pawn->Focus);
-	if (Pawn->moveToward(Pawn->Destination))
-		Pawn->GetMainFrame()->LatentAction = 0;
-
+	rotateToward(Focus);
+	if( moveToward(Destination) )
+		GetStateFrame()->LatentAction = 0;
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollMoveTo, execPollMoveTo);
+IMPLEMENT_FUNCTION( APawn, AI_PollMoveTo, execPollMoveTo);
 
 /* execMoveToward()
 start moving toward a goal actor -does not use routing
 MoveTarget is set to goal
 */
-void APawn::execMoveToward( FFrame& Stack, BYTE*& Result )
+void APawn::execMoveToward( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execMoveToward);
 
 	P_GET_ACTOR(goal);
-	P_GET_FLOAT_OPT(speed, 1.0);
+	P_GET_FLOAT_OPTX(speed, 1.0);
 	P_FINISH;
 
 	if (!goal)
 	{
-		//Stack.ScriptWarn(0,"MoveToward with no goal");
+		//Stack.Log("MoveToward with no goal");
 		return;
 	}
 
 	FVector Move = goal->Location - Location;	
 	bReducedSpeed = 0;
 	DesiredSpeed = ::Max(0.f, Min(MaxDesiredSpeed, speed));
-	if (goal->IsA(APawn::StaticClass))
+	if (goal->IsA(APawn::StaticClass()))
 		MoveTimer = 1.2; //max before re-assess movetoward
 	else
 	{
@@ -954,52 +995,53 @@ void APawn::execMoveToward( FFrame& Stack, BYTE*& Result )
 	MoveTarget = goal;
 	Destination = MoveTarget->Location; 
 	Focus = Destination;
-	GetMainFrame()->LatentAction = AI_PollMoveToward;
+	GetStateFrame()->LatentAction = AI_PollMoveToward;
 	rotateToward(Focus);
 	moveToward(Destination);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_MoveToward, execMoveToward);
 
-void APawn::execPollMoveToward( FFrame& Stack, BYTE*& Result )
+void APawn::execPollMoveToward( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollMoveToward);
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
 
-	if ( !Pawn->MoveTarget )
+	if( !MoveTarget )
 	{
-		//Stack.ScriptWarn(0,"MoveTarget cleared during movetoward");
-		Pawn->GetMainFrame()->LatentAction = 0;
+		//Stack.Log("MoveTarget cleared during movetoward");
+		GetStateFrame()->LatentAction = 0;
 		return;
 	}
 
-	Pawn->Destination = Pawn->MoveTarget->Location;
-	if ( (Pawn->Physics == PHYS_Flying) && (Pawn->MoveTarget->IsA(APawn::StaticClass)) )
-		Pawn->Destination.Z += 0.7 * Pawn->MoveTarget->CollisionHeight;
-	else if (Pawn->Physics == PHYS_Spider)
-		Pawn->Destination = Pawn->Destination - Pawn->MoveTarget->CollisionRadius * Pawn->Floor;
+	Destination = MoveTarget->Location;
+	if( Physics==PHYS_Flying && MoveTarget->IsA(APawn::StaticClass()) )
+		Destination.Z += 0.7 * MoveTarget->CollisionHeight;
+	else if( Physics == PHYS_Spider )
+		Destination = Destination - MoveTarget->CollisionRadius * Floor;
 
-	Pawn->Focus = Pawn->Destination;
-	Pawn->rotateToward(Pawn->Focus);
-	FLOAT oldDesiredSpeed = Pawn->DesiredSpeed;
-	if (Pawn->moveToward(Pawn->Destination))
-		Pawn->GetMainFrame()->LatentAction = 0;
-	if (Pawn->MoveTarget->IsA(APawn::StaticClass))
+	Focus = Destination;
+	rotateToward(Focus);
+	FLOAT oldDesiredSpeed = DesiredSpeed;
+	if ( bAdvancedTactics && (Physics == PHYS_Walking) )
+		eventAlterDestination();
+	if( moveToward(Destination) )
+		GetStateFrame()->LatentAction = 0;
+	if ( bAdvancedTactics && (Physics == PHYS_Walking) )
+		Destination = MoveTarget->Location;
+	if( MoveTarget->IsA(APawn::StaticClass()) )
 	{
-		Pawn->DesiredSpeed = oldDesiredSpeed; //don't slow down when moving toward a pawn
-		if (!Pawn->bCanSwim && Pawn->MoveTarget->Region.Zone->bWaterZone)
-			Pawn->MoveTimer = -1.0; //give up
+		DesiredSpeed = oldDesiredSpeed; //don't slow down when moving toward a pawn
+		if (!bCanSwim && MoveTarget->Region.Zone->bWaterZone)
+			MoveTimer = -1.0; //give up
 	}
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollMoveToward, execPollMoveToward);
+IMPLEMENT_FUNCTION( APawn, AI_PollMoveToward, execPollMoveToward);
 
 /* execStrafeTo()
 Strafe to Destination, pointing at Focus
 */
-void APawn::execStrafeTo( FFrame& Stack, BYTE*& Result )
+void APawn::execStrafeTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execStrafeTo);
 
@@ -1016,33 +1058,30 @@ void APawn::execStrafeTo( FFrame& Stack, BYTE*& Result )
 		DesiredSpeed = 0.8 * MaxDesiredSpeed;
 	FLOAT MoveSize = Move.Size();
 	setMoveTimer(MoveSize); 
-	GetMainFrame()->LatentAction = AI_PollStrafeTo;
+	GetStateFrame()->LatentAction = AI_PollStrafeTo;
 	Destination = Dest;
 	Focus = FocalPoint;
 	rotateToward(Focus);
 	moveToward(Destination);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_StrafeTo, execStrafeTo);
 
-void APawn::execPollStrafeTo( FFrame& Stack, BYTE*& Result )
+void APawn::execPollStrafeTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollStrafeTo);
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
 
-	Pawn->rotateToward(Pawn->Focus);
-	if (Pawn->moveToward(Pawn->Destination))
-		Pawn->GetMainFrame()->LatentAction = 0;
+	rotateToward( Focus );
+	if( moveToward(Destination) )
+		GetStateFrame()->LatentAction = 0;
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollStrafeTo, execPollStrafeTo);
+IMPLEMENT_FUNCTION( APawn, AI_PollStrafeTo, execPollStrafeTo);
 
 /* execStrafeFacing()
-strafe to Destination, pointing at MoveTarget
+strafe to Destination, pointing at FaceTarget
 */
-void APawn::execStrafeFacing( FFrame& Stack, BYTE*& Result )
+void APawn::execStrafeFacing( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execStrafeFacing);
 
@@ -1052,7 +1091,7 @@ void APawn::execStrafeFacing( FFrame& Stack, BYTE*& Result )
 
 	if (!goal)
 	{
-		//Stack.ScriptWarn(0,"StrafeFacing without goal");
+		//Stack.Log("StrafeFacing without goal");
 		return;
 	}
 	FVector Move = Dest - Location;	
@@ -1064,41 +1103,42 @@ void APawn::execStrafeFacing( FFrame& Stack, BYTE*& Result )
 	FLOAT MoveSize = Move.Size();
 	setMoveTimer(MoveSize); 
 	Destination = Dest;
-	MoveTarget = goal;
-	Focus = MoveTarget->Location;
-	GetMainFrame()->LatentAction = AI_PollStrafeFacing;
+	FaceTarget = goal;
+	Focus = FaceTarget->Location;
+	GetStateFrame()->LatentAction = AI_PollStrafeFacing;
 	rotateToward(Focus);
 	moveToward(Destination);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_StrafeFacing, execStrafeFacing);
 
-void APawn::execPollStrafeFacing( FFrame& Stack, BYTE*& Result )
+void APawn::execPollStrafeFacing( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollStrafeFacing);
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
 
-	if (!Pawn->MoveTarget)
+	if( !FaceTarget )
 	{
-		//Stack.ScriptWarn(0,"MoveTarget cleared during strafefacing");
-		Pawn->GetMainFrame()->LatentAction = 0;
+		//Stack.Log("FaceTarget cleared during strafefacing");
+		GetStateFrame()->LatentAction = 0;
 		return;
 	}
 
-	Pawn->Focus = Pawn->MoveTarget->Location;
-	Pawn->rotateToward(Pawn->Focus);
-	if (Pawn->moveToward(Pawn->Destination))
-		Pawn->GetMainFrame()->LatentAction = 0;
+	Focus = FaceTarget->Location;
+	FVector RealDest = Destination;
+	rotateToward( Focus );
+	if ( bAdvancedTactics && (Physics == PHYS_Walking) )
+		eventAlterDestination();
+	if( moveToward(Destination) )
+		GetStateFrame()->LatentAction = 0;
+	Destination = RealDest;
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollStrafeFacing, execPollStrafeFacing);
+IMPLEMENT_FUNCTION( APawn, AI_PollStrafeFacing, execPollStrafeFacing);
 
 /* execTurnToward()
-turn toward MoveTarget
+turn toward FaceTarget
 */
-void APawn::execTurnToward( FFrame& Stack, BYTE*& Result )
+void APawn::execTurnToward( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execTurnToward);
 
@@ -1108,45 +1148,42 @@ void APawn::execTurnToward( FFrame& Stack, BYTE*& Result )
 	if (!goal)
 		return;
 
-	MoveTarget = goal;
-	GetMainFrame()->LatentAction = AI_PollTurnToward;
+	FaceTarget = goal;
+	GetStateFrame()->LatentAction = AI_PollTurnToward;
 	if ( !bCanStrafe && ((Physics == PHYS_Flying) || (Physics == PHYS_Swimming)) )
 		Acceleration = Rotation.Vector() * AccelRate;
 
-	Focus = MoveTarget->Location;
+	Focus = FaceTarget->Location;
 	rotateToward(Focus);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_TurnToward, execTurnToward);
 
-void APawn::execPollTurnToward( FFrame& Stack, BYTE*& Result )
+void APawn::execPollTurnToward( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollTurnToward);
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
 
-	if (!Pawn->MoveTarget)
+	if( !FaceTarget )
 	{
-		//Stack.ScriptWarn(0,"MoveTarget cleared during turntoward");
-		Pawn->GetMainFrame()->LatentAction = 0;
+		//Stack.Log("FaceTarget cleared during turntoward");
+		GetStateFrame()->LatentAction = 0;
 		return;
 	}
 
-	if ( !Pawn->bCanStrafe && ((Pawn->Physics == PHYS_Flying) || (Pawn->Physics == PHYS_Swimming)) )
-		Pawn->Acceleration = Pawn->Rotation.Vector() * Pawn->AccelRate;
+	if( !bCanStrafe && (Physics==PHYS_Flying || Physics==PHYS_Swimming) )
+		Acceleration = Rotation.Vector() * AccelRate;
 
-	Pawn->Focus = Pawn->MoveTarget->Location;
-	if (Pawn->rotateToward(Pawn->Focus))
-		Pawn->GetMainFrame()->LatentAction = 0;  
+	Focus = FaceTarget->Location;
+	if( rotateToward(Focus) )
+		GetStateFrame()->LatentAction = 0;  
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollTurnToward, execPollTurnToward);
+IMPLEMENT_FUNCTION( APawn, AI_PollTurnToward, execPollTurnToward);
 
 /* execTurnTo()
 Turn to focus
 */
-void APawn::execTurnTo( FFrame& Stack, BYTE*& Result )
+void APawn::execTurnTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execTurnTo);
 
@@ -1154,7 +1191,7 @@ void APawn::execTurnTo( FFrame& Stack, BYTE*& Result )
 	P_FINISH;
 
 	MoveTarget = NULL;
-	GetMainFrame()->LatentAction = AI_PollTurnTo;
+	GetStateFrame()->LatentAction = AI_PollTurnTo;
 	Focus = FocalPoint;
 	if ( !bCanStrafe && ((Physics == PHYS_Flying) || (Physics == PHYS_Swimming)) )
 		Acceleration = Rotation.Vector() * AccelRate;
@@ -1162,23 +1199,20 @@ void APawn::execTurnTo( FFrame& Stack, BYTE*& Result )
 	rotateToward(Focus);
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_TurnTo, execTurnTo);
 
-void APawn::execPollTurnTo( FFrame& Stack, BYTE*& Result )
+void APawn::execPollTurnTo( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(APawn::execPollTurnTo);
-	debug(Stack.Object->IsA(APawn::StaticClass));
-	APawn *Pawn = (APawn*)Stack.Object;
 
-	if ( !Pawn->bCanStrafe && ((Pawn->Physics == PHYS_Flying) || (Pawn->Physics == PHYS_Swimming)) )
-		Pawn->Acceleration = Pawn->Rotation.Vector() * Pawn->AccelRate;
+	if( !bCanStrafe && (Physics==PHYS_Flying || Physics==PHYS_Swimming) )
+		Acceleration = Rotation.Vector() * AccelRate;
 
-	if (Pawn->rotateToward(Pawn->Focus))
-		Pawn->GetMainFrame()->LatentAction = 0;  
+	if( rotateToward(Focus) )
+		GetStateFrame()->LatentAction = 0;  
 
 	unguardSlow;
 }
-AUTOREGISTER_INTRINSIC( APawn, AI_PollTurnTo, execPollTurnTo);
+IMPLEMENT_FUNCTION( APawn, AI_PollTurnTo, execPollTurnTo);
 
 //=================================================================================
 void APawn::setMoveTimer(FLOAT MoveSize)
@@ -1198,7 +1232,10 @@ void APawn::setMoveTimer(FLOAT MoveSize)
 	else if (Physics == PHYS_Spider)
 		MaxSpeed = GroundSpeed;
 
-	MoveTimer = 1.0 + 1.3 * MoveSize/(DesiredSpeed * MaxSpeed); 
+	if ( DesiredSpeed * MaxSpeed == 0.f )
+		MoveTimer = 0.5;
+	else
+		MoveTimer = 1.0 + 1.3 * MoveSize/(DesiredSpeed * MaxSpeed); 
 	unguard;
 }
 
@@ -1213,8 +1250,23 @@ int APawn::moveToward(const FVector &Dest)
 	if (Physics == PHYS_Walking) 
 		Direction.Z = 0.0;
 	else if (Physics == PHYS_Falling)
+	{
+		// use air control if low grav
+		if ( Region.Zone->ZoneGravity.Z > 0.9 * ((AZoneInfo *)Region.Zone->GetClass()->GetDefaultObject())->ZoneGravity.Z )
+		{
+			Direction.Z = 0;
+			Acceleration = Direction.SafeNormal();
+			Acceleration *= AccelRate;
+			if ( (Velocity.Z < 0) && (Location.Z + 100 < Dest.Z) )
+				return 1;
+		}
 		return 0;
-
+	}
+	if ( MoveTarget && MoveTarget->IsA(AInventory::StaticClass()) 
+		 && (Abs(Location.Z - MoveTarget->Location.Z) < CollisionHeight)
+		 && (Square(Location.X - MoveTarget->Location.X) + Square(Location.Y - MoveTarget->Location.Y) < Square(CollisionRadius)) )
+		 MoveTarget->eventTouch(this);
+	
 	FLOAT Distance = Direction.Size();
 	INT bGlider = ( !bCanStrafe && ((Physics == PHYS_Flying) || (Physics == PHYS_Swimming)) ); 
 
@@ -1227,14 +1279,14 @@ int APawn::moveToward(const FVector &Dest)
 	}
 	else if ( bGlider )
 		Direction = Rotation.Vector();
-	else
+	else if ( Distance > 0.f )
 		Direction = Direction/Distance;
 
 	Acceleration = Direction * AccelRate;
 
 	if (MoveTimer < 0.0)
 		return 1; //give up
-	if (MoveTarget && MoveTarget->IsA(APawn::StaticClass))
+	if (MoveTarget && MoveTarget->IsA(APawn::StaticClass()))
 	{
 		if (Distance < CollisionRadius + MoveTarget->CollisionRadius + 0.8 * MeleeRange)
 			return 1;
@@ -1278,7 +1330,7 @@ int APawn::rotateToward(const FVector &FocalPoint)
 	// Rotate toward destination
 	DesiredRotation = Direction.Rotation();
 	DesiredRotation.Yaw = DesiredRotation.Yaw & 65535;
-	if ( (Physics == PHYS_Walking) && (!MoveTarget || !MoveTarget->IsA(APawn::StaticClass)) )
+	if ( (Physics == PHYS_Walking) && (!MoveTarget || !MoveTarget->IsA(APawn::StaticClass())) )
 		DesiredRotation.Pitch = 0;
 
 	//only base success on Yaw 
@@ -1307,10 +1359,13 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 
 	if (bShowSelf)
 	{
-		if ( Other->IsA(APawn::StaticClass) )
+		if ( Other->IsA(APawn::StaticClass()) )
 		{
 			maxdistSq = SightRadius * Min(1.f, (FLOAT)((APawn *)Other)->Visibility * 0.0078125f);
-			maxdistSq = Min(9000000.f, maxdistSq * maxdistSq);
+			if ( bIsPlayer )
+				maxdistSq = Min(16000000.f, maxdistSq * maxdistSq);
+			else
+				maxdistSq = Min(12000000.f, maxdistSq * maxdistSq);
 		}
 		else
 			maxdistSq = SightRadius * SightRadius;
@@ -1323,7 +1378,7 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 			Stimulus = 0.8 * Stimulus + 0.2;
 		else
 			Stimulus = 0.17 * Stimulus + 0.2;
-		if ( Stimulus < 0 )
+		if ( Stimulus <= 0 )
 			return 0;
 		FLOAT heightMod = Abs(Other->Location.Z - Location.Z)/(::Max(1.f, Skill + 1));
 		distSq += heightMod * heightMod;
@@ -1334,10 +1389,20 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 	}
 	else
 	{
-		if ( Other->IsA(APawn::StaticClass) )
+		if ( bIsPlayer )
 		{
-			maxdistSq = 3000 * Min(1.f, (FLOAT)(((APawn *)Other)->Visibility + 16) * 0.015f);
-			maxdistSq = Min(9000000.f, maxdistSq * maxdistSq);
+			if ( Other->IsA(APawn::StaticClass()) )
+			{
+				maxdistSq = 5000 * Min(1.f, (FLOAT)(((APawn *)Other)->Visibility + 16) * 0.015f);
+				maxdistSq = Min(25000000.f, maxdistSq * maxdistSq);
+			}
+			else
+				maxdistSq = 16000000.f;
+		}
+		else if ( Other->IsA(APawn::StaticClass()) )
+		{
+			maxdistSq = 4000 * Min(1.f, (FLOAT)(((APawn *)Other)->Visibility + 16) * 0.015f);
+			maxdistSq = Min(16000000.f, maxdistSq * maxdistSq);
 		}
 		else
 			maxdistSq = 9000000.f;
@@ -1345,21 +1410,18 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 			return 0;
 	}
 
-	FCheckResult Hit(1.0);
 	FVector ViewPoint = Location;
 	ViewPoint.Z += BaseEyeHeight; //look from eyes
 
 	if (Other == Enemy)
 	{
-		GetLevel()->SingleLineCheck(Hit, this, Other->Location, ViewPoint, TRACE_VisBlocking);  
-		if ( Hit.Time == 1.0)
+		if ( GetLevel()->Model->FastLineCheck(Other->Location, ViewPoint) )
 		{
 			LastSeeingPos = Location;
 			LastSeenPos = Enemy->Location;
 			return 1;
 		}
-		GetLevel()->SingleLineCheck(Hit, this, Other->Location, Location, TRACE_VisBlocking);  
-		if ( Hit.Time == 1.0)
+		if ( GetLevel()->Model->FastLineCheck(Other->Location, Location) )
 		{
 			LastSeeingPos = Location;
 			LastSeenPos = Enemy->Location;
@@ -1370,12 +1432,14 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 	}
 	else if ( distSq > 1000000.f ) 
 	{
-		if ( !bLOSflag && (distSq > 0.5 * maxdistSq) )
-			return 0;
-		if ( !bIsPlayer && (appFrand() < 0.5) )
-			return 0;
-		GetLevel()->SingleLineCheck(Hit, this, Other->Location, ViewPoint, TRACE_VisBlocking);  
-		return ( Hit.Time == 1.0);
+		if ( Other->IsA(APawn::StaticClass()) )
+		{
+			if ( !bLOSflag && (distSq > 0.5 * maxdistSq) )
+				return 0;
+			if ( !bIsPlayer && (appFrand() < 0.5) )
+				return 0;
+		}
+		return ( GetLevel()->Model->FastLineCheck(Other->Location, ViewPoint) );
 	}		
 	
 	//try viewpoint to head
@@ -1383,20 +1447,19 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 	if ( !bShowSelf || !bLOSflag )
 	{
 		OtherBody.Z += Other->CollisionHeight * 0.8;
-		GetLevel()->SingleLineCheck(Hit, this, OtherBody, ViewPoint, TRACE_VisBlocking);  
-		if ( Hit.Time == 1.0)
+		if ( GetLevel()->Model->FastLineCheck(OtherBody, ViewPoint) )
 			return 1;
 	}
 
-	if (distSq > 250000)
+	if ( (distSq > 250000) || !Other->IsA(APawn::StaticClass()) )
 		return 0;
 
 	//try checking sides - look at dist to four side points, and cull furthest and closest
 	FVector Points[4];
-	Points[0] = Other->Location - FVector(CollisionRadius, -1 * CollisionRadius, 0);
-	Points[1] = Other->Location + FVector(CollisionRadius, CollisionRadius, 0);
-	Points[2] = Other->Location - FVector(CollisionRadius, CollisionRadius, 0);
-	Points[3] = Other->Location + FVector(CollisionRadius, -1 * CollisionRadius, 0);
+	Points[0] = Other->Location - FVector(Other->CollisionRadius, -1 * Other->CollisionRadius, 0);
+	Points[1] = Other->Location + FVector(Other->CollisionRadius, Other->CollisionRadius, 0);
+	Points[2] = Other->Location - FVector(Other->CollisionRadius, Other->CollisionRadius, 0);
+	Points[3] = Other->Location + FVector(Other->CollisionRadius, -1 * Other->CollisionRadius, 0);
 	int imin = 0;
 	int imax = 0;
 	FLOAT currentmin = Points[0].SizeSquared(); 
@@ -1426,8 +1489,7 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 			else
 			{
 				bSkip = 1;
-				GetLevel()->SingleLineCheck(Hit, this, Points[i], ViewPoint, TRACE_VisBlocking); 
-				if (Hit.Time == 1.0)
+				if ( GetLevel()->Model->FastLineCheck(Points[i], ViewPoint) )
 					return 1;
 			}
 		}
@@ -1436,28 +1498,35 @@ DWORD APawn::LineOfSightTo(AActor *Other, int bShowSelf)
 	unguard;
 }
 
-int APawn::CanHear(FVector NoiseLoc, FLOAT Loudness)
+int APawn::CanHear(FVector NoiseLoc, FLOAT Loudness, APawn *Other)
 {
 	guard(APawn::CanHear);
 
 	FLOAT DistSq = (Location - NoiseLoc).SizeSquared();
-	if ( DistSq > 4000000.f * Loudness * Loudness)
-		return 0;
 
-	//FIXME - provide some hearing out of line of sight? (maybe PVS)
-	// Note - a loudness of 1.0 is a typical loud noise
+	if ( !bIsPlayer || !GetLevel()->GetLevelInfo()->Game->bTeamGame || !Other->bIsPlayer
+		|| !PlayerReplicationInfo || !Other->PlayerReplicationInfo 
+		|| (PlayerReplicationInfo->Team != Other->PlayerReplicationInfo->Team) )
+	{
+		if ( DistSq > 4000000.f * Loudness * Loudness)
+			return 0;
+		if ( DistSq == 0.f )
+			return 1;
 
-	FLOAT perceived = Min(1200000.f/DistSq, 2.f);
-		
-	Stimulus = Loudness * perceived + Alertness * Min(0.5f,perceived); 	
-	if (Stimulus < HearingThreshold)
+		//FIXME - provide some hearing out of line of sight? (maybe PVS)
+		// Note - a loudness of 1.0 is a typical loud noise
+
+		FLOAT perceived = Min(1200000.f/DistSq, 2.f);
+			
+		Stimulus = Loudness * perceived + Alertness * Min(0.5f,perceived); 	
+		if (Stimulus < HearingThreshold)
+			return 0;
+	}	
+	else if ( DistSq > 16000000.f * Loudness * Loudness )
 		return 0;
-		
-	FCheckResult Hit(1.0);
 
 	//FIXME - check PVS
-	GetLevel()->SingleLineCheck(Hit, this, NoiseLoc, Location, TRACE_VisBlocking); 
-	return (Hit.Time == 1.0);
+	return ( GetLevel()->Model->FastLineCheck(NoiseLoc, Location) );
 	unguard;
 }
 
@@ -1470,67 +1539,75 @@ void AActor::CheckNoiseHearing(FLOAT Loudness)
 
 	APawn *NoiseOwner = this->Instigator;
 	if ( !NoiseOwner )
+		return;
+
+	clock(GetLevel()->SeePlayer);
+	float CurrentTime = GetLevel()->TimeSeconds;
+
+	// allow only one noise per 0.2 seconds from a given instigator & area (within 50 units) unless much louder 
+	if ( (NoiseOwner->noise1time > CurrentTime - 0.2)
+		 && ((NoiseOwner->noise1spot - Location).SizeSquared() < 2500) 
+		 && (NoiseOwner->noise1loudness >= 0.9 * Loudness) )
 	{
-		//debugf(NAME_DevPath,"Noise by %s with no instigator", GetFullName());
+		unclock(GetLevel()->SeePlayer);
 		return;
 	}
 
-	APawn *OtherPawn = NoiseOwner;
-	if ( !NoiseOwner->bIsPlayer )
+	if ( (NoiseOwner->noise2time > CurrentTime - 0.2)
+		 && ((NoiseOwner->noise2spot - Location).SizeSquared() < 2500) 
+		 && (NoiseOwner->noise2loudness >= 0.9 * Loudness) )
 	{
-		NoiseOwner = NoiseOwner->Enemy;
-		if ( !NoiseOwner || !NoiseOwner->bIsPlayer )
-		{
-			// non-player noise. Inform others of same class
-			APawn *next = GetLevel()->GetLevelInfo()->PawnList;
-
-			while ( next )
-			{
-				if ( (next != this) && (next->IsA(GetClass()) || this->IsA(next->GetClass())) 
-					&& next->CanHear(Location, Loudness) )
-					next->eventHearNoise(Loudness, OtherPawn);
-				next = next->nextPawn;
-			}
-			return;
-		}
-		if ( NoiseOwner->IsProbing(NAME_HearNoise ) // for bots
-			&& (NoiseOwner != OtherPawn)
-			&& NoiseOwner->CanHear(Location, Loudness) ) 
-				NoiseOwner->eventHearNoise(Loudness, OtherPawn);		
+		unclock(GetLevel()->SeePlayer);
+		return;
 	}
 
-	if ( GetLevel()->TimeSeconds - NoiseOwner->noise1time >= 0.3 )
+	// put this noise in a slot
+	if ( NoiseOwner->noise1time < CurrentTime - 0.18 )
 	{
-		NoiseOwner->noise1time = GetLevel()->TimeSeconds;
+		NoiseOwner->noise1time = CurrentTime;
 		NoiseOwner->noise1spot = Location;
-		NoiseOwner->noise1other = OtherPawn;
 		NoiseOwner->noise1loudness = Loudness;
-		return;
 	}
-
-	if ( GetLevel()->TimeSeconds - NoiseOwner->noise2time >= 0.3 )
+	else if ( NoiseOwner->noise2time < CurrentTime - 0.18 )
 	{
-		NoiseOwner->noise2time = GetLevel()->TimeSeconds;
+		NoiseOwner->noise2time = CurrentTime;
 		NoiseOwner->noise2spot = Location;
-		NoiseOwner->noise2other = OtherPawn;
 		NoiseOwner->noise2loudness = Loudness;
-		return;
 	}
-
-	if ( (NoiseOwner->noise1spot - Location).SizeSquared() < (NoiseOwner->noise2spot - Location).SizeSquared() )
+	else if ( ((NoiseOwner->noise1spot - Location).SizeSquared() < 2500) 
+			  && (NoiseOwner->noise1loudness <= Loudness) ) 
 	{
-		NoiseOwner->noise1time = GetLevel()->TimeSeconds;
+		NoiseOwner->noise1time = CurrentTime;
 		NoiseOwner->noise1spot = Location;
-		NoiseOwner->noise1other = OtherPawn;
 		NoiseOwner->noise1loudness = Loudness;
+	}
+	else if ( NoiseOwner->noise2loudness <= Loudness ) 
+	{
+		NoiseOwner->noise1time = CurrentTime;
+		NoiseOwner->noise1spot = Location;
+		NoiseOwner->noise1loudness = Loudness;
+	}
+
+	if ( !NoiseOwner->bIsPlayer && (!NoiseOwner->Enemy || !NoiseOwner->Enemy->bIsPlayer) )
+	{
+		// non-player related noise. Inform only others of same class
+		for ( APawn *next=GetLevel()->GetLevelInfo()->PawnList; next!=NULL; next=next->nextPawn )
+			if ( (next != this->Instigator) && next->IsProbing(NAME_HearNoise)
+				&& (next->IsA(GetClass()) || this->IsA(next->GetClass())) 
+				&& next->CanHear(Location, Loudness, NoiseOwner) )
+				next->eventHearNoise(Loudness, this);
+		unclock(GetLevel()->SeePlayer);
 		return;
 	}
 
-	NoiseOwner->noise2time = GetLevel()->TimeSeconds;
-	NoiseOwner->noise2spot = Location;
-	NoiseOwner->noise2other = OtherPawn;
-	NoiseOwner->noise2loudness = Loudness;
-	return;
+	// all pawns can hear this noise
+	for ( APawn *P=GetLevel()->GetLevelInfo()->PawnList; P!=NULL; P=P->nextPawn )
+		if ( !P->IsA(APlayerPawn::StaticClass())
+			 && (P != this->Instigator) && P->IsProbing(NAME_HearNoise)
+			 && P->CanHear(Location, Loudness, NoiseOwner) )
+			 P->eventHearNoise(Loudness, this);
+
+	unclock(GetLevel()->SeePlayer);
 	unguard;
 }
 
@@ -1538,27 +1615,19 @@ void APawn::CheckEnemyVisible()
 {
 	guard(APawn::CheckEnemyVisible);
 
-	uclock(XLevel->SeePlayer);
+	clock(GetLevel()->SeePlayer);
 	if ( Enemy )
 	{
 		check(Enemy->IsValid());
 		if ( !LineOfSightTo(Enemy) )
 			eventEnemyNotVisible();
-		if ( Enemy && IsProbing(NAME_HearNoise) && Enemy->bIsPlayer )
-		{
-			if ( (Enemy->noise1other != this) && (GetLevel()->TimeSeconds - Enemy->noise1time <= 0.3)  
-					&& CanHear(Enemy->noise1spot, Enemy->noise1loudness) )
-				eventHearNoise(Enemy->noise1loudness, Enemy->noise1other);
-			if ( Enemy && (Enemy->noise2other != this) && (GetLevel()->TimeSeconds - Enemy->noise2time <= 0.3)  
-					&& CanHear(Enemy->noise2spot, Enemy->noise1loudness) )
-				eventHearNoise(Enemy->noise2loudness, Enemy->noise2other);
-		}
+		else
+			LastSeenTime = GetLevel()->TimeSeconds;
 	}
-	uunclock(XLevel->SeePlayer);
+	unclock(GetLevel()->SeePlayer);
 
 	unguard;
 }
-
 
 /* Player shows self to pawns that are ready
 */
@@ -1566,32 +1635,16 @@ void APawn::ShowSelf()
 {
 	guard(APawn::ShowSelf);
 
-	uclock(XLevel->SeePlayer);
-	APawn *Pawn = GetLevel()->GetLevelInfo()->PawnList;
-
-	while ( Pawn )
-	{
+	clock(GetLevel()->SeePlayer);
+	for ( APawn *Pawn=GetLevel()->GetLevelInfo()->PawnList; Pawn!=NULL; Pawn=Pawn->nextPawn )
 		if ( (Pawn != this) && (Pawn->SightCounter < 0.0) )
 		{
 			//check visibility
-			int bSeePlayer = ( Pawn->IsProbing(NAME_SeePlayer) && Pawn->LineOfSightTo(this, 1) );
-			if ( bSeePlayer )
+			if ( Pawn->IsProbing(NAME_SeePlayer) && Pawn->LineOfSightTo(this, 1) )
 				Pawn->eventSeePlayer(this);
-			//check hearing
-			if ( Pawn->IsProbing(NAME_HearNoise) )
-			{
-				if ( noise1other && (noise1other != Pawn) && (GetLevel()->TimeSeconds - noise1time <= 0.3) && (!bSeePlayer || (noise1other != this)) 
-						&& Pawn->CanHear(noise1spot, noise1loudness) )
-					Pawn->eventHearNoise(noise1loudness, noise1other);
-				if ( noise2other && (noise2other != Pawn) && (GetLevel()->TimeSeconds - noise2time <= 0.3) && (!bSeePlayer || (noise2other != this)) 
-						&& Pawn->CanHear(noise2spot, noise2loudness) )
-					Pawn->eventHearNoise(noise2loudness, noise2other);
-			}
 		}
-		Pawn = Pawn->nextPawn;
-	}
 
-	uunclock(XLevel->SeePlayer);
+	unclock(GetLevel()->SeePlayer);
 	unguard;
 }
 
@@ -1604,19 +1657,21 @@ int APawn::actorReachable(AActor *Other, int bKnowVisible)
 
 	FVector Dir = Other->Location - Location;
 	FLOAT distsq = Dir.SizeSquared();
-	debug(Other->Region.Zone!=NULL);
+	checkSlow(Other->Region.Zone!=NULL);
 
-	if ( !Other->IsA(APawn::StaticClass) )
+	if ( !Other->IsA(APawn::StaticClass()) )
 	{
 		if ( !GIsEditor ) //only look past 800 for pawns
 		{
 			if (distsq > 640000.0) //non-pawns must be within 800.0
 				return 0;
-			if (Other->Region.Zone->bPainZone) //FIXME - unless bNoPain
+			if (Other->Region.Zone->bPainZone 
+				&& (Other->Region.Zone->DamageType != ReducedDamageType) ) 
 				return 0;
 		}
 	}
-	else if (((APawn *)Other)->FootRegion.Zone->bPainZone) //FIXME - unless bNoPain
+	else if ( ((APawn *)Other)->FootRegion.Zone->bPainZone  
+				&& (((APawn *)Other)->FootRegion.Zone->DamageType != ReducedDamageType) ) 
 		return 0;
 	
 	if ( Other->Region.Zone->bWaterZone && !bCanSwim)
@@ -1633,7 +1688,7 @@ int APawn::actorReachable(AActor *Other, int bKnowVisible)
 			return 0;
 	}
 
-	if (Other->IsA(APawn::StaticClass))
+	if (Other->IsA(APawn::StaticClass()))
 	{
 		FLOAT Threshold = CollisionRadius + ::Min(1.5f * CollisionRadius, MeleeRange) + Other->CollisionRadius;
 		FLOAT Thresholdsq = Threshold * Threshold;
@@ -1655,6 +1710,9 @@ int APawn::actorReachable(AActor *Other, int bKnowVisible)
 	}
 	else
 	{
+		FLOAT Threshold = 15.0;
+		if ( Other->IsA(AInventory::StaticClass()) || Other->IsA(ATrigger::StaticClass()) )
+			Threshold = CollisionRadius + Other->CollisionRadius - 2;
 		FVector realLoc = Location;
 		FVector aPoint = Other->Location;
 		if ( GetLevel()->FarMoveActor(this, Other->Location, 1) )
@@ -1662,10 +1720,10 @@ int APawn::actorReachable(AActor *Other, int bKnowVisible)
 			aPoint = Location; //adjust destination
 			GetLevel()->FarMoveActor(this, realLoc,1,1);
 		}
-		if ( Other->bBlockActors || Other->IsA(AWarpZoneMarker::StaticClass) )
-			return Reachable(aPoint, 15.0, Other);
+		if ( Other->bBlockActors || Other->IsA(AWarpZoneMarker::StaticClass()) )
+			return Reachable(aPoint, Threshold, Other);
 		else
-			return Reachable(aPoint, 15.0, NULL);
+			return Reachable(aPoint, Threshold, NULL);
 	}
 	return 0;
 	unguard;
@@ -1687,7 +1745,8 @@ int APawn::pointReachable(FVector aPoint, int bKnowVisible)
 	if (!Region.Zone->bWaterZone && !bCanSwim && NewRegion.Zone->bWaterZone)
 		return 0;
 
-	if (!FootRegion.Zone->bPainZone && NewRegion.Zone->bPainZone)
+	if (!FootRegion.Zone->bPainZone && NewRegion.Zone->bPainZone
+		&& (NewRegion.Zone->DamageType != ReducedDamageType) )
 		return 0;
 
 	//check aPoint visible
@@ -1696,8 +1755,7 @@ int APawn::pointReachable(FVector aPoint, int bKnowVisible)
 		FCheckResult Hit(1.0);
 		FVector	ViewPoint = Location;
 		ViewPoint.Z += BaseEyeHeight; //look from eyes
-		GetLevel()->SingleLineCheck(Hit, this, aPoint, ViewPoint, TRACE_VisBlocking);
-		if (Hit.Time != 1.0)
+		if ( !GetLevel()->Model->FastLineCheck(aPoint, ViewPoint) )
 			return 0;
 	}
 
@@ -1716,9 +1774,9 @@ int APawn::Reachable(FVector aPoint, FLOAT Threshold, AActor* GoalActor)
 {
 	guard(AActor::Reachable);
 
-	if (Region.Zone->bWaterZone)
+	if ( Region.Zone->bWaterZone )
 		return swimReachable(aPoint, Threshold, 0, GoalActor);
-	else if (Physics == PHYS_Walking)
+	else if ( (Physics == PHYS_Walking) || (Physics == PHYS_Swimming) ) 
 		return walkReachable(aPoint, Threshold, 0, GoalActor);
 	else if (Physics == PHYS_Flying)
 		return flyReachable(aPoint, Threshold, 0, GoalActor);
@@ -1781,7 +1839,7 @@ int APawn::flyReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* G
 			stillmoving = 0;
 	}
 
-	if ( !success && GoalActor && GoalActor->IsA(AWarpZoneMarker::StaticClass) )
+	if ( !success && GoalActor && GoalActor->IsA(AWarpZoneMarker::StaticClass()) )
 		success = ( Region.Zone == ((AWarpZoneMarker *)GoalActor)->markedWarpZone );
 	GetLevel()->FarMoveActor(this, OriginalPos, 1, 1); //move actor back to starting point
 	Velocity = realVel;	
@@ -1796,7 +1854,7 @@ int APawn::swimReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 {
 	guard(APawn::swimReachable);
 
-	//debugf("swim reach");
+	//debugf("Swim reach to %f %f %f from %f %f %f",Dest.X,Dest.Y,Dest.Z,Location.X,Location.Y, Location.Z);
 	reachFlags = reachFlags | R_SWIM;
 	int success = 0;
 	FVector OriginalPos = Location;
@@ -1834,10 +1892,10 @@ int APawn::swimReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 					reachFlags = flyReachable(Dest, Threshold, reachFlags, GoalActor);
 					success = reachFlags;
 				}
-				else if ( bCanWalk && (Dest.Z < Location.Z + CollisionHeight + MaxStepHeight) )
+				else if ( bCanWalk && (Dest.Z < Location.Z + 50 + MaxStepHeight) ) // 50 = default navigationpoint height
 				{
 					FCheckResult Hit(1.0);
-					GetLevel()->MoveActor(this, FVector(0,0,(CollisionHeight + MaxStepHeight)), Rotation, Hit, 1, 1);
+					GetLevel()->MoveActor(this, FVector(0,0,::Max(CollisionHeight + MaxStepHeight,Dest.Z - Location.Z)), Rotation, Hit, 1, 1);
 					if (Hit.Time == 1.0)
 					{
 						success = flyReachable(Dest, Threshold, reachFlags, GoalActor);
@@ -1861,7 +1919,7 @@ int APawn::swimReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 			stillmoving = 0;
 	}
 
-	if ( !success && GoalActor && GoalActor->IsA(AWarpZoneMarker::StaticClass) )
+	if ( !success && GoalActor && GoalActor->IsA(AWarpZoneMarker::StaticClass()) )
 		success = ( Region.Zone == ((AWarpZoneMarker *)GoalActor)->markedWarpZone );
 
 	GetLevel()->FarMoveActor(this, OriginalPos, 1, 1); //move actor back to starting point
@@ -1885,6 +1943,8 @@ initialize Scout to be able to do all these things
 int APawn::walkReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* GoalActor)
 {
 	guard(APawn::walkReachable);
+
+	//debugf("Walk reach to %f %f %f from %f %f %f",Dest.X,Dest.Y,Dest.Z,Location.X,Location.Y, Location.Z);
 	reachFlags = reachFlags | R_WALK;
 	int success = 0;
 	FVector OriginalPos = Location;
@@ -1947,6 +2007,7 @@ int APawn::walkReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 					}
 					else if (bCanJump) 
 					{
+						//debugf("try to jump");
 						reachFlags = reachFlags | R_JUMP;
 						if (stillmoving == -1) 
 						{
@@ -1975,13 +2036,15 @@ int APawn::walkReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 						reachFlags = reachFlags | R_JUMP;	
 				}
 				*/
-				if ( FootRegion.Zone->bPainZone )
+				if (FootRegion.Zone->bPainZone 
+					&& (FootRegion.Zone->DamageType != ReducedDamageType) ) 
 				{
 					stillmoving = 0;
 					success = 0;
 				}
 				if ( Region.Zone->bWaterZone ) 
 				{
+					//debugf("swim from walk");
 					stillmoving = 0;
 					if (bCanSwim && (!Region.Zone->bPainZone || (Region.Zone->DamageType == ReducedDamageType)) )
 					{
@@ -2019,7 +2082,7 @@ int APawn::walkReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 		}
 	}
 
-	if ( !success && GoalActor && GoalActor->IsA(AWarpZoneMarker::StaticClass) )
+	if ( !success && GoalActor && GoalActor->IsA(AWarpZoneMarker::StaticClass()) )
 		success = ( Region.Zone == ((AWarpZoneMarker *)GoalActor)->markedWarpZone );
 
 	GetLevel()->FarMoveActor(this, OriginalPos, 1, 1); //move actor back to starting point
@@ -2035,6 +2098,7 @@ int APawn::jumpReachable(FVector Dest, FLOAT Threshold, int reachFlags, AActor* 
 {
 	guard(APawn::jumpReachable);
 
+	//debugf("Jump reach to %f %f %f from ",Dest.X,Dest.Y,Dest.Z,Location.X,Location.Y, Location.Z);
 	reachFlags = reachFlags | R_JUMP;
 	FVector OriginalPos = Location;
 	FVector Landing;
@@ -2060,16 +2124,18 @@ void APawn::jumpLanding(FVector testVel, FVector &Landing, int movePawn)
 	int landed = 0;
 	int ticks = 0;
 	FLOAT tickTime = 0.1;
-
+	//debugf("Jump vel %f %f %f", testVel.X, testVel.Y, testVel.Z);
 	while (!landed)
 	{
 		testVel = testVel * (1 - Region.Zone->ZoneFluidFriction * tickTime) + Region.Zone->ZoneGravity * tickTime; 
 		FVector Adjusted = (testVel + Region.Zone->ZoneVelocity) * tickTime;
 		FCheckResult Hit(1.0);
 		GetLevel()->MoveActor(this, Adjusted, Rotation, Hit, 1, 1);
-		if (Hit.Time < 1.0)
+		if ( Region.Zone->bWaterZone ) 
+			landed = 1;
+		else if (Hit.Time < 1.0)
 		{
-			if ( (Hit.Normal.Z > 0.7) || Region.Zone->bWaterZone)
+			if ( Hit.Normal.Z > 0.7 )
 				landed = 1;
 			else
 			{
@@ -2110,6 +2176,7 @@ int APawn::FindJumpUp(FVector Dest, FVector vel, FVector &Landing, int moveActor
 {
 	guard(APawn::FindJumpUp);
 
+	//debugf("Jump up to %f %f %f from %f %f %f",Dest.X,Dest.Y,Dest.Z,Location.X,Location.Y, Location.Z);
 	float realStep = MaxStepHeight;
 	MaxStepHeight = 48; 
 	FVector Direction = vel.SafeNormal();
@@ -2128,11 +2195,14 @@ void APawn::SuggestJumpVelocity(FVector Dest, FVector &vel)
 	guard(APawn::SuggestJumpVelocity);
 
 	//determine how long I might be in the air 
-	//FIXME - make sure creatures set no acceleration (normal of direction) while jumping down
+	// FIXME - need support for air control
+
+	FLOAT gravZ = Region.Zone->ZoneGravity.Z;
+	if ( gravZ >= 0 ) // negative gravity - pretend its low gravity
+		gravZ = -100.f;
 	FLOAT StartVelZ = vel.Z;
 	FLOAT floor = Dest.Z - Location.Z;
 	FLOAT currentZ = 0.0;
-	FLOAT gravZ = Region.Zone->ZoneGravity.Z;
 	FLOAT ticks = 0.0;
 	while ( (currentZ > floor) || (vel.Z > 0.0) )
 	{
@@ -2172,6 +2242,7 @@ int APawn::FindBestJump(FVector Dest, FVector vel, FVector &Landing, int movePaw
 
 	FVector realLocation = Location;
 
+	//debugf("Jump best to %f %f %f from %f %f %f",Dest.X,Dest.Y,Dest.Z,Location.X,Location.Y, Location.Z);
 	vel.Z = JumpZ;
 	SuggestJumpVelocity(Dest, vel);
 
@@ -2180,7 +2251,8 @@ int APawn::FindBestJump(FVector Dest, FVector vel, FVector &Landing, int movePaw
 	FVector olddist = Dest - realLocation;
 	FVector dist = Dest - Location;
 	int success;
-	if (FootRegion.Zone->bPainZone)
+	if (FootRegion.Zone->bPainZone 
+		&& (FootRegion.Zone->DamageType != ReducedDamageType) ) 
 		success = 0;
 	else if (!bCanSwim && Region.Zone->bWaterZone)
 		success = 0;
@@ -2190,6 +2262,7 @@ int APawn::FindBestJump(FVector Dest, FVector vel, FVector &Landing, int movePaw
 		netchange -= dist.Size();
 		success = (netchange > 8.0);
 	}
+	//debugf("New Loc %f %f %f success %d",Location.X, Location.Y, Location.Z, success);
 	// FIXME - if failed, imagine with no jumpZ (step out first)
 	if (!movePawn)
 		GetLevel()->FarMoveActor(this, realLocation, 1, 1); //move actor back to starting point
@@ -2371,17 +2444,52 @@ int APawn::PickWallAdjust()
 	FVector Dir = Destination - Location;
 	FLOAT zdiff = Dir.Z;
 	FLOAT AdjustDist = CollisionRadius + 16;
+	if ( bIsPlayer ) //bots only, till I test this for all!!! FIXME
+		AdjustDist += 0.5 * CollisionRadius;
 	Dir.Z = 0;
-	if ( (zdiff < CollisionHeight) && ((Dir | Dir) < CollisionRadius * CollisionRadius) )
+	int bCheckUp = 0;
+	if ( zdiff < CollisionHeight )
+	{
+		FLOAT DistDiff = (Dir | Dir ) - CollisionRadius * CollisionRadius;
+		if ( DistDiff < 0 )
+			return 0;
+		if ( ((Physics == PHYS_Swimming) || (Physics == PHYS_Flying))
+			&& (Dir.SizeSquared() < 4 * CollisionHeight * CollisionHeight) )
+		{
+			FVector Up = FVector(0,0,CollisionHeight);
+			bCheckUp = 1;
+			if ( Location.Z < Destination.Z )
+			{
+				bCheckUp = -1;
+				Up *= -1;
+			}
+			GetLevel()->SingleLineCheck(Hit, this, Location + Up, Location, TRACE_VisBlocking, GetCylinderExtent());
+			if (Hit.Time == 1.0)
+			{
+				FVector ShortDir = Dir.SafeNormal();
+				ShortDir *= CollisionRadius;
+				GetLevel()->SingleLineCheck(Hit, this, Location + Up + ShortDir, Location + Up, TRACE_VisBlocking, GetCylinderExtent());
+				if (Hit.Time == 1.0)
+				{
+					Destination = Location + Up;
+					return 1;
+				}
+			}
+		}
+	}
+
+	FLOAT Dist = Dir.Size();
+	if ( Dist == 0.f )
 		return 0;
-	
-	Dir = Dir.SafeNormal();
-	FVector Out = CollisionRadius * 2 * Dir;
-	GetLevel()->SingleLineCheck(Hit, this, Destination, ViewPoint, TRACE_VisBlocking); 
-	if (Hit.Time < 1.0) 
+	Dir = Dir/Dist;
+	if ( !GetLevel()->Model->FastLineCheck(Destination, ViewPoint) )
 	{
 		if ( (Physics != PHYS_Swimming) && (Physics != PHYS_Flying) )
-			AdjustDist = 2 * CollisionRadius + 16;
+		{
+			AdjustDist += CollisionRadius;
+			if ( zdiff > 256 )
+				return 0;
+		}
 		else if (zdiff > 0)
 		{
 			FVector Up = FVector(0,0, CollisionHeight);
@@ -2394,7 +2502,7 @@ int APawn::PickWallAdjust()
 		}
 	}
 
-	//try left and right
+	//look left and right
 	FVector Left = FVector(Dir.Y, -1 * Dir.X, 0);
 	INT bCheckRight = 0;
 	FVector CheckLeft = Left * 1.42 * CollisionRadius;
@@ -2410,8 +2518,37 @@ int APawn::PickWallAdjust()
 	if (Hit.Time < 1.0) //neither side has visibility
 		return 0;
 
+	FVector Out = 14 * Dir;
+	INT bCheckStepUp = 0;
+	if ( bIsPlayer //&& (Dist < 3 * CollisionRadius) 
+		&& (Physics == PHYS_Walking) && bCanJump ) //FIXME - for all, not just players
+	{
+		// try step up first
+		bCheckStepUp = 1;
+		FVector Up = FVector(0,0,48); 
+		GetLevel()->SingleLineCheck(Hit, this, Location + Up, Location, TRACE_VisBlocking, GetCylinderExtent());
+		if (Hit.Time > 0.5)
+		{
+			GetLevel()->SingleLineCheck(Hit, this, Location + Up * Hit.Time + Out, Location + Up * Hit.Time, TRACE_VisBlocking, GetCylinderExtent());
+			if (Hit.Time == 1.0)
+			{
+				if ( bIsPlayer && (appFrand() < 0.5) ) //FIXME - pass hitnormal in, & do for all
+				{
+					GetLevel()->SingleLineCheck(Hit, this, Location + Out, Location, TRACE_VisBlocking, GetCylinderExtent());
+					if ( Hit.Time < 1.0 )
+						Dir = -1 * Hit.Normal;
+				}
+				Velocity = GroundSpeed * Dir;
+				Acceleration = AccelRate * Dir;
+				Velocity.Z = JumpZ;
+				bJumpOffPawn = true; // don't let script adjust this jump again
+				setPhysics(PHYS_Falling);
+				return 1;
+			}
+		}
+	}
+
 	//try step left or right
-	Out = 14 * Dir;
 	Left *= AdjustDist;
 	GetLevel()->SingleLineCheck(Hit, this, Location + Left, Location, TRACE_VisBlocking, GetCylinderExtent());
 	if (Hit.Time == 1.0)
@@ -2446,7 +2583,7 @@ int APawn::PickWallAdjust()
 	//try jump up if walking, or adjust up or down if swimming
 	if ( Physics == PHYS_Walking )
 	{
-		if (!bCanJump)
+		if ( bCheckStepUp || !bCanJump )
 			return 0;
 		FVector Up;
 		Up = FVector(0,0,48); 
@@ -2457,6 +2594,12 @@ int APawn::PickWallAdjust()
 			GetLevel()->SingleLineCheck(Hit, this, Location + Up + Out, Location + Up, TRACE_VisBlocking, GetCylinderExtent());
 			if (Hit.Time == 1.0)
 			{
+				if ( bIsPlayer ) //FIXME - pass hitnormal in, & do for all
+				{
+					GetLevel()->SingleLineCheck(Hit, this, Location + Out, Location, TRACE_VisBlocking, GetCylinderExtent());
+					if ( Hit.Time < 1.0 )
+						Dir = -1 * Hit.Normal;
+				}
 				Velocity = GroundSpeed * Dir;
 				Acceleration = AccelRate * Dir;
 				Velocity.Z = JumpZ;
@@ -2469,26 +2612,33 @@ int APawn::PickWallAdjust()
 	else 
 	{
 		FVector Up = FVector(0,0,CollisionHeight);
-		GetLevel()->SingleLineCheck(Hit, this, Location + Up, Location, TRACE_VisBlocking, GetCylinderExtent());
-		if (Hit.Time == 1.0)
+
+		if ( bCheckUp != 1 )
 		{
-			GetLevel()->SingleLineCheck(Hit, this, Location + Up + Out, Location + Up, TRACE_VisBlocking, GetCylinderExtent());
+			GetLevel()->SingleLineCheck(Hit, this, Location + Up, Location, TRACE_VisBlocking, GetCylinderExtent());
 			if (Hit.Time == 1.0)
 			{
-				Destination = Location + Up;
-				return 1;
+				GetLevel()->SingleLineCheck(Hit, this, Location + Up + Out, Location + Up, TRACE_VisBlocking, GetCylinderExtent());
+				if (Hit.Time == 1.0)
+				{
+					Destination = Location + Up;
+					return 1;
+				}
 			}
 		}
 
-		Up *= -1; //try adjusting down
-		GetLevel()->SingleLineCheck(Hit, this, Location + Up, Location, TRACE_VisBlocking, GetCylinderExtent());
-		if (Hit.Time == 1.0)
+		if ( bCheckUp != -1 )
 		{
-			GetLevel()->SingleLineCheck(Hit, this, Location + Up + Out, Location + Up, TRACE_VisBlocking, GetCylinderExtent());
+			Up *= -1; //try adjusting down
+			GetLevel()->SingleLineCheck(Hit, this, Location + Up, Location, TRACE_VisBlocking, GetCylinderExtent());
 			if (Hit.Time == 1.0)
 			{
-				Destination = Location + Up;
-				return 1;
+				GetLevel()->SingleLineCheck(Hit, this, Location + Up + Out, Location + Up, TRACE_VisBlocking, GetCylinderExtent());
+				if (Hit.Time == 1.0)
+				{
+					Destination = Location + Up;
+					return 1;
+				}
 			}
 		}
 	}
@@ -2545,3 +2695,47 @@ void APawn::HandleSpecial(AActor *&bestPath)
 	}
 	unguard;
 }
+
+/*-----------------------------------------------------------------------------
+	Networking functions.
+-----------------------------------------------------------------------------*/
+
+FLOAT APawn::GetNetPriority( AActor* Recent, FLOAT Time, FLOAT Lag )
+{
+	guard(APawn::GetNetPriority);
+	if
+	(	bIsPlayer
+	&&	Recent
+	&&	!Recent->bNetOwner
+	&&	Weapon==((APawn*)Recent)->Weapon
+	&&  Recent->bHidden==bHidden
+	&&	Physics==PHYS_Walking )
+	{
+		FLOAT LocationError = ((Recent->Location+(Time+0.5*Lag)*Recent->Velocity) - (Location+0.5*Lag*Velocity)).Size();
+		FLOAT MaxVelocity   = GroundSpeed;
+		/*
+		// Note: Lags and surges in position occur for other players because of
+		// ServerMove/ClientAdjustPosition temporal wobble.
+		if( LocationError )
+			debugf
+			(
+				"%f / %f + %f (%f) %f=%f",
+				Time,
+				(Recent->Location+Time*Recent->Velocity - Location).Size(),
+				((0.5*Lag*Recent->Velocity) - (0.5*Lag*Velocity)).Size(),
+				(Recent->Location+Time*Recent->Velocity - Location).Size()/Recent->Velocity.Size(),
+				Velocity.Size(),
+				(Recent->Location-Location).Size()/Time
+			);
+		*/
+		//if( LocationError )
+		//	debugf("%f %f",Time,3.0*LocationError / MaxVelocity);
+		Time = Time*0.5 + 2.0*LocationError / MaxVelocity;
+	}
+	return NetPriority * Time;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	The End.
+-----------------------------------------------------------------------------*/

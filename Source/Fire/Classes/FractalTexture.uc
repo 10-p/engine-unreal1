@@ -3,8 +3,9 @@
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
 
-class FractalTexture expands Texture
-	intrinsic
+class FractalTexture extends Texture
+	native
+	noexport
 	abstract;
 
 // Transient editing parameters.

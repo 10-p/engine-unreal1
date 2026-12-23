@@ -1,6 +1,6 @@
 /*=============================================================================
 	Hit.cpp: Software rendering code hit testing.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -58,7 +58,7 @@ void USoftwareRenderDevice::PushHit( const BYTE* Data, INT Count )
 			}
 		}
 	}
-	else appErrorf( "Invalid color bytes" );
+	else appErrorf( TEXT("Invalid color bytes") );
 
 	unguard;
 }
@@ -99,7 +99,7 @@ void USoftwareRenderDevice::PopHit( INT Count, UBOOL bForce )
 			}
 		}
 	}
-	else appErrorf( "Invalid color bytes" );
+	else appErrorf( TEXT("Invalid color bytes") );
 
 	// Handle hit.
 	if( Hit || bForce )

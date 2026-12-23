@@ -1,12 +1,11 @@
 /*=============================================================================
 	AUdpLink.h.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 	AUdpLink();
 	void Destroy();
-	SOCKET& GetSocket() { return *(SOCKET*)&Socket;}
-	UBOOL Tick( FLOAT DeltaTime, enum ELevelTick TickType );
+	UBOOL Tick( FLOAT DeltaTime, enum ELevelTick TickType );	
 
 /*-----------------------------------------------------------------------------
 	The End.

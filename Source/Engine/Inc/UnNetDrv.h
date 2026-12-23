@@ -1,10 +1,27 @@
 /*=============================================================================
 	UnNetDrv.h: Unreal network driver base class.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
+
+/*-----------------------------------------------------------------------------
+	UPackageMapLevel.
+-----------------------------------------------------------------------------*/
+
+class ENGINE_API UPackageMapLevel : public UPackageMap
+{
+	DECLARE_CLASS(UPackageMapLevel,UPackageMap,CLASS_Transient);
+	UNetConnection* Connection;
+	UBOOL CanSerializeObject( UObject* Obj );
+	UBOOL SerializeObject( FArchive& Ar, UClass* Class, UObject*& Obj );
+	UPackageMapLevel()
+	{}
+	UPackageMapLevel( UNetConnection* InConnection )
+	: Connection( InConnection )
+	{}
+};
 
 /*-----------------------------------------------------------------------------
 	UNetDriver.
@@ -18,37 +35,44 @@ class ENGINE_API UNetDriver : public USubsystem
 	DECLARE_ABSTRACT_CLASS(UNetDriver,USubsystem,CLASS_Transient|CLASS_Config)
 
 	// Variables.
-	TArray<UNetConnection*>	Connections;
-	UNetConnection*			ServerConnection;
-	FNetworkNotify*			Notify;
-	FPackageMap				Map;
-	DOUBLE					Time;
-	FLOAT					ConnectionTimeout;
-	FLOAT					InitialConnectTimeout;
-	FLOAT					AckTimeout;
-	FLOAT					KeepAliveTime;
-	FLOAT					DumbProxyTimeout;
-	FLOAT					SimulatedProxyTimeout;
-	FLOAT					SpawnPrioritySeconds;
-	FLOAT					ServerTravelPause;
-	INT						DefaultByteLimit;
-	INT						MaxClientByteLimit;
-	INT						MaxTicksPerSecond;
-	UBOOL					DuplicateClientMoves;
+	TArray<UNetConnection*>		ClientConnections;
+	UNetConnection*				ServerConnection;
+	FNetworkNotify*				Notify;
+	UPackageMap*				MasterMap;
+	DOUBLE						Time;
+	FLOAT						ConnectionTimeout;
+	FLOAT						InitialConnectTimeout;
+	FLOAT						KeepAliveTime;
+	FLOAT						RelevantTimeout;
+	FLOAT						SpawnPrioritySeconds;
+	FLOAT						ServerTravelPause;
+	INT							MaxClientRate;
+	INT							NetServerMaxTickRate;
+	INT							LanServerMaxTickRate;
+	UBOOL						AllowDownloads;
+	UBOOL						ProfileStats;
+	UProperty*					RoleProperty;
+	UProperty*					RemoteRoleProperty;
+	INT							SendCycles, RecvCycles;
 
 	// Constructors.
 	UNetDriver();
-	static void InternalClassInitializer( UClass* Class );
+	void StaticConstructor();
 
 	// UObject interface.
 	void Destroy();
 	void Serialize( FArchive& Ar );
 
-	// FNetworkDriver interface.
-	virtual UBOOL Init( UBOOL Connect, FNetworkNotify* InNotify, FURL& URL, char* Error256 );
-	virtual void Tick()=0;
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem )=0;
-	virtual UBOOL IsInternet()=0;
+	// UNetDriver interface.
+	virtual void LowLevelDestroy()=0;
+	virtual FString LowLevelGetNetworkNumber()=0;
+	virtual void AssertValid();
+	virtual UBOOL InitConnect( FNetworkNotify* InNotify, FURL& ConnectURL, FString& Error );
+	virtual UBOOL InitListen( FNetworkNotify* InNotify, FURL& ListenURL, FString& Error );
+	virtual void TickFlush();
+	virtual void TickDispatch( FLOAT DeltaTime );
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
+	virtual void NotifyActorDestroyed( AActor* Actor );
 };
 
 /*-----------------------------------------------------------------------------

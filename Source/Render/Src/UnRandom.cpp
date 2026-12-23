@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnRandom.cpp: Random number generation code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Description:
 	Maintains a set of random numbers from 0.0-1.0 updated per tick.  One 
@@ -74,7 +74,7 @@ void FGlobalRandoms::Exit()
 void FGlobalRandoms::Tick( FLOAT TimeSeconds )
 {
 	guard(FGlobalRandoms::Tick);
-	DWORD ServerTicks = TimeSeconds * 35.0;
+	DWORD ServerTicks = DWORD (TimeSeconds * 35.0);
 
 	// optimize: This code would benefit greatly from a fast random number generator
 	// that generates floating point randoms from 0.0 to 1.0. This could be done with
@@ -85,8 +85,7 @@ void FGlobalRandoms::Tick( FLOAT TimeSeconds )
 	// *(int*)&result = (*(int*)&temp & 0xff800000) | (randombits & 0x007fffff);
 
 	// Regenerate all random bases for temporally discontinuous random numbers.
-	int i;
-	for( i=0; i<N_RANDS; i++ )
+	for( int i=0; i<N_RANDS; i++ )
 		RandomBases[i] = appFrand();
 	
 	// Update range of random numbers.
@@ -117,7 +116,7 @@ void FGlobalRandoms::Tick( FLOAT TimeSeconds )
 		}
 	}
 
-	for( i=0; i<N_RANDS; i++ )
+	for( INT i=0; i<N_RANDS; i++ )
 		Randoms[i]=Clamp(Randoms[i],0.f,1.f);
 
 	// Remember tick count.

@@ -1,9 +1,54 @@
 //=============================================================================
 // Spectator.
 //=============================================================================
-class Spectator expands PlayerPawn;
+class Spectator extends PlayerPawn;
+
+var bool bChaseCam;
+
+function InitPlayerReplicationInfo()
+{
+	Super.InitPlayerReplicationInfo();
+	PlayerReplicationInfo.bIsSpectator = true;
+}
+
+event FootZoneChange(ZoneInfo newFootZone)
+{
+}
+	
+event HeadZoneChange(ZoneInfo newHeadZone)
+{
+}
+
+exec function Walk()
+{	
+}
 
 exec function BehindView( Bool B )
+{
+	bBehindView = B;
+	bChaseCam = bBehindView;
+	if ( ViewTarget == None )
+		bBehindView = false;
+}
+
+function ChangeTeam( int N )
+{
+	Level.Game.ChangeTeam(self, N);
+}
+
+exec function Taunt( name Sequence )
+{
+}
+
+exec function CallForHelp()
+{
+}
+
+exec function ThrowWeapon()
+{
+}
+
+exec function Suicide()
 {
 }
 
@@ -12,10 +57,13 @@ exec function Fly()
 	UnderWaterTime = -1;	
 	SetCollision(false, false, false);
 	bCollideWorld = true;
-	log("Fly");
 	GotoState('CheatFlying');
 
 	ClientRestart();
+}
+
+function ServerChangeSkin( coerce string SkinName, coerce string FaceName, byte TeamNum )
+{
 }
 
 function ClientReStart()
@@ -40,10 +88,12 @@ exec function Grab()
 }
 
 // Send a message to all players.
-exec function Say( string[255] S )
+exec function Say( string S )
 {
+	if ( Len(S) > 63 )
+		S = Left(S,63);
 	if ( !Level.Game.bMuteSpectators )
-		BroadcastMessage( PlayerName$":"$S, true );
+		BroadcastMessage( PlayerReplicationInfo.PlayerName$":"$S, true );
 }
 
 //=============================================================================
@@ -59,7 +109,7 @@ function Possess()
 	bIsPlayer = true;
 	DodgeClickTime = FMin(0.3, DodgeClickTime);
 	EyeHeight = BaseEyeHeight;
-	NetPriority = 8;
+	NetPriority = 2;
 	Weapon = None;
 	Inventory = None;
 	Fly();
@@ -71,6 +121,8 @@ function PostBeginPlay()
 		ClientMessage(Level.LevelEnterText);
 	bIsPlayer = true;
 	FlashScale = vect(1,1,1);
+	if ( Level.NetMode != NM_Client )
+		ScoringType = Level.Game.ScoreboardType;
 }
 
 //=============================================================================
@@ -89,16 +141,20 @@ exec function PrevItem()
 {
 }
 
-exec function ActivateItem()
-{
-}
-
 exec function Fire( optional float F )
 {
+	ViewPlayerNum(-1);
+	bBehindView = bChaseCam;
+	if ( ViewTarget == None )
+		bBehindView = false;
 }
 
+// The player wants to alternate-fire.
 exec function AltFire( optional float F )
 {
+	bBehindView = false;
+	Viewtarget = None;
+	ClientMessage(ViewingFrom@OwnCamera, 'Event', true);
 }
 
 //=================================================================================
@@ -113,9 +169,12 @@ defaultproperties
      Visibility=0
      AttitudeToPlayer=ATTITUDE_Friendly
 	 bHidden=true
+	 bChaseCam=true
      bCollideActors=False
      bCollideWorld=False
      bBlockActors=False
      bBlockPlayers=False
      bProjTarget=False
+	 Menuname="Spectator"
+	 AirSpeed=+400.0
 }

@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnPath.h: Path node creation and ReachSpec creations and management specific classes
-	Copyright 1996 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Steven Polge 3/97
@@ -14,8 +14,8 @@
 #define MINCOMMONHEIGHT 48 //min typical height for non-human intelligent creatures
 #define MINCOMMONRADIUS 24 //min typical radius for non-human intelligent creatures
 #define COMMONRADIUS    52 //max typical radius of intelligent creatures
-
-#define COS30 0.8660254 
+#define HUMANRADIUS     18 //normal player pawn radius
+#define HUMANHEIGHT     39 //normal playerpawn height
 
 //Reachability flags - using bits to save space
 
@@ -43,8 +43,8 @@ public:
 	int numPoints;
 	int checkPos;
 
-	inline void addPath(AActor * node, INT dist);
-	inline void removePath(int p);
+	void addPath(AActor * node, INT dist);
+	void removePath(int p);
 	int findEndPoint(APawn *Searcher, INT &startanchor); 
 	int checkAnchorPath(APawn *Searcher, FVector Dest); 
 	void expandAnchor(APawn *Searcher); 
@@ -69,8 +69,9 @@ public:
 	DWORD routable:1;
 	FLOAT radius;
 	FLOAT budget;
+	FLOAT mergeweight;
 
-	inline void initialize(const FVector &spot, const FVector &dir, int mrk, const int beac, int left)
+	void initialize(const FVector &spot, const FVector &dir, int mrk, const int beac, int left)
 	{
 		Location = spot;
 		Direction = dir;
@@ -80,9 +81,10 @@ public:
 		permanent = 0;
 		stair = 0;
 		leftTurn = left;
+		mergeweight = 1;
 	}
 
-	inline int removable()
+	int removable()
 	{
 		int result =  !marked && !beacon && !leftTurn && !permanent;
 		return result;
@@ -108,8 +110,6 @@ private:
 	ULevel * Level;
 	APawn * Scout;
 	INT	numMarkers;
-	FLOAT humanRadius;
-	int optlevel;
 
 	int Prune(AActor *Node);
 	void CheckDoor(AActor *Node);
@@ -122,16 +122,14 @@ private:
 	void createPathsFrom(FVector start);
 	void checkObstructionFrom(FPathMarker *marker);
 	int checkmergeSpot(const FVector &spot, FPathMarker *path1, FPathMarker *path2);
-	void premergePath(INT iMarker);
 	void mergePath(INT iMarker);
-	void adjustPath(INT iMarker);
-	void exploreWall(const FVector &moveDirection);
-	inline int walkToward(const FVector &Destination, FLOAT Movesize);
+	void exploreWall(FVector moveDirection);
+	int walkToward(const FVector &Destination, FLOAT Movesize);
 	void followWall(FVector currentDirection);
 	int checkLeft(FVector &leftDirection, FVector &currentDirection);
 	int checkLeftPassage(FVector &currentDirection);
-	int outReachable(FVector start, FVector destination);
 	int fullyReachable(FVector start, FVector destination);
+	int boundedReachable(FVector start,FVector destination);
 	int needPath(const FVector &start);
 	int sawNewLeft(const FVector &start);
 	int oneWaypointTo(const FVector &upstreamSpot);
@@ -140,8 +138,8 @@ private:
 	int markReachableFromTwo(FPathMarker *path1, FPathMarker *path2);
 	int tryPathThrough(FPathMarker *Waypoint, const FVector &Destination, FLOAT budget);
 	int findPathTo(const FVector &Destination);
-	int angleNearThirty(FVector dir);
-	void nearestThirtyAngle (FVector &currentDirection);
 	void addReachSpecs(AActor * start);
 	int insertReachSpec(INT *SpecArray, FReachSpec &Spec);
+	void FindBlockingNormal(FVector &BlockNormal);
+	void addVisNoReach(AActor * start);
 };

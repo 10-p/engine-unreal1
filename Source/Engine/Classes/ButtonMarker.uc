@@ -1,8 +1,8 @@
 //=============================================================================
 // ButtonMarker.
 //=============================================================================
-class ButtonMarker expands NavigationPoint
-	intrinsic;
+class ButtonMarker extends NavigationPoint
+	native;
 
 // OBSOLETE - TO BE REMOVED
 

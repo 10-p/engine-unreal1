@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnPrim.h: Unreal UPrimitive definition.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -54,8 +54,8 @@ struct FCheckResult : public FIteratorActorList
 	{}
 	FCheckResult*& GetNext()
 		{ return *(FCheckResult**)&Next; }
-	friend INT Compare( const FCheckResult& A, const FCheckResult& B )
-		{ return A.Time<B.Time ? -1 : A.Time>B.Time ? 1 : 0; }
+	friend QSORT_RETURN CDECL CompareHits( const FCheckResult* A, const FCheckResult* B )
+		{ return A->Time<B->Time ? -1 : A->Time>B->Time ? 1 : 0; }
 };
 
 /*-----------------------------------------------------------------------------
@@ -68,7 +68,7 @@ struct FCheckResult : public FIteratorActorList
 //
 class ENGINE_API UPrimitive : public UObject
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UPrimitive,UObject,0)
+	DECLARE_CLASS(UPrimitive,UObject,0)
 
 	// Variables.
 	FBox BoundingBox;
@@ -101,8 +101,8 @@ class ENGINE_API UPrimitive : public UObject
 		FVector			Extent,
 		DWORD           ExtraNodeFlags
 	);
-	virtual FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const;
-	virtual FSphere GetRenderBoundingSphere( const AActor* Owner, UBOOL Exact ) const;
+	virtual FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact );
+	virtual FSphere GetRenderBoundingSphere( const AActor* Owner, UBOOL Exact );
 	virtual FBox GetCollisionBoundingBox( const AActor* Owner ) const;
 };
 

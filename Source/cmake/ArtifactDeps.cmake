@@ -1,16 +1,16 @@
 # ArtifactDeps.cmake — the fetched-library provenance that meta.json records.
 #
-# A fetched library is recorded as <repo>@<branch|tag> (a branch ref: a rebuild takes its tip), from the
-# same cache variables FetchContent_Declare read, so meta.json's `toolchain.<lib>` names what was fetched.
-# A local checkout override (FETCHCONTENT_SOURCE_DIR_<NAME>, or an engine-specific <LIB>_SOURCE_DIR) is
-# recorded as `local:<path>`, since such an artifact cannot be rebuilt from the descriptor.
+# Every fetched repository is recorded as <repo>@<branch|tag>, never a commit: the project's forks (10-p/*)
+# are consumed at their branch tip and an external upstream at its release tag. The values come from the
+# cache variables FetchContent_Declare read. A local checkout override (FETCHCONTENT_SOURCE_DIR_<NAME>, or an
+# engine-specific <LIB>_SOURCE_DIR) is recorded as `local:<path>`.
 #
 #   ufront_artifact_dep(<list-var> <label> <fetchcontent-name> <repo> <ref> [<local-source-dir>])
 #     appends "--dep-<label>=<repo>@<ref>" (or "--dep-<label>=local:<dir>") to <list-var>, the argument
-#     form Unreal/cmake/emit-artifact-meta.mjs takes.
+#     form cmake/emit-artifact-meta.mjs takes.
 #
-# FetchContent re-fetches a branch ref on every configure (FETCHCONTENT_UPDATES_DISCONNECTED is OFF by
-# default), never on a plain `cmake --build`.
+# FetchContent re-fetches a branch ref on every configure (FETCHCONTENT_UPDATES_DISCONNECTED is OFF) and never
+# on a plain `cmake --build`, so only a configure takes the branch tip.
 function(ufront_artifact_dep out label fcname repo ref)
   string(TOUPPER "${fcname}" _u)
   set(_local "${FETCHCONTENT_SOURCE_DIR_${_u}}")

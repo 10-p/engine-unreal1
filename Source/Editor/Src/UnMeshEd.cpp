@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnMeshEd.cpp: Unreal editor mesh code
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -43,22 +43,22 @@ struct FJSMeshTri
 	BYTE		Flags;			// Unreal mesh flags (currently unused).
 };
 
-// Flags associated with a mesh triangle.
+// Byte describing effects for a mesh triangle.
 enum EJSMeshTriType
 {
-	// Triangle types.
-	MTT_Normal				= 0,	// Normal.
+	// Triangle types. Pick ONE AND ONLY ONE of these.
+	MTT_Normal				= 0,	// Normal one-sided.
 	MTT_NormalTwoSided      = 1,    // Normal but two-sided.
-	MTT_Translucent			= 2,	// Translucent.
-	MTT_Masked				= 3,	// Masked.
-	MTT_Modulate			= 4,	// Modulation blended.
-	MTT_Placeholder			= 8,	// Placeholder triangle for positioning weapon.
+	MTT_Translucent			= 2,	// Translucent two-sided.
+	MTT_Masked				= 3,	// Masked two-sided.
+	MTT_Modulate			= 4,	// Modulation blended two-sided.
+	MTT_Placeholder			= 8,	// Placeholder triangle for positioning weapon. Invisible.
 
-	// Bit flags.
+	// Bit flags. Add any of these you want.
 	MTT_Unlit				= 16,	// Full brightness, no lighting.
-	MTT_Flat				= 32,	// Flat surface.
+	MTT_Flat				= 32,	// Flat surface, don't do bMeshCurvy thing.
 	MTT_Environment			= 64,	// Environment mapped.
-	MTT_NoSmooth			= 128,	// No bilinear filtering.
+	MTT_NoSmooth			= 128,	// No bilinear filtering on this poly's texture.
 };
 
 /*-----------------------------------------------------------------------------
@@ -66,13 +66,15 @@ enum EJSMeshTriType
 -----------------------------------------------------------------------------*/
 
 // Mesh sorting function.
-INT Compare( const FMeshTri& A, const FMeshTri& B )
+static QSORT_RETURN CDECL CompareTris( const FMeshTri* A, const FMeshTri* B )
 {
-	if     ( A.TextureIndex > B.TextureIndex ) return 1;
-	else if( A.TextureIndex < B.TextureIndex ) return -1;
-	else if( A.PolyFlags    > B.PolyFlags    ) return 1;
-	else if( A.PolyFlags    < B.PolyFlags    ) return -1;
-	else                                       return 0;
+	if     ( (A->PolyFlags&PF_Translucent) > (B->PolyFlags&PF_Translucent) ) return  1;
+	else if( (A->PolyFlags&PF_Translucent) < (B->PolyFlags&PF_Translucent) ) return -1;
+	else if( A->TextureIndex               > B->TextureIndex               ) return  1;
+	else if( A->TextureIndex               < B->TextureIndex               ) return -1;
+	else if( A->PolyFlags                  > B->PolyFlags                  ) return  1;
+	else if( A->PolyFlags                  < B->PolyFlags                  ) return -1;
+	else                                                                     return  0;
 }
 
 //
@@ -81,87 +83,98 @@ INT Compare( const FMeshTri& A, const FMeshTri& B )
 //
 void UEditorEngine::meshImport
 (
-	const char* MeshName,
-	UObject*	InParent,
-	const char* AnivFname, 
-	const char* DataFname,
-	UBOOL		Unmirror,
-	UBOOL		ZeroTex
+	const TCHAR*		MeshName,
+	UObject*			InParent,
+	const TCHAR*		AnivFname, 
+	const TCHAR*		DataFname,
+	UBOOL				Unmirror,
+	UBOOL				ZeroTex,
+	INT					UnMirrorTex,
+	ULODProcessInfo*	LODInfo
 )
 {
 	guard(UEditorEngine::meshImport);
 
-	UMesh			*Mesh;
-	FILE			*AnivFile,*DataFile;
+	UMesh*			Mesh;
+	FArchive*		AnivFile;
+	FArchive*		DataFile;
 	FJSDataHeader	JSDataHdr;
 	FJSAnivHeader	JSAnivHdr;
-	int				i;
-	int				Ok = 0;
+	INT				i;
+	INT				Ok = 0;
+	INT				MaxTextureIndex = 0;
 
-	debugf( NAME_Log, "Importing %s", MeshName );
-	GSystem->BeginSlowTask( "Importing mesh", 1, 0 );
-	GSystem->StatusUpdatef( 0, 0, "%s", "Reading files" );
+	debugf( NAME_Log, TEXT("Importing %s"), MeshName );
+	GWarn->BeginSlowTask( TEXT("Importing mesh"), 1, 0 );
+	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Reading files") );
 
 	// Open James' animation vertex file and read header.
-	AnivFile = appFopen( AnivFname, "rb" );
-	if( AnivFile == NULL )
+	AnivFile = GFileManager->CreateFileReader( AnivFname, 0, GLog );
+	if( !AnivFile )
 	{
-		debugf( NAME_Log, "Error opening file %s", AnivFname );
+		debugf( NAME_Log, TEXT("Error opening file %s"), AnivFname );
 		goto Out1;
 	}
-	if( appFread( &JSAnivHdr, sizeof(FJSAnivHeader), 1, AnivFile ) !=1 )
+	AnivFile->Serialize( &JSAnivHdr, sizeof(FJSAnivHeader) );
+	if( AnivFile->IsError() )
 	{
-		debugf( NAME_Log, "Error reading %s", AnivFname );
+		debugf( NAME_Log, TEXT("Error reading %s"), AnivFname );
 		goto Out2;
 	}
 
 	// Open James' mesh data file and read header.
-	DataFile = appFopen( DataFname, "rb" );
-	if( DataFile == NULL )
+	DataFile = GFileManager->CreateFileReader( DataFname, 0, GLog );
+	if( !DataFile )
 	{
-		debugf( NAME_Log, "Error opening file %s", DataFname );
+		debugf( NAME_Log, TEXT("Error opening file %s"), DataFname );
 		goto Out2;
 	}
-	if( appFread( &JSDataHdr, sizeof( FJSDataHeader ), 1, DataFile ) !=1 )
+	DataFile->Serialize( &JSDataHdr, sizeof(FJSDataHeader) );
+	if( DataFile->IsError() )
 	{
-		debugf( NAME_Log, "Error reading %s", DataFile );
+		debugf( NAME_Log, TEXT("Error reading %s"), DataFname );
 		goto Out3;
 	}
 
-	// Allocate mesh object.
-	Mesh = new( InParent, MeshName, RF_Public|RF_Standalone )UMesh
-	(
-		JSDataHdr.NumPolys,
-		JSDataHdr.NumVertices,
-		JSAnivHdr.NumFrames
-	);
+	// Allocate mesh or lodmesh object.
+	if( !LODInfo->LevelOfDetail )
+		Mesh = new( InParent, MeshName, RF_Public|RF_Standalone )UMesh( JSDataHdr.NumPolys, JSDataHdr.NumVertices, JSAnivHdr.NumFrames );
+	else 
+		Mesh = new( InParent, MeshName, RF_Public|RF_Standalone )ULodMesh( JSDataHdr.NumPolys, JSDataHdr.NumVertices, JSAnivHdr.NumFrames );
 
 	// Display summary info.
-	debugf(NAME_Log," * Triangles  %i",Mesh->Tris.Num());
-	debugf(NAME_Log," * Vertices   %i",Mesh->FrameVerts);
-	debugf(NAME_Log," * AnimFrames %i",Mesh->AnimFrames);
-	debugf(NAME_Log," * FrameSize  %i",JSAnivHdr.FrameSize);
-	debugf(NAME_Log," * AnimSeqs   %i",Mesh->AnimSeqs.Num());
+	debugf(NAME_Log,TEXT(" * Triangles  %i"),Mesh->Tris.Num());
+	debugf(NAME_Log,TEXT(" * Vertices   %i"),Mesh->FrameVerts);
+	debugf(NAME_Log,TEXT(" * AnimFrames %i"),Mesh->AnimFrames);
+	debugf(NAME_Log,TEXT(" * FrameSize  %i"),JSAnivHdr.FrameSize);
+	debugf(NAME_Log,TEXT(" * AnimSeqs   %i"),Mesh->AnimSeqs.Num());
 
 	// Import mesh triangles.
-	debugf( NAME_Log, "Importing triangles" );
-	GSystem->StatusUpdatef( 0, 0, "%s", "Importing Triangles" );
-	appFseek( DataFile, 12, USEEK_CUR );
+	debugf( NAME_Log, TEXT("Importing triangles") );
+	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Importing Triangles") );
+	DataFile->Seek( DataFile->Tell() + 12 );
 	for( i=0; i<Mesh->Tris.Num(); i++ )
 	{
 		guard(Importing triangles);
 
 		// Load triangle.
 		FJSMeshTri Tri;
-		if( appFread( &Tri, sizeof(Tri), 1, DataFile ) != 1 )
+		DataFile->Serialize( &Tri, sizeof(Tri) );
+		if( DataFile->IsError() )
 		{
-			debugf( NAME_Log, "Error processing %s", DataFile );
+			debugf( NAME_Log, TEXT("Error processing %s"), DataFname );
 			goto Out4;
 		}
 		if( Unmirror )
 		{
 			Exchange( Tri.iVertex[1], Tri.iVertex[2] );
 			Exchange( Tri.Tex    [1], Tri.Tex    [2] );
+			if( Tri.TextureNum == UnMirrorTex )
+			{
+				Tri.Tex[0].U = 255 - Tri.Tex[0].U;
+				Tri.Tex[1].U = 255 - Tri.Tex[1].U;
+				Tri.Tex[2].U = 255 - Tri.Tex[2].U;
+			}
 		}
 		if( ZeroTex )
 		{
@@ -176,6 +189,7 @@ void UEditorEngine::meshImport
 		Mesh->Tris(i).Tex[1]		= Tri.Tex[1];
 		Mesh->Tris(i).Tex[2]		= Tri.Tex[2];
 		Mesh->Tris(i).TextureIndex	= Tri.TextureNum;
+		MaxTextureIndex = Max<INT>(MaxTextureIndex,Tri.TextureNum);
 		while( Tri.TextureNum >= Mesh->Textures.Num() )
 			Mesh->Textures.AddItem( NULL );
 
@@ -198,63 +212,88 @@ void UEditorEngine::meshImport
 		Mesh->Tris(i).PolyFlags = PolyFlags;
 
 		unguard;
-	};
+	}
 
 	// Sort triangles by texture and flags.
-	appSort( &Mesh->Tris(0), Mesh->Tris.Num() );
+	appQsort( &Mesh->Tris(0), Mesh->Tris.Num(), sizeof(Mesh->Tris(0)), (QSORT_COMPARE)CompareTris );
+
+	// Texture LOD.
+	for( i=0; i<MaxTextureIndex+1; i++ )
+	{
+		Mesh->TextureLOD.Add( 1.0 );
+		Mesh->Textures.Add( NULL );
+	}
 
 	// Import mesh vertices.
-	debugf( NAME_Log, "Importing vertices" );
-	GSystem->StatusUpdatef( 0, 0, "%s", "Importing Vertices" );
+	debugf( NAME_Log, TEXT("Importing vertices") );
+	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Importing Vertices") );
 	for( i=0; i<Mesh->AnimFrames; i++ )
 	{
 		guard(Importing animation frames);
-		FMeshVert *TempVert = &Mesh->Verts(i * Mesh->FrameVerts);
-		int BytesRead = appFread( TempVert, sizeof(FMeshVert), Mesh->FrameVerts, AnivFile );
-		if( BytesRead != Mesh->FrameVerts )
+		AnivFile->Serialize( &Mesh->Verts(i * Mesh->FrameVerts), sizeof(FMeshVert) * Mesh->FrameVerts );
+		if( AnivFile->IsError() )
 		{
-			debugf( NAME_Log, "Vertex error in mesh %s, frame %i: expecting %i verts, got %i verts", AnivFname, i, Mesh->FrameVerts, BytesRead );
-			//goto Out4;
+			debugf( NAME_Log, TEXT("Vertex error in mesh %s, frame %i: expecting %i verts"), AnivFname, i, Mesh->FrameVerts );
+			break;
 		}
 		if( Unmirror )
-			for( int j=0; j<Mesh->FrameVerts; j++ )
+			for( INT j=0; j<Mesh->FrameVerts; j++ )
 				Mesh->Verts(i * Mesh->FrameVerts + j).X *= -1;
-		appFseek( AnivFile, JSAnivHdr.FrameSize - Mesh->FrameVerts * sizeof(FMeshVert), USEEK_CUR );
+		AnivFile->Seek( AnivFile->Tell() + JSAnivHdr.FrameSize - Mesh->FrameVerts * sizeof(FMeshVert) );
 		unguard;
 	}
 
 	// Build list of triangles per vertex.
-	GSystem->StatusUpdatef( i, Mesh->FrameVerts, "%s", "Linking mesh" );
-	for( i=0; i<Mesh->FrameVerts; i++ )
+	if( !LODInfo->LevelOfDetail )
 	{
-		guard(Importing vertices);
-		
-		Mesh->Connects(i).NumVertTriangles = 0;
-		Mesh->Connects(i).TriangleListOffset = Mesh->VertLinks.Num();
-		for( int j=0; j<Mesh->Tris.Num(); j++ )
+		GWarn->StatusUpdatef( i, Mesh->FrameVerts, TEXT("%s"), TEXT("Linking mesh") );
+		for( i=0; i<Mesh->FrameVerts; i++ )
 		{
-			for( int k=0; k<3; k++ )
+			guard(ImportingVertices);
+			Mesh->Connects(i).NumVertTriangles = 0;
+			Mesh->Connects(i).TriangleListOffset = Mesh->VertLinks.Num();
+			for( INT j=0; j<Mesh->Tris.Num(); j++ )
 			{
-				if( Mesh->Tris(j).iVertex[k] == i )
+				for( INT k=0; k<3; k++ )
 				{
-					Mesh->VertLinks.AddItem(j);
-					Mesh->Connects(i).NumVertTriangles++;
+					if( Mesh->Tris(j).iVertex[k] == i )
+					{
+						Mesh->VertLinks.AddItem(j);
+						Mesh->Connects(i).NumVertTriangles++;
+					}
 				}
 			}
+			unguard;
 		}
-		unguard;
+		debugf( NAME_Log, TEXT("Made %i links"), Mesh->VertLinks.Num() );
 	}
-	debugf( NAME_Log, "Made %i links", Mesh->VertLinks.Num() );
 
 	// Compute per-frame bounding volumes plus overall bounding volume.
 	meshBuildBounds(Mesh);
 
+	// Process for LOD. Called last; needs the mesh bounds from above.
+	if( LODInfo->LevelOfDetail )
+		meshLODProcess( (ULodMesh*)Mesh, LODInfo );
+
 	// Exit labels.
 	Ok = 1;
 	Out4: if (!Ok) {delete Mesh;}
-	Out3: appFclose( DataFile );
-	Out2: appFclose( AnivFile );
-	Out1: GSystem->EndSlowTask();
+	Out3: delete DataFile;
+	Out2: delete AnivFile;
+	Out1: GWarn->EndSlowTask();
+	unguard;
+}
+
+void UEditorEngine::meshDropFrames
+(
+	UMesh*			Mesh,
+	INT				StartFrame,
+	INT				NumFrames
+)
+{
+	guard(UEditorEngine::meshDropFrames);
+	Mesh->Verts.Remove( StartFrame*Mesh->FrameVerts, NumFrames*Mesh->FrameVerts );
+	Mesh->AnimFrames -= NumFrames;
 	unguard;
 }
 
@@ -269,7 +308,7 @@ void UEditorEngine::meshImport
 void UEditorEngine::meshBuildBounds( UMesh* Mesh )
 {
 	guard(UEditorEngine::meshBuildBounds);
-	GSystem->StatusUpdatef( 0, 0, "%s", "Bounding mesh" );
+	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Bounding mesh") );
 
 	// Bound all frames.
 	TArray<FVector> AllFrames;
@@ -282,17 +321,17 @@ void UEditorEngine::meshBuildBounds( UMesh* Mesh )
 			OneFrame .AddItem( Vertex );
 			AllFrames.AddItem( Vertex );
 		}
-		Mesh->BoundingBoxes  (i) = FBox   ( OneFrame );
-		Mesh->BoundingSpheres(i) = FSphere( OneFrame );
+		Mesh->BoundingBoxes  (i) = FBox   ( &OneFrame(0), OneFrame.Num() );
+		Mesh->BoundingSpheres(i) = FSphere( &OneFrame(0), OneFrame.Num() );
 	}
-	Mesh->BoundingBox    = FBox   ( AllFrames );
-	Mesh->BoundingSphere = FSphere( AllFrames );
+	Mesh->BoundingBox    = FBox   ( &AllFrames(0), AllFrames.Num() );
+	Mesh->BoundingSphere = FSphere( &AllFrames(0), AllFrames.Num() );
 
 	// Display bounds.
 	debugf
 	(
 		NAME_Log,
-		"BoundingBox (%f,%f,%f)-(%f,%f,%f) BoundingSphere (%f,%f,%f) %f",
+		TEXT("BoundingBox (%f,%f,%f)-(%f,%f,%f) BoundingSphere (%f,%f,%f) %f"),
 		Mesh->BoundingBox.Min.X,
 		Mesh->BoundingBox.Min.Y,
 		Mesh->BoundingBox.Min.Z,

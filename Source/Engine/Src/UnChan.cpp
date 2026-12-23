@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnChan.cpp: Unreal datachannel implementation.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -10,46 +10,69 @@
 #include "UnNet.h"
 
 /*-----------------------------------------------------------------------------
-	FChannel implementation.
+	UChannel implementation.
 -----------------------------------------------------------------------------*/
 
 //
 // Initialize the base channel.
 //
-FChannel::FChannel( INT InChType, UNetConnection* InConnection, INT InChIndex, INT InOpenedLocally )
-:	Connection		( InConnection )
-,	ChIndex			( InChIndex )
-,	OpenedLocally	( InOpenedLocally )
-,	State			( UCHAN_Open )
-,	ChType			( (EChannelType)InChType )
+UChannel::UChannel()
+{}
+void UChannel::Init( UNetConnection* InConnection, INT InChIndex, INT InOpenedLocally )
 {
-	guard(FChannel::FChannel);
-	check((DWORD)CHF_Mask>=(DWORD)UNetConnection::MAX_CHANNELS);
+	guard(UChannel::Init);
+	Connection		= InConnection;
+	ChIndex			= InChIndex;
+	OpenedLocally	= InOpenedLocally;
+	OpenPacketId	= INDEX_NONE;
+	NegotiatedVer	= InConnection->NegotiatedVer;
+	unguard;
+}
 
-	// Init incoming and outgoing buffers.
-	for( INT i=0; i<RELIABLE_BUFFER; i++ )
+//
+// Route the UObject::Destroy.
+//
+INT UChannel::RouteDestroy()
+{
+	guard(UChannel::RouteDestroy);
+	if( Connection && (Connection->GetFlags() & RF_Unreachable) )
 	{
-		OutRec[i] = NULL;
-		InRec [i] = NULL;
+		ClearFlags( RF_Destroyed );
+		if( Connection->ConditionalDestroy() )
+			return 1;
+		SetFlags( RF_Destroyed );
 	}
+	return 0;
+	unguard;
+}
+
+//
+// Set the closing flag.
+//
+void UChannel::SetClosingFlag()
+{
+	guard(UChannel::SetClosingFlag);
+	Closing = 1;
 	unguard;
 }
 
 //
 // Close the base channel.
 //
-void FChannel::Close()
+void UChannel::Close()
 {
-	guard(FChannel::Close);
-	check(ChIndex==0 || OpenedLocally);
-	check(State==UCHAN_Open);
+	guard(UChannel::Close);
 	check(Connection->Channels[ChIndex]==this);
-	if( (Connection->State==USOCK_Open || Connection->State==USOCK_Pending) && State==UCHAN_Open )
+	if
+	(	!Closing
+	&&	(Connection->State==USOCK_Open || Connection->State==USOCK_Pending) )
 	{
 		// Send a close notify, and wait for ack.
-		SendClose();
-		State     = UCHAN_Closing;
-		CloseTime = Connection->Driver->Time;
+		FOutBunch CloseBunch( this, 1 );
+		check(!CloseBunch.IsError());
+		check(CloseBunch.bClose);
+		CloseBunch.bReliable = 1;
+		SendBunch( &CloseBunch, 0 );
 	}
 	unguard;
 }
@@ -57,120 +80,100 @@ void FChannel::Close()
 //
 // Base channel destructor.
 //
-FChannel::~FChannel()
+void UChannel::Destroy()
 {
-	guard(FChannel::~FChannel);
+	guard(UChannel::Destroy);
 	check(Connection);
 	check(Connection->Channels[ChIndex]==this);
 
 	// Free any pending incoming and outgoing bunches.
-	for( INT i=0; i<RELIABLE_BUFFER; i++ )
-	{
-		if( OutRec[i] ) FreePooledBunch( OutRec[i] );
-		if( InRec [i] ) FreePooledBunch( InRec [i] );
-	}
+	for( FOutBunch* Out=OutRec, *NextOut; Out; Out=NextOut )
+		{NextOut = Out->Next; delete Out;}
+	for( FInBunch* In=InRec, *NextIn; In; In=NextIn )
+		{NextIn = In->Next; delete In;}
 
 	// Remove from connection's channel table.
+	verify(Connection->OpenChannels.RemoveItem(this)==1);
 	Connection->Channels[ChIndex] = NULL;
 	Connection                    = NULL;
 
+	Super::Destroy();
 	unguard;
 }
 
 //
 // Handle an acknowledgement on this channel.
 //
-void FChannel::ReceivedAck( _WORD Sequence )
+void UChannel::ReceivedAcks()
 {
-	guard(FChannel::ReceivedAck);
+	guard(UChannel::ReceivedAcks);
 	check(Connection->Channels[ChIndex]==this);
 
-	INT i;
-	for( i=0; i<RELIABLE_BUFFER; i++ )
-		if( OutRec[i] && OutRec[i]->Header.Sequence==Sequence )
-			break;
-	if( i<RELIABLE_BUFFER )
-	{
-		UBOOL DoClose = (OutRec[i]->Header.ChIndex & CHF_Close);
+	// Verify in sequence.
+	for( FOutBunch* Out=OutRec; Out && Out->Next; Out=Out->Next )
+		check(Out->Next->ChSequence>Out->ChSequence);
 
-		// Delete the acknowledged outgoing record.
-		FreePooledBunch( OutRec[i] );
-		OutRec[i] = NULL;
-
-		// If the outgoing packet was a close message, destroy this channel.
-		if( DoClose )
-			delete this;
-	}
-	else
+	// Release all acknowledged outgoing queued bunches.
+	UBOOL DoClose = 0;
+	while( OutRec && OutRec->ReceivedAck )
 	{
-		// Unrecognized acknowledgement.
-		debugfSlow( NAME_DevNetTraffic, "   Unexpected ack (%i/%i)", ChIndex, Sequence, Connection->LastInRetired[ChIndex] );
+		DoClose |= OutRec->bClose;
+		FOutBunch* Release = OutRec;
+		OutRec = OutRec->Next;
+		delete Release;
+		NumOutRec--;
 	}
+
+	// If a close has been acknowledged in sequence, we're done.
+	if( DoClose || (OpenTemporary && OpenAcked) )
+	{
+		check(!OutRec);
+		delete this;
+	}
+
 	unguard;
 }
 
 //
-// Received a negative acknowledgement.
+// Return the maximum amount of data that can be sent in this bunch without overflow.
 //
-void FChannel::ReceivedNak( _WORD Sequence )
+INT UChannel::MaxSendBytes()
 {
-	guard(FBunch::ReceivedNak);
-	check(Connection->Channels[ChIndex]==this);
-	INT i;
-	for( i=0; i<RELIABLE_BUFFER; i++ )
-		if( OutRec[i] && OutRec[i]->Header.Sequence==Sequence )
-			break;
-	if( i < RELIABLE_BUFFER )
-	{
-		// Resend the requested record.
-		SendRawBunch( *OutRec[i] );
-		OutTime[i] = Connection->Driver->Time;
-	}
-	else
-	{
-		// Unrecognized acknowledgement.
-		debugfSlow( NAME_DevNetTraffic, "Channel %i received unexpected nak (%i/%i)", ChIndex, Sequence, Connection->LastInRetired[ChIndex] );
-	}
-	unguard;
-}
-
-//
-// Return the maximum amount of data that can be sent in this
-// bunch without overflow.
-//
-INT FChannel::MaxSend()
-{
-	guard(FChannel::MaxSend);
-	return Max( 0, Connection->MaxPacket - Connection->OutNum - (INT)sizeof(FBunch) );
+	guard(UChannel::MaxSendBytes);
+	INT ResultBits
+	=	Connection->MaxPacket*8
+	-	(Connection->Out.GetNumBits() ? 0 : MAX_PACKET_HEADER_BITS)
+	-	Connection->Out.GetNumBits()
+	-	MAX_PACKET_TRAILER_BITS
+	-	MAX_BUNCH_HEADER_BITS;
+	return Max<INT>( 0, ResultBits/8 );
 	unguard;
 }
 
 //
 // Handle time passing on this channel.
 //
-void FChannel::Tick()
+void UChannel::Tick()
 {
-	guard(FChannel::Tick);
+	guard(UChannel::Tick);
 	check(Connection->Channels[ChIndex]==this);
-
-	// Resend any pending packets if we didn't get the appropriate acks.
-	for( INT i=0; i<RELIABLE_BUFFER; i++ )
+	if( ChIndex==0 && !OpenAcked )
 	{
-		if( OutRec[i] && Connection->Driver->Time-OutTime[i] > Connection->Driver->AckTimeout )
+		// Resend any pending packets if we didn't get the appropriate acks.
+		for( FOutBunch* Out=OutRec; Out; Out=Out->Next )
 		{
-			debugfSlow( NAME_DevNetTraffic, "Channel %i ack timeout; resending %i...", ChIndex, OutRec[i]->Header.Sequence );
-			check(OutRec[i]->Header.ChIndex&CHF_Reliable);
-			SendRawBunch( *OutRec[i] );
-			OutTime[i] = Connection->Driver->Time;
+			if( !Out->ReceivedAck )
+			{
+				FLOAT Wait = Connection->Driver->Time-Out->Time;
+				checkSlow(Wait>=0.0);
+				if( Wait>1.0 )
+				{
+					debugfSlow( NAME_DevNetTraffic, TEXT("Channel %i ack timeout; resending %i..."), ChIndex, Out->ChSequence );
+					check(Out->bReliable);
+					Connection->SendRawBunch( *Out, 0 );
+				}
+			}
 		}
-	}
-
-	// If channel is trying to close, and we've timed out waiting for an ack, 
-	// we assume the ack was lost the first time it was sent, and forcefully close the channel.
-	if( State==UCHAN_Closing && Connection->Driver->Time - CloseTime > Connection->Driver->ConnectionTimeout )
-	{
-		debugfSlow( NAME_DevNetTraffic, "Tired of waiting, closing unacked channel %i", ChIndex );
-		delete this;
 	}
 	unguard;
 }
@@ -178,467 +181,423 @@ void FChannel::Tick()
 //
 // Make sure the incoming buffer is in sequence and there are no duplicates.
 //
-void FChannel::AssertInSequenced()
+void UChannel::AssertInSequenced()
 {
-	guard(FChannel::AssertInSequenced);
-
-	// Verify that buffer contains no missing entries.
-	int i;
-	for( i=0; i<RELIABLE_BUFFER; i++ )
-		if( InRec[i]==NULL )
-			break;
-	while( ++i < RELIABLE_BUFFER )
-		check(InRec[i]==NULL);
+	guard(UChannel::AssertInSequenced);
 
 	// Verify that buffer is in order with no duplicates.
-	for( i=0; i<RELIABLE_BUFFER-1 && InRec[i] && InRec[i+1]; i++ )
+	for( FInBunch* In=InRec; In && In->Next; In=In->Next )
+		check(In->Next->ChSequence>In->ChSequence);
+
+	unguard;
+}
+
+//
+// Process a properly-sequenced bunch.
+//
+UBOOL UChannel::ReceivedSequencedBunch( FInBunch& Bunch )
+{
+	guard(UChannel::ReceivedSequencedBunch);
+
+	// Note this bunch's retirement.
+	if( Bunch.bReliable )
+		Connection->InReliable[ChIndex] = Bunch.ChSequence;
+
+	// Handle a regular bunch.
+	if( !Closing )
+		ReceivedBunch( Bunch );
+
+	// We have fully received the bunch, so process it.
+	if( Bunch.bClose )
 	{
-		check((SWORD)(InRec[i+1]->Header.Sequence - InRec[i]->Header.Sequence)!=0);
-		check((SWORD)(InRec[i+1]->Header.Sequence - InRec[i]->Header.Sequence)>0);
+		// Handle a close-notify.
+		if( InRec )
+			appErrorfSlow( TEXT("Close Anomaly %i / %i"), Bunch.ChSequence, InRec->ChSequence );
+		debugfSlow( NAME_DevNetTraffic, TEXT("      Channel %i got close-notify"), ChIndex );
+		delete this;
+		return 1;
 	}
+	return 0;
 	unguard;
 }
 
 //
 // Process a raw, possibly out-of-sequence bunch: either queue it or dispatch it.
+// The bunch is sure not to be discarded.
 //
-void FChannel::ReceivedRawBunch( FInBunch& Bunch, UBOOL bFirstTime )
+void UChannel::ReceivedRawBunch( FInBunch& Bunch )
 {
-	guard(FChannel::ReceivedRawBunch);
+	guard(UChannel::ReceivedRawBunch);
 	check(Connection->Channels[ChIndex]==this);
-
-	// If this is a duplicate of an existing bunch, or out-of-order, skip it.
-	if( (SWORD)(Bunch.Header.Sequence-Connection->LastInRcvd[ChIndex]) <= 0)
-	{
-		// Ack it to shut up the sender.
-		if( (Bunch.Header.ChIndex & CHF_Reliable) && bFirstTime )
-			Connection->SendAck( ChIndex, Bunch.Header.Sequence );
-		if( Bunch.Header.Sequence+1==Connection->LastInRcvd[ChIndex] )
-			debugfSlow( NAME_DevNetTraffic, "      Received duplicate bunch %i/%i/%i", Bunch.Header.Sequence, Connection->LastInRcvd[ChIndex], Connection->LastInRetired[ChIndex] );
-		else
-			debugfSlow( NAME_DevNetTraffic, "      Received out-of-order bunch %i/%i/%i", Bunch.Header.Sequence, Connection->LastInRcvd[ChIndex], Connection->LastInRetired[ChIndex] );
-		return;
-	}
-
-	// If this bunch has a dependency on a previous, reliable sequence that 
-	// hasn't been received, buffer it until we retire the dependency bunch.
-	UBOOL Process = 1;
 	if
-	(	Bunch.Header.PrevSequence!=SEQ_None
-	&&	Bunch.Header.PrevSequence!=Connection->LastInRetired[ChIndex] )
+	(	Bunch.bReliable
+	&&	Bunch.ChSequence!=Connection->InReliable[ChIndex]+1 )
 	{
-		// If required sequence isn't queued up, speculatively nak it 
-		// to encourage the sender to retransmit it quickly.
-		INT i;
-		for( i=0; i<RELIABLE_BUFFER; i++ )
-			if( InRec[i] && InRec[i]->Header.Sequence==Bunch.Header.PrevSequence )
-				break;
-		if( i==RELIABLE_BUFFER )
-			Connection->SendNak( ChIndex, Bunch.Header.PrevSequence );
+		// If this bunch has a dependency on a previous unreceived bunch, buffer it.
+		guard(QueueIt);
+		checkSlow(!Bunch.bOpen);
 
-		// Find or make a place for this.
-		if( InRec[RELIABLE_BUFFER-1] != NULL )
-		{
-			debugfSlow( NAME_DevNetTraffic, "      Queue full; discarding %s packet", (Bunch.Header.ChIndex&CHF_Reliable) ? "reliable" : "unreliable" );
-			return;
-		}
-		debugfSlow( NAME_DevNetTraffic, "      Queuing bunch with unreceived dependency" );
+		// Verify that UConnection::ReceivedPacket has passed us a valid bunch.
+		check(Bunch.ChSequence>Connection->InReliable[ChIndex]);
 
 		// Find the place for this item, sorted in sequence.
-		for( i=0; i<RELIABLE_BUFFER; i++ )
+		debugfSlow( NAME_DevNetTraffic, TEXT("      Queuing bunch with unreceived dependency") );
+		FInBunch** InPtr;
+		for( InPtr=&InRec; *InPtr; InPtr=&(*InPtr)->Next )
 		{
-			if( !InRec[i] )
+			if( Bunch.ChSequence==(*InPtr)->ChSequence )
 			{
-				break;
+				// Already queued.
+				return;
 			}
-			else if( Bunch.Header.Sequence == InRec[i]->Header.Sequence)
+			else if( Bunch.ChSequence<(*InPtr)->ChSequence )
 			{
-				Process = 0;
-				break;
-			}
-			else if( (SWORD)(Bunch.Header.Sequence - InRec[i]->Header.Sequence) < 0 )
-			{
+				// Stick before this one.
 				break;
 			}
 		}
+		FInBunch* New = new(TEXT("FInBunch"))FInBunch(Bunch);
+		New->Next     = *InPtr;
+		*InPtr        = New;
+		NumInRec++;
+		check(NumInRec<=RELIABLE_BUFFER);
+		AssertInSequenced();
+		unguard;
+	}
+	else
+	{
+		// Receive it in sequence.
+		guard(Direct);
+		UBOOL Deleted = ReceivedSequencedBunch( Bunch );
+		if( Deleted )
+			return;
+		unguard;
 
-		// There was space, so queue it.
-		if( Process )
+		// Dispatch any waiting bunches.
+		guard(ReleaseQueued);
+		while( InRec )
 		{
-			for( INT j=RELIABLE_BUFFER-1; j>i; j-- )
-				InRec[j] = InRec[j-1];
-			InRec[i] = Bunch.DuplicateBunch();
+			if( InRec->ChSequence!=Connection->InReliable[ChIndex]+1 )
+				break;
+			debugfSlow( NAME_DevNetTraffic, TEXT("      Unleashing queued bunch") );
+			FInBunch* Release = InRec;
+			InRec = InRec->Next;
+			NumInRec--;
+			UBOOL Deleted = ReceivedSequencedBunch( *Release );
+			delete Release;
+			if( Deleted )
+				return;
 			AssertInSequenced();
 		}
-		Process = 0;
+		unguard;
 	}
-
-	// If reliable, or we're a client, ack it.
-	if( bFirstTime )
-		if( (Bunch.Header.ChIndex & CHF_Reliable) || Connection->Driver->ServerConnection )
-			Connection->SendAck( ChIndex, Bunch.Header.Sequence );
-
-	// Process incoming.
-	if( Process )
-	{
-		// If reliable, note this packet's retirement.
-		Connection->LastInRcvd[ChIndex] = Bunch.Header.Sequence;
-		if( Bunch.Header.ChIndex & CHF_Reliable )
-			Connection->LastInRetired[ChIndex] = Bunch.Header.Sequence;
-
-		// We have fully received the bunch, so process it.
-		if( Bunch.Header.ChIndex & CHF_Close )
-		{
-			// Handle a close-notify.
-			if( !OpenedLocally || ChIndex==0 )
-			{
-				debugfSlow( NAME_DevNetTraffic, "      Channel %i got close-notify", ChIndex );
-				delete this;
-			}
-			else debugf( NAME_DevNet, "      Owned channel %i got unexpected close-notify", ChIndex );
-		}
-		else
-		{
-			// Handle a regular bunch.
-			if( State == UCHAN_Open )
-				ReceivedBunch( Bunch );
-
-			// If there are any queued-up dependencies ready to release, unleash them in-order now.
-			if( InRec[0] && InRec[0]->Header.PrevSequence==Connection->LastInRetired[ChIndex] )
-			{
-				debugfSlow( NAME_DevNetTraffic, "      Unleashing queued bunches" );
-				FInBunch* Bunch = InRec[0];
-				for( INT i=1; i<RELIABLE_BUFFER; i++ )
-					InRec[i-1] = InRec[i];
-				InRec[RELIABLE_BUFFER-1] = NULL;
-				AssertInSequenced();
-				ReceivedRawBunch( *Bunch, 0 );
-				FreePooledBunch( Bunch );
-			}
-		}
-	}
-	unguard;
-}
-
-//
-// Send a close notification.
-//
-void FChannel::SendClose()
-{
-	guard(FChannel::SendClose);
-
-	FOutBunch CloseBunch( this, 1 );
-	check(!CloseBunch.Overflowed);
-	CloseBunch.Header.ChIndex |= (CHF_Reliable | CHF_Close);
-	SendBunch( CloseBunch, 0 );
-
-	unguard;
-}
-
-//
-// Send a raw bunch.
-//
-void FChannel::SendRawBunch( FOutBunch& Bunch )
-{
-	guard(FChannel::SendRawBunch);
-	check(Connection->Channels[ChIndex]==this);
-
-	// Handle overflow if this data doesn't fit in the connection's packet.
-	if( Connection->OutNum + Bunch.Header.GetTotalSize() > Connection->MaxPacket )
-	{
-		Connection->FlushNet();
-		if( Connection->OutNum + Bunch.Header.GetTotalSize() > Connection->MaxPacket )
-			appErrorf( "Bunch size overflowed: %i+%i>%i", Bunch.Header.GetTotalSize(), Connection->OutNum, Connection->MaxPacket );
-	}
-
-	// Remember position.
-	Connection->SentBunchStart = Connection->OutNum;
-
-	// Copy header.
-	appMemcpy( Connection->OutData+Connection->OutNum, &Bunch.Header, sizeof(FBunch) );
-	Connection->OutNum += sizeof(FBunch);
-
-	// Copy data.
-	appMemcpy( Connection->OutData+Connection->OutNum, Bunch.Data, Bunch.Header.DataSize);
-	Connection->OutNum += Bunch.Header.DataSize;
-
-	// If absolutely filled now, flush so that MaxSend() never returns zero.
-	check(Connection->OutNum<=Connection->MaxPacket);
-	if( Connection->OutNum == Connection->MaxPacket )
-		Connection->FlushNet();
-
 	unguard;
 }
 
 //
 // Send a bunch if it's not overflowed, and queue it if it's reliable.
 //
-UBOOL FChannel::SendBunch( FOutBunch& Bunch, UBOOL Merge )
+INT UChannel::SendBunch( FOutBunch* Bunch, UBOOL Merge )
 {
-	guard(FChannel::SendBunch);
-	check(State==UCHAN_Open);
+	guard(UChannel::SendBunch);
+	check(!Closing);
 	check(Connection->Channels[ChIndex]==this);
-	//debugf( "Channel %i: Sending bunch", ChIndex );
+	check(!Bunch->IsError());
 
-	// If overflowed, skip.
-	if( Bunch.Overflowed )
+	// Set bunch flags.
+	if( OpenPacketId==INDEX_NONE && OpenedLocally )
 	{
-		// big problem if reliable!!
-		debugf( NAME_DevNet, "Discarding overflowed bunch" );
-		return 0;
+		Bunch->bOpen = 1;
+		OpenTemporary = !Bunch->bReliable;
 	}
 
+	// If channel was opened temporarily, we are never allowed to send reliable packets on it.
+	if( OpenTemporary )
+		check(!Bunch->bReliable);
+
 	// Contemplate merging.
-	INT BunchIndex = INDEX_NONE;
+	FOutBunch* OutBunch = NULL;
 	if
 	(	Merge
-	&&	Connection->LastBunchEnd
-	&&	Connection->LastBunchEnd==Connection->OutNum 
-	&&	Connection->OutNum+Bunch.Header.DataSize<=UNetConnection::MAX_PACKET_SIZE )
+	&&	Connection->LastOut.ChIndex==Bunch->ChIndex
+	&&	Connection->AllowMerge
+	&&	Connection->LastEnd.GetNumBits()
+	&&	Connection->LastEnd.GetNumBits()==Connection->Out.GetNumBits()
+	&&	Connection->Out.GetNumBytes()+Bunch->GetNumBytes()+(MAX_BUNCH_HEADER_BITS+MAX_PACKET_TRAILER_BITS+7)/8<=Connection->MaxPacket )
 	{
-		FBunch* OldHeader = (FBunch*)(Connection->OutData+Connection->LastBunchStart);
-		if( (OldHeader->ChIndex&CHF_Mask)==(ChIndex&CHF_Mask) )
-		{
-			// Remove previously sent data from queue and add it into new bunch.
-			appMemmove( Bunch.Data + OldHeader->DataSize, Bunch.Data, Bunch.Header.DataSize );
-			appMemcpy( Bunch.Data, OldHeader+1, OldHeader->DataSize );
-			Bunch.Header.Sequence     = OldHeader->Sequence;
-			Bunch.Header.PrevSequence = OldHeader->PrevSequence;
-			Bunch.Header.DataSize    += OldHeader->DataSize;
-			if( OldHeader->ChIndex & CHF_Reliable )
-			{
-				Bunch.Header.ChIndex |= CHF_Reliable;
-				BunchIndex = Connection->LastOutIndex;
-				check(OutRec[BunchIndex]);
-			}
-			check(Connection->OutNum>Connection->LastBunchStart);
-			Connection->OutNum = Connection->LastBunchStart;
-		}
-		else Merge=0;
+		// Merge.
+		check(!Connection->LastOut.IsError());
+		Connection->LastOut.SerializeBits( Bunch->GetData(), Bunch->GetNumBits() );
+		Connection->LastOut.bReliable |= Bunch->bReliable;
+		Connection->LastOut.bOpen     |= Bunch->bOpen;
+		Connection->LastOut.bClose    |= Bunch->bClose;
+		OutBunch                       = Connection->LastOutBunch;
+		Bunch                          = &Connection->LastOut;
+		check(!Bunch->IsError());
+		Connection->LastStart.Pop( Connection->Out );
+		Connection->OutBunAcc--;
 	}
 	else Merge=0;
 
 	// Find outgoing bunch index.
-	if( Bunch.Header.ChIndex & CHF_Reliable )
+	if( Bunch->bReliable )
 	{
 		// Find spot, which was guaranteed available by FOutBunch constructor.
-		if( BunchIndex==INDEX_NONE )
-			BunchIndex = ReserveOutgoingIndex( (Bunch.Header.ChIndex&CHF_Close)!=0 );
-		check(BunchIndex!=INDEX_NONE);
-
-		// Save a copy of the reliable bunch in case it must be resent.
-		OutTime[BunchIndex] = Connection->Driver->Time;
-		INT Size = sizeof(FOutBunch) + Bunch.Header.DataSize - sizeof(Bunch.Data);
-		check(Size<=sizeof(FOutBunch));
-		if( !OutRec[BunchIndex] )
-			OutRec[BunchIndex] = (FOutBunch*)AllocPooledBunch();
-		appMemcpy( OutRec[BunchIndex], &Bunch, Size );
+		if( OutBunch==NULL )
+		{
+			check(NumOutRec<RELIABLE_BUFFER-1+Bunch->bClose);
+			Bunch->Next	= NULL;
+			Bunch->ChSequence = ++Connection->OutReliable[ChIndex];
+			NumOutRec++;
+			OutBunch = new(TEXT("FOutBunch"))FOutBunch(*Bunch);
+			FOutBunch** OutLink;
+			for( OutLink=&OutRec; *OutLink; OutLink=&(*OutLink)->Next );
+			*OutLink = OutBunch;
+		}
+		else
+		{
+			Bunch->Next = OutBunch->Next;
+			*OutBunch = *Bunch;
+		}
+		Connection->LastOutBunch = OutBunch;
+	}
+	else
+	{
+		OutBunch = Bunch;
+		Connection->LastOutBunch = NULL;//warning: Complex code, don't mess with this!
 	}
 
 	// Send the raw bunch.
-	SendRawBunch( Bunch );
+	OutBunch->ReceivedAck = 0;
+	INT PacketId = Connection->SendRawBunch( *OutBunch, 1 );
+	if( OpenPacketId==INDEX_NONE && OpenedLocally )
+		OpenPacketId = PacketId;
+	if( OutBunch->bClose )
+		SetClosingFlag();
 
 	// Update channel sequence count.
-	if( Bunch.Header.ChIndex & CHF_Reliable )
-		Connection->OutReliable[ChIndex] = Bunch.Header.Sequence;
-	if( !Merge )
-		if( ++Connection->OutSequence[ChIndex] < SEQ_First )
-			Connection->OutSequence[ChIndex] = SEQ_First;
-	Connection->LastBunchStart = Connection->SentBunchStart;
-	Connection->LastBunchEnd   = Connection->OutNum;
-	Connection->LastOutIndex   = BunchIndex;
+	Connection->LastOut = *OutBunch;
+	Connection->LastEnd	= FBitWriterMark(Connection->Out);
 
-	return 1;
+	return PacketId;
 	unguard;
 }
 
 //
 // Describe the channel.
 //
-char* FChannel::Describe( char* String256 )
+FString UChannel::Describe()
 {
-	guard(FChannel::Describe);
-	appSprintf
-	(
-		String256,
-		"State=%s",
-		State==UCHAN_Open ? "open" : State==UCHAN_Closing ? "closing" : "closed"
-	);
-	return String256;
+	guard(UChannel::Describe);
+	return FString(TEXT("State=")) + (Closing ? TEXT("closing") : TEXT("open") );
 	unguard;
-}
-
-//
-// Reserve an outgoing index on this channel.
-//
-INT FChannel::ReserveOutgoingIndex( UBOOL bClose )
-{
-	guardSlow(FChannel::ReserveOutgoingIndex);
-
-	// Always save one bunch for the close-notification.
-	INT MaxBunch = bClose ? RELIABLE_BUFFER : RELIABLE_BUFFER-1;
-
-	// If bunch buffer is full, can't allocate a bunch.
-	for( INT BunchIndex=0; BunchIndex<MaxBunch; BunchIndex++ )
-		if( OutRec[BunchIndex] == NULL )
-			return BunchIndex;
-
-	return INDEX_NONE;
-	unguardSlow;
 }
 
 //
 // Return whether this channel is ready for sending.
 //
-UBOOL FChannel::IsNetReady( UBOOL Saturate )
+INT UChannel::IsNetReady( UBOOL Saturate )
 {
-	guard(FChannel::IsNetReady);
+	guard(UChannel::IsNetReady);
 
 	// If saturation allowed, ignore queued byte count.
-	if( Saturate )
-		Connection->QueuedBytes = 0;
-
-	// If connection is saturated and we don't want saturation, we're not ready.
-	if( !Connection->IsNetReady() )
+	if( NumOutRec>=RELIABLE_BUFFER-1 )
 		return 0;
-
-	// Ready if there's space available.
-	for( INT BunchIndex=0; BunchIndex<RELIABLE_BUFFER-1; BunchIndex++ )
-		if( OutRec[BunchIndex] == NULL )
-			return 1;
-
-	// Not ready.
-	return 0;
+	return Connection->IsNetReady( Saturate );
 
 	unguard;
 }
 
+//
+// Returns whether the specified channel type exists.
+//
+UBOOL UChannel::IsKnownChannelType( INT Type )
+{
+	guard(UChannel::IsKnownChannelType);
+	return Type>=0 && Type<CHTYPE_MAX && ChannelClasses[Type];
+	unguard;
+}
+
+//
+// Negative acknowledgement processing.
+//
+void UChannel::ReceivedNak( INT NakPacketId )
+{
+	guard(UChannel::ReceivedNak);
+	for( FOutBunch* Out=OutRec; Out; Out=Out->Next )
+	{
+		// Retransmit reliable bunches in the lost packet.
+		if( Out->PacketId==NakPacketId && !Out->ReceivedAck )
+		{
+			check(Out->bReliable);
+			debugfSlow( NAME_DevNetTraffic, TEXT("      Channel %i nak; resending %i..."), Out->ChIndex, Out->ChSequence );
+			Connection->SendRawBunch( *Out, 0 );
+		}
+	}
+	unguard;
+}
+
+// UChannel statics.
+UClass* UChannel::ChannelClasses[CHTYPE_MAX]={0,0,0,0,0,0,0,0};
+IMPLEMENT_CLASS(UChannel)
+
 /*-----------------------------------------------------------------------------
-	FControlChannel implementation.
+	UControlChannel implementation.
 -----------------------------------------------------------------------------*/
 
 //
 // Initialize the text channel.
 //
-FControlChannel::FControlChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally )
-:	FChannel( ChannelType, InConnection, InChannelIndex, InOpenedLocally )
+UControlChannel::UControlChannel()
+{}
+void UControlChannel::Init( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally )
 {
-	guard(FControlChannel::FControlChannel);
+	guard(UControlChannel::UControlChannel);
+	Super::Init( InConnection, InChannelIndex, InOpenedLocally );
 	unguard;
 }
 
 //
-// FControlChannel destructor. 
+// UControlChannel destructor. 
 //
-FControlChannel::~FControlChannel()
+void UControlChannel::Destroy()
 {
-	guard(FControlChannel::~FControlChannel);
+	guard(UControlChannel::Destroy);
 	check(Connection);
+	if( RouteDestroy() )
+		return;
 	check(Connection->Channels[ChIndex]==this);
 
+	Super::Destroy();
 	unguard;
 }
 
 //
 // Handle an incoming bunch.
 //
-void FControlChannel::ReceivedBunch( FInBunch& Bunch )
+void UControlChannel::ReceivedBunch( FInBunch& Bunch )
 {
-	guard(FControlChannel::ReceivedBunch);
-	check(State==UCHAN_Open);
+	guard(UControlChannel::ReceivedBunch);
+	check(!Closing);
 	for( ; ; )
 	{
-		char Text[UNetConnection::MAX_PACKET_SIZE];
-		Bunch.String( Text, sizeof(Text) );
-		if( Bunch.Overflowed )
+		FString Text;
+		Bunch << Text;
+		if( Bunch.IsError() )
 			break;
-		Connection->Driver->Notify->NotifyReceivedText( Connection, Text );
+		Connection->Driver->Notify->NotifyReceivedText( Connection, *Text );
 	}
 	unguard;
 }
 
 //
-// Text channel FOutputDevice interface.
+// Text channel FArchive interface.
 //
-void FControlChannel::WriteBinary( const void* Data, int Length, EName MsgType )
+void UControlChannel::Serialize( const TCHAR* Data, EName MsgType )
 {
-	guard(FControlChannel::WriteBinary);
+	guard(UControlChannel::Serialize);
 
-	// Delivery is not guaranteed because NewBunch may fail.!!
-	FOutBunch Bunch( this );
-	Bunch.Header.ChIndex |= CHF_Reliable;
-	if( !Bunch.Overflowed )
+	// Delivery is not guaranteed because NewBunch may fail.
+	FOutBunch Bunch( this, 0 );
+	Bunch.bReliable = 1;
+	FString Text=Data;
+	Bunch << Text;
+	if( !Bunch.IsError() )
 	{
-		Bunch.String( (char*)Data, UNetConnection::MAX_PACKET_SIZE );
-		SendBunch( Bunch, 1 );
+		SendBunch( &Bunch, 1 );
 	}
-	else debugf( NAME_DevNet, "Control channel bunch overflowed" );//!!
+	else
+	{
+		debugf( NAME_DevNet, TEXT("Control channel bunch overflowed") );
+		//!!should signal error somehow
+	}
 	unguard;
 }
 
 //
 // Describe the text channel.
 //
-char* FControlChannel::Describe( char* String256 )
+FString UControlChannel::Describe()
 {
-	guard(FControlChannel::Describe);
-	char Extra256[256];
-	appSprintf
-	(
-		String256,
-		"Text %s",
-		FChannel::Describe(Extra256)
-	);
-	return String256;
+	guard(UControlChannel::Describe);
+	return FString(TEXT("Text ")) + UChannel::Describe();
 	unguard;
 }
 
-IMPLEMENT_CHTYPE(FControlChannel);
+IMPLEMENT_CLASS(UControlChannel);
 
 /*-----------------------------------------------------------------------------
-	FActorChannel.
+	UActorChannel.
 -----------------------------------------------------------------------------*/
 
 //
 // Initialize this actor channel.
 //
-FActorChannel::FActorChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally )
-:	FChannel		( ChannelType, InConnection, InChannelIndex, InOpenedLocally )
-,	Level			( Connection->Driver->Notify->NotifyGetLevel() )
-,	Actor			( NULL )
-,	Recent			( NULL )
-,	RelevantTime	( Connection->Driver->Time )
-,	LastUpdateTime	( Connection->Driver->Time - Connection->Driver->SpawnPrioritySeconds )
+UActorChannel::UActorChannel()
+{}
+void UActorChannel::Init( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally )
 {
-	guard(FActorChannel::FActorChannel);
+	guard(UActorChannel::UActorChannel);
+	Super::Init( InConnection, InChannelIndex, InOpenedLocally );
+	Level			= Connection->Driver->Notify->NotifyGetLevel();
+	RelevantTime	= Connection->Driver->Time;
+	LastUpdateTime	= Connection->Driver->Time - Connection->Driver->SpawnPrioritySeconds;
+	unguard;
+}
+
+//
+// Set the closing flag.
+//
+void UActorChannel::SetClosingFlag()
+{
+	guard(UActorChannel::SetClosingFlag);
+	if( Actor )
+		Connection->ActorChannels.Remove( Actor );
+	UChannel::SetClosingFlag();
 	unguard;
 }
 
 //
 // Close it.
 //
-void FActorChannel::Close()
+void UActorChannel::Close()
 {
-	guard(FActorChannel::Close);
+	guard(UActorChannel::Close);
+	UChannel::Close();
 	Actor = NULL;
-	FChannel::Close();
+	unguard;
+}
+
+//
+// Time passes...
+//
+void UActorChannel::Tick()
+{
+	guard(UActorChannel::Tick);
+	UChannel::Tick();
 	unguard;
 }
 
 //
 // Actor channel destructor.
 //
-FActorChannel::~FActorChannel()
+void UActorChannel::Destroy()
 {
-	guard(FActorChannel::~FActorChannel);
+	guard(UActorChannel::Destroy);
 	check(Connection);
+	if( RouteDestroy() )
+		return;
 	check(Connection->Channels[ChIndex]==this);
 
-	// Free the cached version of the actor.
-	guard(FreeRecent);
-	if( Recent )
-		appFree( Recent );
-	unguard;
+	// Remove from hash and stuff.
+	SetClosingFlag();
+
+	// Destroy Recent properties.
+	if( Recent.Num() )
+	{
+		check(ActorClass);
+		UObject::ExitProperties( &Recent(0), ActorClass );
+	}
 
 	// If we're the client, destroy this actor.
 	guard(DestroyChannelActor);
@@ -651,10 +610,79 @@ FActorChannel::~FActorChannel()
 		check(Connection->IsValid());
 		check(Connection->Driver);
 		check(Connection->Driver->IsValid());
-		if( Actor )
-			Actor->XLevel->DestroyActor( Actor, 1 );
+		if( Actor && !Actor->bNetTemporary )
+			Actor->GetLevel()->DestroyActor( Actor, 1 );
+	}
+	else if( Actor && !OpenAcked )
+	{
+		// Resend temporary actors if nak'd.
+		Connection->SentTemporaries.RemoveItem( Actor );
 	}
 	unguard;
+
+	Super::Destroy();
+	unguard;
+}
+
+//
+// Negative acknowledgements.
+//
+void UActorChannel::ReceivedNak( INT NakPacketId )
+{
+	guard(UActorChannel::ReceivedNak);
+	UChannel::ReceivedNak(NakPacketId);
+	if( ActorClass )
+		for( INT i=Retirement.Num()-1; i>=0; i-- )
+			if( Retirement(i).OutPacketId==NakPacketId && !Retirement(i).Reliable )
+				Dirty.AddUniqueItem(i);
+	unguard;
+}
+
+//
+// Allocate replication tables for the actor channel.
+//
+void UActorChannel::SetChannelActor( AActor* InActor )
+{
+	guard(UActorChannel::SetChannelActor);
+	check(!Closing);
+	check(Actor==NULL);
+
+	// Set stuff.
+	Actor                      = InActor;
+	ActorClass                 = Actor->GetClass();
+	FClassNetCache* ClassCache = Connection->PackageMap->GetClassNetCache( ActorClass );
+
+	// Add to map.
+	Connection->ActorChannels.Set( Actor, this );
+
+	// Allocate replication condition evaluation cache.
+	RepEval.AddZeroed( ClassCache->GetRepConditionCount() );
+
+	// Init recent properties.
+	if( !InActor->bNetTemporary )
+	{
+		// Allocate recent property list.
+		INT Size = ActorClass->Defaults.Num();
+		Recent.Add( Size );
+		UObject::InitProperties( &Recent(0), Size, ActorClass, NULL, 0 );
+
+		// Init config properties, to force replicate them.
+		for( UProperty* It=ActorClass->ConfigLink; It; It=It->ConfigLinkNext )
+		{
+			if( It->PropertyFlags & CPF_NeedCtorLink )
+				It->DestroyValue( &Recent(It->Offset) );
+			UBoolProperty* BoolProperty = Cast<UBoolProperty>(It);
+			if( !BoolProperty )
+				appMemzero( &Recent(It->Offset), It->GetSize() );
+			else
+				*(DWORD*)&Recent(It->Offset) &= ~BoolProperty->BitMask;
+		}
+	}
+
+	// Allocate retirement list.
+	Retirement.Empty( ActorClass->ClassReps.Num() );
+	while( Retirement.Num()<ActorClass->ClassReps.Num() )
+		new(Retirement)FPropertyRetirement;
 
 	unguard;
 }
@@ -662,41 +690,60 @@ FActorChannel::~FActorChannel()
 //
 // Handle receiving a bunch of data on this actor channel.
 //
-void FActorChannel::ReceivedBunch( FInBunch& Bunch )
+void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 {
-	guard(FActorChannel::ReceivedBunch);
-	check(State==UCHAN_Open);
+	guard(UActorChannel::ReceivedBunch);
+	check(!Closing);
+
+	// A bad actor bunch is not fatal: it is logged, the channel is marked Broken and ignores everything it
+	// receives afterwards (as the retail v436 engine does).
+	if( Broken )
+		return;
 
 	// Initialize client if first time through.
-	if( Actor == NULL )
+	FClassNetCache* ClassCache = NULL;
+	if( Actor==NULL )
 	{
 		guard(InitialClientActor);
+		if( !Bunch.bOpen )
+		{
+			GWarn->Logf(TEXT("New actor channel received non-open packet: %i/%i/%i"),Bunch.bOpen,Bunch.bClose,Bunch.bReliable);
+			Broken = 1;
+			return;
+		}
 
 		// Read class.
 		UObject* Object;
 		Bunch << Object;
-		Actor = Cast<AActor>( Object );
-		if( Actor==NULL )
+		AActor* InActor = Cast<AActor>( Object );
+		if( InActor==NULL )
 		{
 			// Transient actor.
 			UClass* ActorClass = Cast<UClass>( Object );
-#if CHECK_ALL
+			if( !ActorClass || !ActorClass->IsChildOf(AActor::StaticClass()) )
+			{
+				GWarn->Logf(TEXT("Received invalid actor class"));
+				Broken = 1;
+				return;
+			}
 			check(ActorClass);
-			check(ActorClass->IsChildOf(AActor::StaticClass));
-#endif
+			check(ActorClass->IsChildOf(AActor::StaticClass()));
 			FVector Location;
 			Bunch << Location;
-			Actor = Level->SpawnActor( ActorClass, NAME_None, NULL, NULL, Location, FRotator(0,0,0), NULL, 1, 1, 1 );
-#if CHECK_ALL
-			check(Actor);
-			check(Actor->Role<ROLE_Authority);
-			check(Actor->RemoteRole==ROLE_Authority);
-#endif
+			InActor = Level->SpawnActor( ActorClass, NAME_None, NULL, NULL, Location, FRotator(0,0,0), NULL, 1, 1 );
+			if( !InActor )
+			{
+				GWarn->Logf(TEXT("Actor not spawned for new channel"));
+				Broken = 1;
+				return;
+			}
 		}
-		debugfSlow( NAME_DevNetTraffic, "      Net spawn %s:", Actor->GetFullName() );
+		debugfSlow( NAME_DevNetTraffic, TEXT("      Spawn %s:"), InActor->GetFullName() );
+		SetChannelActor( InActor );
 		unguard;
 	}
-	debugfSlow( NAME_DevNetTraffic, "      Actor %s:", Actor->GetFullName() );
+	else debugfSlow( NAME_DevNetTraffic, TEXT("      Actor %s:"), Actor->GetFullName() );
+	ClassCache = Connection->PackageMap->GetClassNetCache(ActorClass);
 
 	// Owned by connection's player?
 	guard(SetNetMode);
@@ -705,10 +752,10 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 	UPlayer* Player = Top ? Top->Player : NULL;
 
 	// Set quickie replication variables.
-	if( Level->NetDriver->ServerConnection )
+	if( Connection->Driver->ServerConnection )
 	{
 		// We are the client.
-		if( Player && Player->IsA( UViewport::StaticClass ) )
+		if( Player && Player->IsA( UViewport::StaticClass() ) )
 			Actor->bNetOwner = 1;
 	}
 	else
@@ -721,287 +768,224 @@ void FActorChannel::ReceivedBunch( FInBunch& Bunch )
 
 	// Handle the data stream.
 	guard(HandleStream);
-	FName PropertyName;
-	Bunch << PropertyName;
-	while( !Bunch.Overflowed )
+	INT             RepIndex   = Bunch.ReadInt( ClassCache->GetMaxIndex() );
+	FFieldNetCache* FieldCache = Bunch.IsError() ? NULL : ClassCache->GetFromIndex( RepIndex );
+	while( FieldCache )
 	{
-		// Save key properties.
-		FVector   SavedLocation = Actor->Location;
-		FRotator  SavedRotation = Actor->Rotation;
-		AActor*   SavedBase     = Actor->Base;
-		DWORD     OldCollision  = Actor->bCollideActors;
-		FLOAT	  OldRadius		= Actor->CollisionRadius;
-		FLOAT     OldHeight     = Actor->CollisionHeight;
-		FPlane    OldSimAnim    = Actor->SimAnim;
+		// Save current properties.
+		//debugf(TEXT("Rep %s: %i"),FieldCache->Field->GetFullName(),RepIndex);
+		Actor->PreNetReceive();
 
-		// Receive properties.
+		// Receive properties from the net.
 		guard(Properties);
-		while( !Bunch.Overflowed )
+		UProperty* It;
+		while( FieldCache && (It=Cast<UProperty>(FieldCache->Field))!=NULL )
 		{
-			if( PropertyName == NAME_Role )
-				PropertyName = NAME_RemoteRole;
-			else if( PropertyName == NAME_RemoteRole )
-				PropertyName = NAME_Role;
-			FRepLink* Link=NULL;
-			for( UClass* RepClass=Actor->GetClass(); RepClass && !Link; RepClass=RepClass->GetSuperClass() )
-				for( Link=RepClass->Reps; Link; Link=Link->Next )
-					if( Link->Property->GetFName() == PropertyName )
-						break;
-			if( !Link )
-				break;
-			UProperty* It = Link->Property;
-			if( !Level->NetDriver->ServerConnection && It->RepOffset!=MAXWORD )
+			// Receive array index.
+			BYTE Element=0;
+			if( It->ArrayDim != 1 )
+				Bunch << Element;
+
+			// Pointer to destiation.
+			BYTE* DestActor  = (BYTE*)Actor;
+			BYTE* DestRecent = Recent.Num() ? &Recent(0) : NULL;
+
+			// Server, see if UnrealScript replication condition is met.
+			if( !Connection->Driver->ServerConnection )
 			{
-				// See if UnrealScript replication condition is met.
 				guard(EvalPropertyCondition);
 				Exchange(Actor->Role,Actor->RemoteRole);
-				FFrame EvalStack( Actor, It->GetOwnerClass(), It->RepOffset, NULL );
-				BYTE Buffer[MAX_CONST_SIZE], *Val=Buffer;
-				EvalStack.Step( Actor, Val );
+				DWORD Val=0;
+				FFrame( Actor, It->GetOwnerClass(), It->RepOffset, NULL ).Step( Actor, &Val );
 				Exchange(Actor->Role,Actor->RemoteRole);
 
 				// Skip if no replication is desired.
-				if( !*(DWORD*)Val )
+				if( !Val || !Actor->bNetOwner )
 				{
-					debugf( NAME_DevNet, "Received unwanted property value %s in %s", *PropertyName, Actor->GetFullName() );
-					Bunch.Overflowed = 1;
-					break;
+					debugfSlow( NAME_DevNet, TEXT("Received unwanted property value %s in %s"), It->GetName(), Actor->GetFullName() );
+					DestActor  = NULL;
+					DestRecent = NULL;
 				}
 				unguard;
 			}
 
-			// Receive the property value.
-			if( !Bunch.ReceiveProperty( It, (BYTE*)Actor, Recent ) )
+			// Check property ordering.
+			FPropertyRetirement& Retire = Retirement( It->RepIndex + Element );
+			if( Bunch.PacketId>=Retire.InPacketId ) //!! problem with reliable pkts containing dynamic references, being retransmitted, and overriding newer versions. Want "OriginalPacketId" for retransmissions?
 			{
-				debugf( NAME_DevNet, "Received invalid property value %s", *PropertyName );
-				Bunch.Overflowed = 1;
-				break;
+				// Receive this new property.
+				Retire.InPacketId = Bunch.PacketId;
+			}
+			else
+			{
+				// Skip this property, because it's out-of-date.
+				debugfSlow( NAME_DevNet, TEXT("Received out-of-date %s"), It->GetName() );
+				DestActor  = NULL;
+				DestRecent = NULL;
 			}
 
-			// For debugging.
-			debugfSlow( NAME_DevNetTraffic, "         %s", *PropertyName );
+			// Receive property.
+			guard(ReceiveProperty);
+			FMemMark Mark(GMem);
+			INT   Offset = It->Offset + Element*It->ElementSize;
+			BYTE* Data   = DestActor ? (DestActor + Offset) : NewZeroed<BYTE>(GMem,It->ElementSize);
+			It->NetSerializeItem( Bunch, Connection->PackageMap, Data );
+			if( DestRecent )
+				It->CopySingleValue( DestRecent + Offset, Data );
+			Mark.Pop();
+			unguard;
+
+			// Successfully received it.
+			debugfSlow( NAME_DevNetTraffic, TEXT("         %s"), It->GetName() );
 
 			// Get next.
-			Bunch << PropertyName;
+			RepIndex   = Bunch.ReadInt( ClassCache->GetMaxIndex() );
+			FieldCache = Bunch.IsError() ? NULL : ClassCache->GetFromIndex( RepIndex );
 		}
 		unguard;
 
-		// Handle changed properties.
-		guard(AssimilateChanges);
-		#define ExchangeB(A,B) {UBOOL T=A; A=B; B=T;}
-		ExchangeB( Actor->bCollideActors, OldCollision );
-		Exchange( Actor->CollisionRadius, OldRadius );
-		Exchange( Actor->CollisionHeight, OldHeight );
-		Exchange( Actor->Location, SavedLocation );
-		Exchange( Actor->Rotation, SavedRotation );
-		if( Actor->SimAnim != OldSimAnim )
-		{
-			Actor->AnimFrame = Actor->SimAnim.X * 0.0001;
-			Actor->AnimRate = Actor->SimAnim.Y * 0.0001;
-			Actor->TweenRate = Actor->SimAnim.Z * 0.001;
-			Actor->AnimLast = Actor->SimAnim.W * 0.0001;
-			//if ( Actor->IsA(APawn::StaticClass) )
-			//	debugf("%s SimAnim %f %f %f %f", Actor->GetName(), Actor->SimAnim.X, Actor->SimAnim.Y, Actor->SimAnim.Z, Actor->SimAnim.W);
-			if ( Actor->AnimLast < 0 )
-			{
-				Actor->AnimLast *= -1;
-				Actor->bAnimLoop = 1;
-				if ( Actor->IsA(APawn::StaticClass) && (Actor->AnimMinRate < 0.5) )
-					Actor->AnimMinRate = 0.5;
-			}
-			else 
-				Actor->bAnimLoop = 0;
-		}
-		if( Actor->bCollideActors!= OldCollision )
-		{
-			Actor->SetCollision( OldCollision, Actor->bBlockActors, Actor->bBlockPlayers );
-		}
-		if( Actor->CollisionRadius!=OldRadius || Actor->CollisionHeight!=OldHeight )
-		{
-			Actor->SetCollisionSize( OldRadius, OldHeight );
-		}
-		if( Actor->Location!=SavedLocation )
-		{
-			//!! FIXME - teleport causes based actors to be lost. OK for network?
-			Level->FarMoveActor( Actor, SavedLocation, 0, 1 );
-		}
-		if( Actor->Rotation!=SavedRotation )
-		{
-			FCheckResult Hit;
-			//!!teleport
-			Level->MoveActor( Actor, FVector(0,0,0), SavedRotation, Hit, 0, 0, 0, 1 );
-		}
-		if( Actor->Base!=SavedBase )
-		{
-			// Base changed.
-			Exchange( Actor->Base, SavedBase );
-			Actor->eventBump( SavedBase );
-			if( SavedBase )
-				SavedBase->eventBump( Actor );
-			Actor->SetBase( SavedBase );
-		}
-		Actor->bJustTeleported=0;
-		unguard;
+		// Process important changed properties.
+		Actor->PostNetReceive();
 
-		// Handle procedure calls.
-		if( PropertyName!=NAME_None && !Bunch.Overflowed )
+		// Handle function calls.
+		if( FieldCache && Cast<UFunction>(FieldCache->Field) )
 		{
-			// A remote procedure call.
 			guard(RemoteCall);
-			FName Message = PropertyName;
+			FName Message = FieldCache->Field->GetFName();
 			UFunction* Function = Actor->FindFunction( Message );
-			if( !Function || !(Function->FunctionFlags & FUNC_Net) )
-			{
-#if CHECK_ALL
-				appErrorf( "No replicated field %s in %s", *PropertyName, Actor->GetFullName() );
-#endif
-				debugf( NAME_DevNet, "Replicared field not found in %s: %s", Actor->GetClassName(), *Message );
-				return;
-			}
+			check(Function);
+
+			// See if UnrealScript replication condition is met.
 			UBOOL Ignore=0;
-			BYTE ParmMask=0, ParmBit=1;
-			Bunch << ParmMask;
-			if( !Level->NetDriver->ServerConnection && Function->RepOffset!=MAXWORD )
+			UFunction* Test;
+			for( Test=Function; Test->GetSuperFunction(); Test=Test->GetSuperFunction() );
+			if( !Connection->Driver->ServerConnection )
 			{
-				// See if UnrealScript replication condition is met.
 				guard(EvalRPCCondition);
 				Exchange(Actor->Role,Actor->RemoteRole);
-				UFunction* Test;
-				for( Test=Function; Test->GetSuperFunction(); Test=Test->GetSuperFunction() );
-				FFrame EvalStack( Actor, Test->GetOwnerClass(), Test->RepOffset, NULL );
-				BYTE Buffer[MAX_CONST_SIZE], *Val=Buffer;
-				EvalStack.Step( Actor, Val );
+				DWORD Val=0;
+				FFrame( Actor, Test->GetOwnerClass(), Test->RepOffset, NULL ).Step( Actor, &Val );
 				Exchange(Actor->Role,Actor->RemoteRole);
-				if( !*(DWORD*)Val )
+				if( !Val || !Actor->bNetOwner )
 				{
-					debugf( NAME_DevNet, "Received unwanted function %s in ", *Message, Actor->GetFullName() );
+					debugf( NAME_DevNet, TEXT("Received unwanted function %s in %s"), *Message, Actor->GetFullName() );
 					Ignore = 1;
 				}
 				unguard;
 			}
-			debugfSlow( NAME_DevNetTraffic, "      Received RPC: %s", *Message );
+			debugfSlow( NAME_DevNetTraffic, TEXT("      Received RPC: %s"), *Message );
+
+			// Get the parameters.
 			FMemMark Mark(GMem);
 			BYTE* Parms = new(GMem,MEM_Zeroed,Function->ParmsSize)BYTE;
-			for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It,ParmBit=ParmBit<<1 )
-			{
-				if( (ParmMask&ParmBit) || !ParmBit )
-				{
-					if( !Bunch.ReceiveProperty( *It, Parms, NULL ) )
-					{
-						debugf( NAME_DevNet, "Received invalid property value %s", It->GetName() );
-						return;
-					}
-				}
-			}
+			for( TFieldIterator<UProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+				if( Connection->PackageMap->ObjectToIndex(*It)!=INDEX_NONE )
+					if( It->IsA(UBoolProperty::StaticClass()) || Bunch.ReadBit() )
+						It->NetSerializeItem(Bunch,Connection->PackageMap,Parms+It->Offset);
+
+			// Call the function.
 			if( !Ignore )
+			{
+				// The bClientDemoNetFunc flag gets cleared in ProcessDemoRecFunction
+				Actor->bClientDemoNetFunc = 1;
 				Actor->ProcessEvent( Function, Parms );
+			}
+
+			// Destroy the parameters.
+			//warning: highly dependent on UObject::ProcessEvent freeing of parms!
+			{for( UProperty* Destruct=Function->ConstructorLink; Destruct; Destruct=Destruct->ConstructorLinkNext )
+				if( Destruct->Offset < Function->ParmsSize )
+					Destruct->DestroyValue( Parms + Destruct->Offset );}
 			Mark.Pop();
-			Bunch << PropertyName;
+
+			// Next.
+			RepIndex   = Bunch.ReadInt( ClassCache->GetMaxIndex() );
+			FieldCache = Bunch.IsError() ? NULL : ClassCache->GetFromIndex( RepIndex );
 			unguard;
+		}
+		else if( FieldCache )
+		{
+			appErrorfSlow( TEXT("Invalid replicated field %i in %s"), RepIndex, Actor->GetFullName() );
+			return;
 		}
 	}
 	unguard;
 
 	// If this is the player's channel and the connection was pending, mark it open.
 	if
-	(	Actor->XLevel->NetDriver->ServerConnection
-	&&	Actor->XLevel->NetDriver->ServerConnection->State==USOCK_Pending
+	(	Connection->Driver
+	&&	Connection == Connection->Driver->ServerConnection
+	&&	Connection->State==USOCK_Pending
 	&&	Actor->bNetOwner
-	&&	Actor->IsA(APlayerPawn::StaticClass) )
+	&&	Actor->IsA(APlayerPawn::StaticClass()) )
 	{
-		// Hook up the Viewport to the new player actor.
-		UViewport* Viewport=NULL;
-		guard(HandleClientPlayer);
-		check(Actor->XLevel->Engine->Client);
-		check(Actor->XLevel->Engine->Client->Viewports.Num());
-		Viewport = Actor->XLevel->Engine->Client->Viewports(0);
-		Viewport->Actor->Player = NULL;
-		unguard;
-
-		// Init the new playerpawn.
-		guard(InitialPlayerPawn);
-		APlayerPawn* Pawn = (APlayerPawn*)Actor;
-		Pawn->Role        = ROLE_AutonomousProxy;
-		Pawn->ShowFlags   = SHOW_Backdrop | SHOW_Actors | SHOW_Menu | SHOW_PlayerCtrl | SHOW_RealTime;
-		Pawn->RendMap	  = REN_DynLight;
-		Pawn->SetPlayer( Viewport );
-		Actor->XLevel->Engine->Client->Viewports(0)->Input->ResetInput();
-		Actor->Level->LevelAction = LEVACT_None;
-		unguard;
-
-		// Mark this connection as open.
-		guard(OpenConnection);
-		check(Level->NetDriver->ServerConnection->State==USOCK_Pending);
-		Level->NetDriver->ServerConnection->State = USOCK_Open;
-		unguard;
+		Connection->HandleClientPlayer( CastChecked<APlayerPawn>(Actor) );
 	}
 
-	unguardf(( "(Actor %s)", Actor ? Actor->GetName() : "null"));
+	unguardf(( TEXT("(Actor %s)"), Actor ? Actor->GetName() : TEXT("None")));
 }
 
 //
 // Replicate this channel's actor differences.
 //
-void FActorChannel::ReplicateActor( UBOOL FullReplication )
+void UActorChannel::ReplicateActor()
 {
-	guard(FActorChannel::ReplicateActor);
-	check(Actor!=NULL);
-	check(State==UCHAN_Open);
-	Actor->OtherTag++;
+	guard(UActorChannel::ReplicateActor);
+	check(Actor);
+	check(!Closing);
+	//debugf(TEXT("Replicate %s:"),ActorClass->GetName());
 
-	// Make sure previous version of the actor is around.
-	if( Recent )
+	// Create an outgoing bunch, and skip this actor if the channel is saturated.
+	FOutBunch Bunch( this, 0 );
+	if( Bunch.IsError() )
+		return;
+
+	// Send initial stuff.
+	guard(SetupInitial);
+	if( OpenPacketId!=INDEX_NONE )
 	{
-		// Not sending initial packet.
 		Actor->bNetInitial = 0;
-		if( !FullReplication )
-			return;
+		if( !SpawnAcked && OpenAcked )
+		{
+			// After receiving ack to the spawn, force refresh of all subsequent unreliable packets, which could
+			// have been lost due to ordering problems. Note: We could avoid this by doing it in FActorChannel::ReceivedAck,
+			// and avoid dirtying properties whose acks were received *after* the spawn-ack (tricky ordering issues though).
+			SpawnAcked = 1;
+			for( INT i=Retirement.Num()-1; i>=0; i-- )
+				if( Retirement(i).OutPacketId!=INDEX_NONE && !Retirement(i).Reliable )
+					Dirty.AddUniqueItem(i);
+		}
 	}
 	else
 	{
-		// Start with default version of the actor.
-		INT Size = Actor->GetClass()->Defaults.Num();
-		Recent   = (BYTE*)appMalloc( Size, "FActorChannelRecent" );
-		appMemcpy( Recent, &Actor->GetClass()->Defaults(0), Size );
 		Actor->bNetInitial = 1;
+		Bunch.bClose    =  Actor->bNetTemporary;
+		Bunch.bReliable = !Actor->bNetTemporary;
 	}
+	unguard;
 
-	// Create an outgoing bunch, and skip this actor if the channel is saturated.
-	FOutBunch Bunch( this );
-	if( Bunch.Overflowed )
-	{
-		check(!Actor->bNetInitial);
-		return;
-	}
-	if( Actor->bNetInitial )
-	{
-		Bunch.Header.ChIndex |= CHF_Reliable;
-	}
+	// Get class network info cache.
+	FClassNetCache* ClassCache = Connection->PackageMap->GetClassNetCache(Actor->GetClass());
+	check(ClassCache);
 
 	// Owned by connection's player?
 	Actor->bNetOwner = 0;
 	AActor* Top;
 	for( Top=Actor; Top->Owner; Top=Top->Owner );
-	UPlayer* Player = Top->IsA(APlayerPawn::StaticClass) ? ((APlayerPawn*)Top)->Player : NULL;
+	UPlayer* Player = Top->IsA(APlayerPawn::StaticClass()) ? ((APlayerPawn*)Top)->Player : NULL;
+	UBOOL bRecordingDemo = Connection->Driver->IsA( UDemoRecDriver::StaticClass() );
+	UBOOL bClientDemo = bRecordingDemo && Actor->Level->NetMode == NM_Client;
 
 	// Set quickie replication variables.
-	if( Level->NetDriver->ServerConnection )
-	{
-		// We are the client.
-		if( Player && Player->IsA( UViewport::StaticClass ) )
-			Actor->bNetOwner = 1;
-	}
-	else
-	{
-		// We are the server.
-		if( Player && Player->IsA( UNetConnection::StaticClass ) && ((UNetConnection*)Player)==Connection )
-			Actor->bNetOwner = 1;
-	}
+	if( bRecordingDemo )
+		Actor->bNetOwner = bClientDemo ? (Player && Cast<UViewport>(Player)!=NULL) : 1;
+	else	
+		Actor->bNetOwner = Connection->Driver->ServerConnection ? Cast<UViewport>(Player)!=NULL : Player==Connection;
 
 	// If initial, send init data.
 	if( Actor->bNetInitial && OpenedLocally )
 	{
-		// Send class and name.
+		guard(SendInitialActorData);
 		if( Actor->bStatic || Actor->bNoDelete )
 		{
 			// Persitent actor.
@@ -1010,166 +994,227 @@ void FActorChannel::ReplicateActor( UBOOL FullReplication )
 		else
 		{
 			// Transient actor.
-			UClass* ActorClass = Actor->GetClass();
 			Bunch << ActorClass << Actor->Location;
-			((AActor*)Recent)->Location = Actor->Location;
+			if( Recent.Num() )
+				((AActor*)&Recent(0))->Location = Actor->Location;
 		}
+		unguard;
 	}
 
 	// Save out the actor's RemoteRole, and downgrade it if necessary.
 	BYTE ActualRemoteRole=Actor->RemoteRole;
-	if( Actor->RemoteRole==ROLE_AutonomousProxy && !Actor->bNetOwner )
+	if( Actor->RemoteRole==ROLE_AutonomousProxy && ((Actor->Instigator && !Actor->Instigator->bNetOwner && !Actor->bNetOwner) || bRecordingDemo) )
 		Actor->RemoteRole=ROLE_SimulatedProxy;
-	Actor->bSimulatedPawn = Actor->IsA(APawn::StaticClass) && (Actor->RemoteRole == ROLE_SimulatedProxy);
+	Actor->bSimulatedPawn = Actor->bIsPawn && Actor->RemoteRole==ROLE_SimulatedProxy;
 
-	// Replicate all applicable properties.
-	for( UClass* RepClass=Actor->GetClass(); RepClass; RepClass=RepClass->GetSuperClass() )
+	// Get memory for retirement list.
+	FMemMark Mark(GMem);
+	appMemzero( &RepEval(0), RepEval.Num() );
+	INT* Reps = New<INT>( GMem, Retirement.Num() ), *LastRep;
+	UBOOL		FilledUp = 0;
+
+	// Figure out which properties to replicate.
+	guard(FigureOutWhatNeedsReplicating);
+	BYTE*   CompareBin = Recent.Num() ? &Recent(0) : &ActorClass->Defaults(0);
+	INT     iCount     = ClassCache->RepProperties.Num();
+	LastRep            = Actor->GetOptimizedRepList( CompareBin, &Retirement(0), Reps, Connection->PackageMap );
+	if( Actor->ShouldDoScriptReplication() )
 	{
-		for( FRepLink* Link=RepClass->Reps; Link; Link=Link->Next )
+		for( INT iField=0; iField<iCount; iField++  )
 		{
-			FRepLink*  Condition = Link->Condition;
-			UProperty* It        = Link->Property;
-			INT        Index     = 0;
-			if
-			(	Condition->LastObject != Actor
-			||	Condition->LastStamp  != Actor->OtherTag
-			||	Condition->LastResult )
+			FFieldNetCache* FieldCache = ClassCache->RepProperties(iField);
+			UProperty* It = CastChecked<UProperty>(FieldCache->Field);
+			BYTE& Eval = RepEval(FieldCache->ConditionIndex);
+			if( Eval!=2 )
 			{
-				for( Index=0; Index<It->ArrayDim; Index++ )
+				UObjectProperty* Op = Cast<UObjectProperty>(It);
+				for( INT Index=0; Index<It->ArrayDim; Index++ )
 				{
-					UBOOL RandomForce=0;
-					if
-					(	!It->Matches(Actor,Recent,Index)
-					||	(It->PropertyFlags & CPF_NetAlways)
-					||	(RandomForce=(appFrand()<1.0/1000.0))!=0 )
+					// Evaluate need to send the property.
+					INT Offset = It->Offset + Index*It->ElementSize;
+					BYTE* Src = (BYTE*)Actor + Offset;
+					if( Op && !Connection->PackageMap->CanSerializeObject(*(UObject**)Src) )
 					{
-						if
-						(	Condition->LastObject!=Actor
-						||	Condition->LastStamp!=Actor->OtherTag )
+						Src = NULL;
+					}
+					if( !It->Identical(CompareBin+Offset,Src) )
+					{
+						if( !(Eval & 2) )
 						{
-							// Evaluate replication condition.
-							FFrame EvalStack( Actor, It->GetOwnerClass(), It->RepOffset, NULL );
-							BYTE Buffer[MAX_CONST_SIZE], *Val=Buffer;
-							EvalStack.Step( Actor, Val );
-							Condition->LastObject = Actor;
-							Condition->LastStamp  = Actor->OtherTag;
-							Condition->LastResult = *(DWORD*)Val!=0;
+							DWORD Val=0;
+							FFrame( Actor, It->RepOwner->GetOwnerClass(), It->RepOwner->RepOffset, NULL ).Step( Actor, &Val );
+							Eval = Val | 2;
 						}
-						if( Condition->LastResult )
-						{
-							if( (It->PropertyFlags & CPF_NetReliable) && !RandomForce )
-							{
-								Bunch.Header.ChIndex |= CHF_Reliable;
-							}
-							if( Bunch.SendProperty( It, Index, (BYTE*)Actor, Recent, 1 ) )
-								goto FilledUp;
-							Actor->XLevel->NumReps++;
-						}
+						if( Eval & 1 )
+							*LastRep++ = It->RepIndex+Index;
 					}
 				}
 			}
 		}
 	}
-	FilledUp:
-	check(!Bunch.Overflowed);
+	check(!Bunch.IsError());
+	unguard;
 
-	// If not overflowed, send and mark as updated.
-	if( !Bunch.Overflowed )
+	// Add dirty properties to list.
+	guard(AddDirtyProperties);
+	for( INT i=Dirty.Num()-1; i>=0; i-- )
 	{
-		if( Bunch.Header.DataSize )
-			if( SendBunch( Bunch, 1 ) )
-				LastUpdateTime = Connection->Driver->Time;
+		INT D=Dirty(i);
+		INT* R;
+		for( R=Reps; R<LastRep; R++ )
+			if( *R==D )
+				break;
+		if( R==LastRep )
+			*LastRep++=D;
 	}
-	else check(!Actor->bNetInitial);
+	unguard;
+
+	// Replicate those properties.
+	guard(ReplicateThem);
+	for( INT* iPtr=Reps; iPtr<LastRep; iPtr++ )
+	{
+		// Get info.
+		FRepRecord* Rep    = &ActorClass->ClassReps(*iPtr);
+		UProperty*	It     = Rep->Property;
+		INT         Index  = Rep->Index;
+		INT         Offset = It->Offset + Index*It->ElementSize;
+
+		// Figure out field to replicate.
+		FFieldNetCache* FieldCache
+		=	It->GetFName()==NAME_Role
+		?	ClassCache->GetFromField(Connection->Driver->RemoteRoleProperty)
+		:	It->GetFName()==NAME_RemoteRole
+		?	ClassCache->GetFromField(Connection->Driver->RoleProperty)
+		:	ClassCache->GetFromField(It);
+		check(FieldCache);
+
+		// Send property name and optional array index.
+		Bunch.WriteInt( FieldCache->FieldNetIndex, ClassCache->GetMaxIndex() );
+		if( It->ArrayDim != 1 )
+		{
+			BYTE Element = Index;
+			Bunch << Element;
+		}
+
+		// Send property.
+		FBitWriterMark Mark( Bunch );
+		UBOOL Mapped = It->NetSerializeItem( Bunch, Connection->PackageMap, (BYTE*)Actor + Offset );
+		//debugf(TEXT("   Send %s %i"),It->GetName(),Mapped);
+		if( !Bunch.IsError() )
+		{
+			// Update recent value.
+			if( Recent.Num() )
+			{
+				if( Mapped )
+					It->CopySingleValue( &Recent(Offset), (BYTE*)Actor + Offset );
+				else
+					appMemzero( &Recent(Offset), It->ElementSize );
+			}
+			Actor->GetLevel()->NumReps++;
+		}
+		else
+		{
+			// Stop the changes because we overflowed.
+			Mark.Pop( Bunch );
+			LastRep  = iPtr;
+			FilledUp = 1;
+			break;
+		}
+	}
+	unguard;
+
+	// If not empty, send and mark as updated.
+	if( Bunch.GetNumBits() )
+	{
+		guard(DoSendBunch);
+		INT PacketId = SendBunch( &Bunch, 1 );
+		for( INT* Rep=Reps; Rep<LastRep; Rep++ )
+		{
+			Dirty.RemoveItem(*Rep);
+			FPropertyRetirement& Retire = Retirement(*Rep);
+			Retire.OutPacketId = PacketId;
+			Retire.Reliable    = Bunch.bReliable;
+		}
+		if( Actor->bNetTemporary )
+		{
+			Connection->SentTemporaries.AddItem( Actor );
+		}
+		unguard;
+	}
+
+	// If we evaluated everything, mark LastUpdateTime, even if nothing changed.
+	if( !FilledUp )
+		LastUpdateTime = Connection->Driver->Time;
 
 	// Reset temporary net info.
 	Actor->bNetOwner  = 0;
 	Actor->RemoteRole = ActualRemoteRole;
 
-	unguard;
+	Mark.Pop();
+	unguardf(( TEXT("(Actor %s)"), Actor ? Actor->GetName() : TEXT("None")));;
 }
 
 //
 // Describe the actor channel.
 //
-char* FActorChannel::Describe( char* String256 )
+FString UActorChannel::Describe()
 {
-	guard(FActorChannel::Describe);
-	char Extra256[256];
-	if( State != UCHAN_Open ) appSprintf
-	(
-		String256,
-		"Actor=NotOpen %s",
-		FChannel::Describe(Extra256)
-	);
-	if( !Actor ) appSprintf
-	(
-		String256,
-		"Actor=None %s ",
-		FChannel::Describe(Extra256)
-	);
-	else appSprintf
-	(
-		String256,
-		"Actor=%s (Role=%i RemoteRole=%i) %s",
-		Actor->GetFullName(),
-		Actor->Role,
-		Actor->RemoteRole,
-		FChannel::Describe(Extra256)
-	);
-	return String256;
+	guard(UActorChannel::Describe);
+	if( Closing || !Actor )
+		return FString(TEXT("Actor=None ")) + UChannel::Describe();
+	else
+		return FString::Printf(TEXT("Actor=%s (Role=%i RemoteRole=%i) "), Actor->GetFullName(), Actor->Role, Actor->RemoteRole) + UChannel::Describe();
 	unguard;
 }
 
-IMPLEMENT_CHTYPE(FActorChannel);
+IMPLEMENT_CLASS(UActorChannel);
 
 /*-----------------------------------------------------------------------------
-	FFileChannel implementation.
+	UFileChannel implementation.
 -----------------------------------------------------------------------------*/
 
-FFileChannel::FFileChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally )
-:	FChannel		( ChannelType, InConnection, InChannelIndex, InOpenedLocally )
-,	File			( NULL )
-,	Transfered		( 0 )
-,	PackageIndex	( INDEX_NONE )
+UFileChannel::UFileChannel()
+{}
+void UFileChannel::Init( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally )
 {
-	guard(FFileChannel::FFileChannel);
-
-	// Strings.
-	appStrcpy( Filename, "" );
-	appStrcpy( PrettyName, "" );
-	appStrcpy( Error, LocalizeError("Unknown","Core") );
-
+	guard(UFileChannel::UFileChannel);
+	Super::Init( InConnection, InChannelIndex, InOpenedLocally );
+	FileAr			= NULL;
+	Transfered		= 0;
+	PackageIndex	= INDEX_NONE;
 	unguard;
 }
-void FFileChannel::ReceivedBunch( FInBunch& Bunch )
+void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 {
-	guard(FFileChannel::ReceivedBunch);
-	check(State==UCHAN_Open);
+	guard(UFileChannel::ReceivedBunch);
+	check(!Closing);
 	if( OpenedLocally )
 	{
 		// Receiving a file sent from the other side.
-		FPackageInfo& Info = Connection->Driver->Map( PackageIndex );
-		if( Bunch.Header.DataSize>0 )
-		{
-			// Receiving spooled file data.
-			if( Transfered==0 )
-			{
-				// Open temporary file initially.
-				debugf( NAME_DevNet, "Receiving package '%s'", Info.Parent->GetName() );
-				appMkdir( GSys->CachePath );
-				appCreateTempFilename( GSys->CachePath, Filename );
-				File = appFopen( Filename, "wb" );
-			}
+		FPackageInfo& Info = Connection->PackageMap->List( PackageIndex );
+		checkSlow(Bunch.GetNumBytes());
 
-			// Receive.
-			if( !File )
-			{
-				// Opening file failed.
-				appSprintf( Error, LocalizeError("NetOpen") );
-				Close();
-			}
-			else if( appFwrite( Bunch.Data, 1, Bunch.Header.DataSize, File ) != Bunch.Header.DataSize )
+		// Receiving spooled file data.
+		if( Transfered==0 )
+		{
+			// Open temporary file initially.
+			debugf( NAME_DevNet, TEXT("Receiving package '%s'"), Info.Parent->GetName() );
+			GFileManager->MakeDirectory( *GSys->CachePath, 0 );
+			appCreateTempFilename( *GSys->CachePath, Filename );
+			FileAr = GFileManager->CreateFileWriter( Filename );
+		}
+
+		// Receive.
+		if( !FileAr )
+		{
+			// Opening file failed.
+			appSprintf( Error, LocalizeError(TEXT("NetOpen")) );
+			Close();
+		}
+		else
+		{
+			FileAr->Serialize( Bunch.GetData(), Bunch.GetNumBytes() );
+			if( FileAr->IsError() )
 			{
 				// Write failed.
 				appSprintf( Error, LocalizeError("NetWrite"), Filename );
@@ -1178,46 +1223,12 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			else
 			{
 				// Successful.
-				Transfered += Bunch.Header.DataSize;
-				char Msg1[256], Msg2[256];
-				appSprintf( Msg1, "Receiving '%s' (F10 Cancels)", PrettyName );
-				appSprintf( Msg2, "Size %iK, Complete %3.1f%%", Info.FileSize/1024, 100.f*Transfered/Info.FileSize );
+				Transfered += Bunch.GetNumBytes();
+				TCHAR Msg1[256], Msg2[256];
+				appSprintf( Msg1, LocalizeProgress("ReceiveFile"), PrettyName );
+				appSprintf( Msg2, LocalizeProgress("ReceiveSize"), Info.FileSize/1024, 100.f*Transfered/Info.FileSize );
 				Connection->Driver->Notify->NotifyProgress( Msg1, Msg2, 4.0 );
 			}
-		}
-		else
-		{
-			// Finished transfer.
-			char Dest[256], GuidString[64];
-			appSprintf( Dest, "%s\\%s.uxx", GSys->CachePath, Info.Guid.String(GuidString) );
-			if( Transfered==0 )
-			{
-				appSprintf( Error, LocalizeError("NetRefused"), Info.Parent->GetName() );
-			}
-			else if( appFclose(File)!=0 )
-			{
-				appSprintf( Error, LocalizeError("NetClose") );
-			}
-			else if( appFSize(Filename)!=Info.FileSize )
-			{
-				appSprintf( Error, LocalizeError("NetSize") );
-			}
-			else if( !appMoveFile( Filename, Dest ) )
-			{
-				appSprintf( Error, LocalizeError("NetMove") );
-			}
-			else
-			{
-				// Success.
-				*Error = 0;
-				char Msg[256];
-				appSprintf( Msg, "Received '%s'", PrettyName );
-				// Log it too, one line per package received: NotifyProgress only reaches the screen.
-				debugf( "%s", Msg );
-				Connection->Driver->Notify->NotifyProgress( "Success", Msg, 4.0 );
-				Connection->Driver->Notify->NotifyReceivedFile( Connection, PackageIndex, Error );
-			}
-			Close();
 		}
 	}
 	else
@@ -1225,21 +1236,22 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 		// Request to send a file.
 		FGuid Guid;
 		Bunch << Guid;
-		if( !Bunch.Overflowed )
+		if( !Bunch.IsError() )
 		{
-			for( int i=0; i<Connection->Driver->Map.Num(); i++ )
+			for( INT i=0; i<Connection->PackageMap->List.Num(); i++ )
 			{
-				FPackageInfo& Info = Connection->Driver->Map(i);
-				if( Info.Guid==Guid && Info.URL[0] )
+				FPackageInfo& Info = Connection->PackageMap->List(i);
+				if( Info.Guid==Guid && Info.URL!=TEXT("") )
 				{
+					appStrncpy( Filename, *Info.URL, ARRAY_COUNT(Filename) );
 					if( Connection->Driver->Notify->NotifySendingFile( Connection, Guid ) )
 					{
 						check(Info.Linker);
-						File = appFopen( Info.URL, "rb" );
-						if( File )
+						FileAr = GFileManager->CreateFileReader( *Info.URL );
+						if( FileAr )
 						{
 							// Accepted! Now initiate file sending.
-							debugf( NAME_DevNet, LocalizeProgress("NetSend"), Info.Parent->GetName() );
+							debugf( NAME_DevNet, LocalizeProgress("NetSend"), Filename );
 							PackageIndex = i;
 							return;
 						}
@@ -1248,115 +1260,116 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			}
 		}
 
-		// Illegal request; refuse it and send a zero-length bunch.
+		// Illegal request; refuse it by closing the channel.
 		debugf( NAME_DevNet, LocalizeError("NetInvalid") );
-		FOutBunch Bunch( this );
-		Bunch.Header.ChIndex |= CHF_Reliable;
-		SendBunch( Bunch, 0 );
+		FOutBunch Bunch( this, 1 );
+		SendBunch( &Bunch, 0 );
 	}
 	unguard;
 }
-void FFileChannel::Tick()
+void UFileChannel::Tick()
 {
-	guard(FFileChannel::Tick);
-	FChannel::Tick();
-	FPackageInfo& Info = Connection->Driver->Map( PackageIndex );
-	while( File && !OpenedLocally && IsNetReady(1) )
+	guard(UFileChannel::Tick);
+	UChannel::Tick();
+	Connection->TimeSensitive = 1;
+	INT Size;
+	while( FileAr && !OpenedLocally && IsNetReady(1) && (Size=MaxSendBytes())!=0 )
 	{
 		// Sending.
-		//debugf( NAME_DevNet, LocalizeProgress("NetSending"), Info.Parent->GetName(), Transfered, Info.FileSize );
-		FOutBunch Bunch( this );
-		BYTE Buffer[UNetConnection::MAX_PACKET_SIZE];
-		INT Size = MaxSend();
-		INT Read = appFread( Buffer, 1, Size, File );
-		Bunch.Serialize( Buffer, Read );
-		Bunch.Header.ChIndex |= CHF_Reliable;
-		SendBunch( Bunch, 0 );
-		check(!Bunch.Overflowed);
-		Transfered += Read;
-		if( Read == 0 )
+		INT Remaining = Connection->PackageMap->List(PackageIndex).FileSize-Transfered;
+		FOutBunch Bunch( this, Size>=Remaining );
+		Size = Min( Size, Remaining );
+		BYTE* Buffer = (BYTE*)appAlloca( Size );
+		FileAr->Serialize( Buffer, Size );
+		if( FileAr->IsError() )
+		{
+			//!!
+		}
+		Transfered += Size;
+		Bunch.Serialize( Buffer, Size );
+		Bunch.bReliable = 1;
+		check(!Bunch.IsError());
+		SendBunch( &Bunch, 0 );
+		Connection->FlushNet();
+		if( Bunch.bClose )
 		{
 			// Finished.
-			appFclose( File );
-			File = NULL;
+			delete FileAr;
+			FileAr = NULL;
 		}
 	}
 	unguard;
 }
-FFileChannel::~FFileChannel()
+void UFileChannel::Destroy()
 {
-	guard(FFileChannel::~FFileChannel);
+	guard(UFileChannel::~UFileChannel);
 	check(Connection);
+	if( RouteDestroy() )
+		return;
 	check(Connection->Channels[ChIndex]==this);
-	check(Connection->Driver->Map.IsValidIndex(PackageIndex));
 
-	// Cleanup the file.
-	if( File )
+	// Close the file.
+	if( FileAr )
 	{
-		appFclose( File );
-		if( OpenedLocally && Error[0] )
-			appUnlink( Filename );
+		delete FileAr;
+		FileAr = NULL;
 	}
 
-	// Notify that the receive is complete.
-	if( OpenedLocally && *Error && State!=UCHAN_Closing )
-		Connection->Driver->Notify->NotifyReceivedFile( Connection, PackageIndex, Error );
-
+	// Notify that the receive succeeded or failed.
+	if( OpenedLocally )
+	{
+		check(Connection->PackageMap->List.IsValidIndex(PackageIndex));
+		FPackageInfo& Info = Connection->PackageMap->List( PackageIndex );
+		TCHAR Dest[256];
+		appSprintf( Dest, TEXT("%s") PATH_SEPARATOR TEXT("%s.uxx"), *GSys->CachePath, Info.Guid.String() );
+		if( !*Error && Transfered==0 )
+			appSprintf( Error, LocalizeError("NetRefused"), Info.Parent->GetName() );
+		if( !*Error && GFileManager->FileSize(Filename)!=Info.FileSize )
+			appSprintf( Error, LocalizeError("NetSize") );
+		if( !*Error && !GFileManager->Move( Dest, Filename ) )
+			appSprintf( Error, LocalizeError("NetMove") );
+		if( *Error )
+		{
+			// Failure.
+			Connection->Driver->Notify->NotifyReceivedFile( Connection, PackageIndex, Error );
+			if( FileAr )
+				GFileManager->Delete( Filename );
+		}
+		else
+		{
+			// Success.
+			TCHAR Msg[256];
+			appSprintf( Msg, TEXT("Received '%s'"), PrettyName );
+			// Log it too, one line per package received (NotifyProgress reaches only the screen).
+			debugf( TEXT("%s"), Msg );
+			Connection->Driver->Notify->NotifyProgress( TEXT("Success"), Msg, 4.0 );
+			Connection->Driver->Notify->NotifyReceivedFile( Connection, PackageIndex, Error );
+		}
+	}
+	else if( FileAr )
+	{
+		//warning: If !OpenedLocally, PackageIndex may be INDEX_NONE if requested invalid file.
+		delete FileAr;
+		FileAr = NULL;
+	}
+	Super::Destroy();
 	unguard;
 }
-char* FFileChannel::Describe( char* String256 )
+FString UFileChannel::Describe()
 {
-	guard(FFileChannel::Describe);
-	FPackageInfo& Info = Connection->Driver->Map( PackageIndex );
-	char Extra256[256];
-	appSprintf
+	guard(UFileChannel::Describe);
+	FPackageInfo& Info = Connection->PackageMap->List( PackageIndex );
+	return FString::Printf
 	(
-		String256,
-		"File='%s', %s=%i/%i %s",
+		TEXT("File='%s', %s=%i/%i "),
 		Filename,
-		OpenedLocally ? "Received" : "Sent",
+		OpenedLocally ? TEXT("Received") : TEXT("Sent"),
 		Transfered,
-		Info.FileSize,
-		FChannel::Describe( Extra256 )
-	);
-	return String256;
+		Info.FileSize
+	) + UChannel::Describe();
 	unguard;
 }
-
-IMPLEMENT_CHTYPE(FFileChannel);
-
-/*-----------------------------------------------------------------------------
-	Channel type registry.
------------------------------------------------------------------------------*/
-
-// Channel tables.
-ENGINE_API FChannel* (*GChannelConstructors[CHTYPE_MAX])( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally );
-
-//
-// Global channel registrar.
-//
-BYTE GAutoRegisterChannel( INT ChType, FChannel* (*Constructor)( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally ) )
-{
-	static int Initialized = 0;
-	if( !Initialized )
-	{
-		Initialized = 1;
-		for( int i=0; i<CHTYPE_MAX; i++ )	
-			GChannelConstructors[i] = NULL;
-	}
-	GChannelConstructors[ChType] = Constructor;
-	return 0;
-}
-
-//
-// Return whether a channel type is recognized.
-//
-UBOOL GIsKnownChannelType( INT Type )
-{
-	guard(IsKnownChannelType);
-	return Type>=0 && Type<CHTYPE_MAX && GChannelConstructors[Type];
-	unguard;
-}
+IMPLEMENT_CLASS(UFileChannel)
 
 /*-----------------------------------------------------------------------------
 	The End.

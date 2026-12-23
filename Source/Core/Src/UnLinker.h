@@ -1,10 +1,21 @@
 /*=============================================================================
 	UnLinker.h: Unreal object linker.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
+
+/*-----------------------------------------------------------------------------
+	Hash function.
+-----------------------------------------------------------------------------*/
+
+inline INT HashNames( FName A, FName B, FName C )
+{
+	if( C==NAME_UnrealShare )//oldver
+		C=NAME_UnrealI;
+	return A.GetIndex() + 7 * B.GetIndex() + 31*C.GetIndex();
+}
 
 /*-----------------------------------------------------------------------------
 	FObjectExport.
@@ -15,55 +26,44 @@
 //
 struct CORE_API FObjectExport
 {
-	// Persistent.
-	INT         ClassIndex;
-	INT         ParentIndex;
-	INT			PackageIndex;
-	FName		ObjectName;
-	DWORD		ObjectFlags;
-	INT         SerialSize;
-	INT         SerialOffset;
-
-	// Internal.
-	FName		OldGroup;//oldver
-	FName		ClassPackage;
-	FName		ClassName;
-	UObject*	_Object;
+	// Variables.
+	INT         ClassIndex;		// Persistent.
+	INT         SuperIndex;		// Persistent (for UStruct-derived objects only).
+	INT			PackageIndex;	// Persistent.
+	FName		ObjectName;		// Persistent.
+	DWORD		ObjectFlags;	// Persistent.
+	INT         SerialSize;		// Persistent.
+	INT         SerialOffset;	// Persistent (for checking only).
+	UObject*	_Object;		// Internal.
+	INT			_iHashNext;		// Internal.
 
 	// Functions.
 	FObjectExport()
-	: OldGroup( NAME_None )
+	:	_Object			( NULL														)
+	,	_iHashNext		( INDEX_NONE												)
 	{}
 	FObjectExport( UObject* InObject )
-	:	ClassIndex		( 0										 )
-	,	ParentIndex		( 0										 )
-	,	PackageIndex	( 0                                      )
-	,	ObjectName		( InObject->GetFName()					 )
-	,	ObjectFlags		( InObject->GetFlags() & RF_Load		 )
-	,	SerialSize		( 0										 )
-	,	SerialOffset	( 0										 )
-	,	_Object			( InObject								 )
-	,	ClassPackage	( InObject->GetClass()->GetParent()->GetFName())
-	,	ClassName		( InObject->GetClass()->GetFName()		 )
-	,	OldGroup		( NAME_None )
+	:	ClassIndex		( 0															)
+	,	SuperIndex		( 0															)
+	,	PackageIndex	( 0															)
+	,	ObjectName		( InObject ? (InObject->GetFName()			) : NAME_None	)
+	,	ObjectFlags		( InObject ? (InObject->GetFlags() & RF_Load) : 0			)
+	,	SerialSize		( 0															)
+	,	SerialOffset	( 0															)
+	,	_Object			( InObject													)
 	{}
 	friend FArchive& operator<<( FArchive& Ar, FObjectExport& E )
 	{
 		guard(FObjectExport<<);
 
 		Ar << AR_INDEX(E.ClassIndex);
-		Ar << AR_INDEX(E.ParentIndex);
-		if( Ar.Ver() >= 50 )
-			Ar << E.PackageIndex;
-		else //oldver
-			E.PackageIndex = 0;
+		Ar << AR_INDEX(E.SuperIndex);
+		Ar << E.PackageIndex;
 		Ar << E.ObjectName;
 		Ar << E.ObjectFlags;
 		Ar << AR_INDEX(E.SerialSize);
 		if( E.SerialSize )
 			Ar << AR_INDEX(E.SerialOffset);
-		if( Ar.IsLoading() )
-			E._Object = NULL;
 
 		return Ar;
 		unguard;
@@ -79,224 +79,46 @@ struct CORE_API FObjectExport
 //
 struct CORE_API FObjectImport
 {
-	// Persistent.
-	FName			ClassPackage;
-	FName			ClassName;
-	FName			_ObjectPackage;//oldver
-	INT				PackageIndex;
-	FName			ObjectName;
-
-	// Internal.
-	UObject*		Object;
-	ULinkerLoad*	SourceLinker;
-	INT             SourceIndex;
+	// Variables.
+	FName			ClassPackage;	// Persistent.
+	FName			ClassName;		// Persistent.
+	INT				PackageIndex;	// Persistent.
+	FName			ObjectName;		// Persistent.
+	UObject*		XObject;		// Internal (only really needed for saving, can easily be gotten rid of for loading).
+	ULinkerLoad*	SourceLinker;	// Internal.
+	INT             SourceIndex;	// Internal.
 
 	// Functions.
 	FObjectImport()
 	{}
 	FObjectImport( UObject* InObject )
-	:	ClassPackage	( InObject->GetClass()->GetParent()->GetFName())
+	:	ClassPackage	( InObject->GetClass()->GetOuter()->GetFName())
 	,	ClassName		( InObject->GetClass()->GetFName()		 )
 	,	PackageIndex	( 0                                      )
-	//oldver
-	,	_ObjectPackage	( InObject->GetParent() ? InObject->GetParent()->GetFName() : NAME_None )
 	,	ObjectName		( InObject->GetFName()					 )
-	,	Object			( InObject								 )
+	,	XObject			( InObject								 )
 	,	SourceLinker	( NULL									 )
-	,	SourceIndex		( -1									 )
-	{}
+	,	SourceIndex		( INDEX_NONE							 )
+	{
+			if( XObject )
+				UObject::GImportCount++;
+	}
 	friend FArchive& operator<<( FArchive& Ar, FObjectImport& I )
 	{
 		guard(FObjectImport<<);
 
 		Ar << I.ClassPackage << I.ClassName;
-		if( Ar.Ver()>=50 )
-		{
-			Ar << I.PackageIndex;
-			I._ObjectPackage = NAME_DevGarbage;//oldver
-		}
-		else//oldver
-		{
-			Ar << I._ObjectPackage;
-			I.PackageIndex = 0;
-		}
+		Ar << I.PackageIndex;
 		Ar << I.ObjectName;
 		if( Ar.IsLoading() )
 		{
-			I.SourceIndex = -1;
-			I.Object      = NULL;
+			I.SourceIndex = INDEX_NONE;
+			I.XObject     = NULL;
 		}
 		return Ar;
 
 		unguard;
 	}
-};
-
-/*----------------------------------------------------------------------------
-	File loaders and savers.
-----------------------------------------------------------------------------*/
-
-//
-// Ansi file saver.
-//
-class FArchiveFileSave : public FArchive
-{
-public:
-	char Filename[256];
-	FArchiveFileSave( const char* InFilename )
-	: File(NULL), Pos(0), BufferCount(0)
-	{
-		guard(FArchiveFileSave::FArchiveFileSave);
-		appStrcpy( Filename, InFilename );
-		File = appFopen( Filename, "w+b" );
-		if( File == NULL )
-			appThrowf( LocalizeError("OpenFailed") );
-		unguard;
-	}
-	FArchiveFileSave()
-	: File(NULL), Pos(0), BufferCount(0)
-	{}
-	~FArchiveFileSave()
-	{
-		guard(FArchiveFileSave::~FArchiveFileSave);
-		Close();
-		unguard;
-	}
-	virtual void Seek( INT InPos )
-	{
-		Flush();
-		if( appFseek(File,InPos,USEEK_SET) != 0 )
-			appThrowf( LocalizeError("SeekFailed") );
-		Pos = InPos;
-	}
-	INT Tell()
-	{
-		return Pos;
-	}
-	virtual FArchive& Serialize( void* V, INT Length )
-	{
-		Pos += Length;
-		INT Copy;
-		while( Length > (Copy=ARRAY_COUNT(Buffer)-BufferCount) )
-		{
-			appMemcpy( Buffer+BufferCount, V, Copy );
-			BufferCount += Copy;
-			Length      -= Copy;
-			V            = (BYTE*)V + Copy;
-			Flush();
-		}
-		if( Length )
-		{
-			appMemcpy( Buffer+BufferCount, V, Length );
-			BufferCount += Length;
-		}
-		return *this;
-	}
-//!!protected:
-	void Flush()
-	{
-		if( BufferCount )
-			if( appFwrite( Buffer, 1, BufferCount, File ) != BufferCount )
-				throw( LocalizeError("WriteFailed"), Filename );
-		BufferCount=0;
-	}
-	void Close()
-	{
-		if( File )
-		{
-			Flush();
-			appFclose( File );
-			File = NULL;
-		}
-	}
-	INT   BufferCount;
-	BYTE  Buffer[4096];
-	INT   Pos;
-	FILE* File;
-};
-
-//
-// File status.
-//
-enum {LoadBufferSize=4096};
-struct FFileStatus
-{
-	INT SavedPos;
-};
-
-//
-// Ansi file loader.
-//
-class FArchiveFileLoad : public FArchive
-{
-public:
-	char Filename[256];
-	INT Pos;
-	FArchiveFileLoad( const char* InFilename )
-	: File(NULL)
-	, Pos(0)
-	{
-		guard(FArchiveFileLoad::FArchiveFileLoad);
-		appStrcpy( Filename, InFilename );
-		File = appFopen( Filename, "rb" );	
-		if( File == NULL )
-			appThrowf( LocalizeError("OpenFailed") );
-		appFseek( File, 0, USEEK_END );
-		Eof = appFtell( File );
-		appFseek( File, 0, USEEK_SET );
-		unguard;
-	}
-	FArchiveFileLoad()
-	: File(NULL)
-	{}
-	~FArchiveFileLoad()
-	{
-		guard(FArchiveFileLoad::~FArchiveFileLoad);
-		if( File )
-			appFclose( File );
-		File = NULL;
-		unguard;
-	}
-	void Seek( INT InPos, INT InReadAhead=0 )
-	{
-		guard(FArchiveFileLoad::Seek);
-		check(InPos>=0);
-		check(InPos<=Eof);
-		INT Result = appFseek(File,InPos,USEEK_SET);
-		if( Result!=0 )
-			appErrorf( "Seek Failed %i/%i (%i): %i %i", InPos, Eof, Pos, Result, appFerror(File) );
-		unguard;
-		Pos = InPos;
-	}
-	INT Tell()
-	{
-		return appFtell( File );
-	}
-	void Push( FFileStatus& St, BYTE* NewBuffer )
-	{
-		St.SavedPos = appFtell( File );
-	}
-	void Pop( FFileStatus& St )
-	{
-		guardSlow(FArchiveFileLoad::Pop);
-		INT Result = appFseek( File, St.SavedPos, USEEK_SET );
-		if( Result!=0 )
-			appErrorf( "Seek Failed %i/%i (%i): %i %i", St.SavedPos, Eof, Pos, Result, appFerror(File) );
-		Pos = St.SavedPos;
-		unguardSlow;
-	}
-	FArchive& Serialize( void* V, INT Length )
-	{
-		INT Count = appFread( V, Length, 1, File );
-		if( Count!=1 && Length!=0 )
-			appErrorf( "appFread failed: Count=%i Length=%i Error=%i", Count, Length, appFerror(File) );
-		Pos += Length;
-		check(Pos<=Eof);
-		return *this;
-	}
-//!!private:
-	FILE* File;
-	INT Eof;
 };
 
 /*----------------------------------------------------------------------------
@@ -306,6 +128,19 @@ public:
 //
 // Unrealfile summary, stored at top of file.
 //
+struct FGenerationInfo
+{
+	INT ExportCount, NameCount;
+	FGenerationInfo( INT InExportCount, INT InNameCount )
+	: ExportCount(InExportCount), NameCount(InNameCount)
+	{}
+	friend FArchive& operator<<( FArchive& Ar, FGenerationInfo& Info )
+	{
+		guard(FGenerationInfo<<);
+		return Ar << Info.ExportCount << Info.NameCount;
+		unguard;
+	}
+};
 struct FPackageFileSummary
 {
 	// Variables.
@@ -315,12 +150,13 @@ struct FPackageFileSummary
 	INT		NameCount,		NameOffset;
 	INT		ExportCount,	ExportOffset;
 	INT     ImportCount,	ImportOffset;
-	INT		HeritageCount,	HeritageOffset;
+	FGuid	Guid;
+	TArray<FGenerationInfo> Generations;
 
 	// Constructor.
 	FPackageFileSummary()
 	{
-		appMemset( this, 0, sizeof(*this) );
+		appMemzero( this, sizeof(*this) );
 	}
 
 	// Serializer.
@@ -330,14 +166,38 @@ struct FPackageFileSummary
 
 		Ar << Sum.Tag;
 		Ar << Sum.FileVersion;
-
-		if( Sum.FileVersion >= 34 ) Ar << Sum.PackageFlags;//oldver
-		else if( Ar.IsLoading() ) Sum.PackageFlags=0;
-
+		Ar << Sum.PackageFlags;
 		Ar << Sum.NameCount     << Sum.NameOffset;
 		Ar << Sum.ExportCount   << Sum.ExportOffset;
 		Ar << Sum.ImportCount   << Sum.ImportOffset;
-		Ar << Sum.HeritageCount << Sum.HeritageOffset;
+		if( Sum.FileVersion>=68 )
+		{
+			INT GenerationCount = Sum.Generations.Num();
+			Ar << Sum.Guid << GenerationCount;
+			//!!67 had: return
+			if( Ar.IsLoading() )
+				Sum.Generations = TArray<FGenerationInfo>( GenerationCount );
+			for( INT i=0; i<GenerationCount; i++ )
+				Ar << Sum.Generations(i);
+		}
+		else //oldver
+		{
+			INT HeritageCount, HeritageOffset;
+			Ar << HeritageCount << HeritageOffset;
+			INT Saved = Ar.Tell();
+			if( HeritageCount )
+			{
+				Ar.Seek( HeritageOffset );
+				for( INT i=0; i<HeritageCount; i++ )
+					Ar << Sum.Guid;
+			}
+			Ar.Seek( Saved );
+			if( Ar.IsLoading() )
+			{
+				Sum.Generations.Empty( 1 );
+				new(Sum.Generations)FGenerationInfo(Sum.ExportCount,Sum.NameCount);
+			}
+		}
 
 		return Ar;
 		unguard;
@@ -353,11 +213,8 @@ struct FPackageFileSummary
 //
 class CORE_API ULinker : public UObject
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(ULinker,UObject,CLASS_Transient)
+	DECLARE_CLASS(ULinker,UObject,CLASS_Transient)
 	NO_DEFAULT_CONSTRUCTOR(ULinker)
-
-	// Constants.
-	enum {FNAME_SIZE=128};						// Maximum size of a filename.
 
 	// Variables.
 	UObject*				LinkerRoot;			// The linker's root object.
@@ -365,24 +222,25 @@ class CORE_API ULinker : public UObject
 	TArray<FName>			NameMap;			// Maps file name indices to name table indices.
 	TArray<FObjectImport>	ImportMap;			// Maps file object indices >=0 to external object names.
 	TArray<FObjectExport>	ExportMap;			// Maps file object indices >=0 to external object names.
-	TArray<FGuid>			Heritage;			// List of packages we're backwards compatible with.
 	INT						Success;			// Whether the object was constructed successfully.
-	DWORD					ContextFlags;		// Load flag mask.
+	FString					Filename;			// Filename.
+	DWORD					_ContextFlags;		// Load flag mask.
 
 	// Constructors.
-	ULinker( UObject* InRoot, const char* InFilename )
+	ULinker( UObject* InRoot, const TCHAR* InFilename )
 	:	LinkerRoot( InRoot )
 	,	Summary()
 	,	Success( 123456 )
-	,	ContextFlags( 0 )
+	,	Filename( InFilename )
+	,	_ContextFlags( 0 )
 	{
 		check(LinkerRoot);
 		check(InFilename);
 
 		// Set context flags.
-		if( (GIsEditor ) ) ContextFlags |= RF_LoadForEdit;
-		if( (GIsClient ) ) ContextFlags |= RF_LoadForClient;
-		if( (GIsServer ) ) ContextFlags |= RF_LoadForServer;
+		if( GIsEditor ) _ContextFlags |= RF_LoadForEdit;
+		if( GIsClient ) _ContextFlags |= RF_LoadForClient;
+		if( GIsServer ) _ContextFlags |= RF_LoadForServer;
 	}
 
 	// UObject interface.
@@ -391,21 +249,53 @@ class CORE_API ULinker : public UObject
 		guard(ULinker::Serialize);
 		Super::Serialize( Ar );
 
+		// Sizes.
+		ImportMap	.CountBytes( Ar );
+		ExportMap	.CountBytes( Ar );
+
 		// Prevent garbage collecting of linker's names and package.
 		Ar << NameMap << LinkerRoot;
-		INT i;
-		for( i=0; i<ExportMap.Num(); i++ )
+		{for( INT i=0; i<ExportMap.Num(); i++ )
 		{
 			FObjectExport& E = ExportMap(i);
-			Ar << E.ObjectName << E.OldGroup << E.ClassPackage << E.ClassName;
-		}
-		for( i=0; i<ImportMap.Num(); i++ )
+			Ar << E.ObjectName;
+		}}
+		{for( INT i=0; i<ImportMap.Num(); i++ )
 		{
 			FObjectImport& I = ImportMap(i);
 			Ar << *(UObject**)&I.SourceLinker;
-			Ar << I.ClassPackage << I.ClassName << I._ObjectPackage;
-		}
+			Ar << I.ClassPackage << I.ClassName;
+		}}
+		unguard;
+	}
 
+	// ULinker interface.
+	FString GetImportFullName( INT i )
+	{
+		guard(ULinkerLoad::GetImportFullName);
+		FString S;
+		for( INT j=-i-1; j!=0; j=ImportMap(-j-1).PackageIndex )
+		{
+			if( j != -i-1 )
+				S = US + TEXT(".") + S;
+			S = FString(*ImportMap(-j-1).ObjectName) + S;
+		}
+		return FString(*ImportMap(i).ClassName) + TEXT(" ") + S ;
+		unguard;
+	}
+	FString GetExportFullName( INT i, const TCHAR* FakeRoot=NULL )
+	{
+		guard(ULinkerLoad::GetExportFullName);
+		FString S;
+		for( INT j=i+1; j!=0; j=ExportMap(j-1).PackageIndex )
+		{
+			if( j != i+1 )
+				S = US + TEXT(".") + S;
+			S = FString(*ExportMap(j-1).ObjectName) + S;
+		}
+		INT ClassIndex = ExportMap(i).ClassIndex;
+		FName ClassName = ClassIndex>0 ? ExportMap(ClassIndex-1).ObjectName : ClassIndex<0 ? ImportMap(-ClassIndex-1).ObjectName : NAME_Class;
+		return FString(*ClassName) + TEXT(" ") + (FakeRoot ? FakeRoot : LinkerRoot->GetPathName()) + TEXT(".") + S;
 		unguard;
 	}
 };
@@ -417,42 +307,46 @@ class CORE_API ULinker : public UObject
 //
 // A file loader.
 //
-class ULinkerLoad : public ULinker, public FArchiveFileLoad
+class ULinkerLoad : public ULinker, public FArchive
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(ULinkerLoad,ULinker,CLASS_Transient)
+	DECLARE_CLASS(ULinkerLoad,ULinker,CLASS_Transient)
 	NO_DEFAULT_CONSTRUCTOR(ULinkerLoad)
 
 	// Friends.
 	friend class UObject;
-	friend class FPackageMap;
+	friend class UPackageMap;
 
 	// Variables.
-	DWORD LoadFlags;
-	INT FileSize;
-	CHAR Status[256];
+	DWORD					LoadFlags;
+	UBOOL					Verified;
+	INT						ExportHash[256];
+	TArray<FLazyLoader*>	LazyLoaders;
+	FArchive*				Loader;
 
 	// Constructor; all errors here throw exceptions which are fully recoverable.
-	ULinkerLoad( UObject* InParent, const char* InFilename, DWORD InLoadFlags )
+	ULinkerLoad( UObject* InParent, const TCHAR* InFilename, DWORD InLoadFlags )
 	:	ULinker( InParent, InFilename )
-	,	FArchiveFileLoad( InFilename )
 	,	LoadFlags( InLoadFlags )
 	{
 		guard(ULinkerLoad::ULinkerLoad);
-		debugf( "Loading: %s", InParent->GetFullName() );
+		debugf( TEXT("Loading: %s"), InParent->GetFullName() );
+		Loader = GFileManager->CreateFileReader( InFilename, 0, GError );
+		if( !Loader )
+			// Name the file: with exceptions disabled this throw is fatal and the last thing the log says.
+			appThrowf( TEXT("%s: %s"), LocalizeError("OpenFailed"), InFilename );
 
 		// Error if linker already loaded.
-		for( INT i=0; i<GObj.Loaders.Num(); i++ )
-			if( GObj.GetLoader(i)->LinkerRoot == LinkerRoot )
-				appThrowf( LocalizeError("LinkerExists"), LinkerRoot->GetClassName() );
+		{for( INT i=0; i<GObjLoaders.Num(); i++ )
+			if( GetLoader(i)->LinkerRoot == LinkerRoot )
+				appThrowf( LocalizeError("LinkerExists"), LinkerRoot->GetName() );}
 
 		// Begin.
-		GSystem->StatusUpdatef( 0, 0, LocalizeProgress("Loading"), Filename );
-		FileSize = appFSize(Filename);
+		GWarn->StatusUpdatef( 0, 0, LocalizeProgress("Loading"), *Filename );
 
 		// Set status info.
 		guard(InitAr);
 		ArVer       = PACKAGE_FILE_VERSION;
-		ArIsLoading = 1;
+		ArIsLoading = ArIsPersistent = 1;
 		ArForEdit   = GIsEditor;
 		ArForClient = 1;
 		ArForServer = 1;
@@ -465,14 +359,12 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		if( Cast<UPackage>(LinkerRoot) )
 			Cast<UPackage>(LinkerRoot)->PackageFlags = Summary.PackageFlags;
 		unguard;
-		//if( Summary.FileVersion < 61 )
-		//	debugf("!!!!!!!!!!!!!!!!!!!!!%s %i",Filename,Summary.FileVersion);
 
 		// Check tag.
 		guard(CheckTag);
 		if( Summary.Tag != PACKAGE_FILE_TAG )
 		{
-			GSystem->Warnf( LocalizeError("BinaryFormat"), Filename );
+			GWarn->Logf( LocalizeError("BinaryFormat"), *Filename );
 			throw( LocalizeError("Aborted") );
 		}
 		unguard;
@@ -480,31 +372,19 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		// Validate the summary.
 		guard(CheckVersion);
 		if( Summary.FileVersion < PACKAGE_MIN_VERSION )
-			if( !GSystem->YesNof( LocalizeQuery("OldVersion"), Filename ) )
+			if( !GWarn->YesNof( LocalizeQuery("OldVersion"), *Filename ) )
 				throw( LocalizeError("Aborted") );
 		unguard;
 
-		// Allocate everything according to summary.
-		ImportMap   .AddZeroed( Summary.ImportCount   );
-		ExportMap   .AddZeroed( Summary.ExportCount   );
-		NameMap		.AddZeroed( Summary.NameCount     );
-		Heritage    .AddZeroed( Summary.HeritageCount );
-
-		// Load heritage map.
-		guard(LoadHeritage);
-		if( Summary.HeritageCount > 0 )
-		{
-			Seek( Summary.HeritageOffset );
-			for( INT i=0; i<Summary.HeritageCount; i++ )
-				*this << Heritage( i );
-		}
-		unguard;
+		// Slack everything according to summary.
+		ImportMap   .Empty( Summary.ImportCount   );
+		ExportMap   .Empty( Summary.ExportCount   );
+		NameMap		.Empty( Summary.NameCount     );
 
 		// Load and map names.
 		guard(LoadNames);
 		if( Summary.NameCount > 0 )
 		{
-			//debugf( NAME_Log, "Reading name table: %i names", Summary.NameCount );
 			Seek( Summary.NameOffset );
 			for( INT i=0; i<Summary.NameCount; i++ )
 			{
@@ -513,7 +393,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 				*this << NameEntry;
 
 				// Add it to the name table if it's needed in this context.				
-				NameMap(i) = (NameEntry.Flags & ContextFlags) ? FName( NameEntry.Name, FNAME_Add ) : NAME_None;
+				NameMap.AddItem( (NameEntry.Flags & _ContextFlags) ? FName( NameEntry.Name, FNAME_Add ) : NAME_None );
 			}
 		}
 		unguard;
@@ -522,10 +402,9 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		guard(LoadImportMap);
 		if( Summary.ImportCount > 0 )
 		{
-			//debugf( NAME_Log, "Reading import table: %i objects", Summary.ImportCount );
 			Seek( Summary.ImportOffset );
-			for( int i=0; i<Summary.ImportCount; i++ )
-				*this << ImportMap( i );
+			for( INT i=0; i<Summary.ImportCount; i++ )
+				*this << *new(ImportMap)FObjectImport;
 		}
 		unguard;
 
@@ -533,210 +412,282 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		guard(LoadExportMap);
 		if( Summary.ExportCount > 0 )
 		{
-			//debugf( NAME_Log, "Reading export table: %i objects", Summary.ExportCount );
 			Seek( Summary.ExportOffset );
 			for( INT i=0; i<Summary.ExportCount; i++ )
-				*this << ExportMap( i );
+				*this << *new(ExportMap)FObjectExport;
 		}
 		unguard;
 
-		// Generate export in-memory info.
-		guard(GenerateExportInfo);
-		for( INT i=0; i<Summary.ExportCount; i++ )
+		// Create export hash.
+		//warning: Relies on import & export tables, so must be done here.
+		{for( INT i=0; i<ARRAY_COUNT(ExportHash); i++ )
 		{
-			FObjectExport& Export = ExportMap(i);
-			if( Export.ClassIndex < 0 )
-			{
-				if( Ver() >= 50 )
-				{
-					FObjectImport& Import = ImportMap( -Export.ClassIndex-1 );
-					check(Import.PackageIndex<0);
-					Export.ClassPackage = ImportMap( -Import.PackageIndex-1 ).ObjectName;
-				}
-				else//oldver
-				{
-					Export.ClassPackage = ImportMap( -Export.ClassIndex-1 )._ObjectPackage;
-				}
-				Export.ClassName = ImportMap( -Export.ClassIndex-1 ).ObjectName;
-			}
-			else if( Export.ClassIndex > 0 )
-			{
-				Export.ClassPackage = LinkerRoot->GetFName();
-				Export.ClassName    = ExportMap( Export.ClassIndex-1 ).ObjectName;
-			}
-			else
-			{
-				Export.ClassPackage = NAME_Core;
-				Export.ClassName    = NAME_Class;
-			}
-		}
-		unguard;
+			ExportHash[i] = INDEX_NONE;
+		}}
+		{for( INT i=0; i<ExportMap.Num(); i++ )
+		{
+			INT iHash = HashNames( ExportMap(i).ObjectName, GetExportClassName(i), GetExportClassPackage(i) ) & (ARRAY_COUNT(ExportHash)-1);
+			ExportMap(i)._iHashNext = ExportHash[iHash];
+			ExportHash[iHash] = i;
+		}}
 
 		// Add this linker to the object manager's linker array.
-		GObj.Loaders.AddItem( this );
-		try
-		{
-			// Validate all imports and map them to their remote linkers.
-			guard(ValidateImports);
-			for( INT i=0; i<Summary.ImportCount; i++ )
-				VerifyImport( i );
-			unguard;
-		}
-		catch( char* Error )
-		{
-			GObj.Loaders.RemoveItem( this );
-			throw( Error );
-		}
+		GObjLoaders.AddItem( this );
+		if( !(LoadFlags & LOAD_NoVerify) )
+			Verify();
 
 		// Success.
 		Success = 1;
 
 		unguard;
 	}
+	void Verify()
+	{
+		guard(ULinkerLoad::Verify);
+		if( !Verified )
+		{
+			if( Cast<UPackage>(LinkerRoot) )
+				Cast<UPackage>(LinkerRoot)->PackageFlags &= ~PKG_BrokenLinks;
+			try
+			{
+				// Validate all imports and map them to their remote linkers.
+				guard(ValidateImports);
+				for( INT i=0; i<Summary.ImportCount; i++ )
+					VerifyImport( i );
+				unguard;
+			}
+			catch( TCHAR* Error )
+			{
+				GObjLoaders.RemoveItem( this );
+				throw( Error );
+			}
+		}
+		Verified=1;
+		unguard;
+	}
+	FName GetExportClassPackage( INT i )
+	{
+		guardSlow(ULinkerLoad::GetExportClassPackage);
+		FObjectExport& Export = ExportMap( i );
+		if( Export.ClassIndex < 0 )
+		{
+			FObjectImport& Import = ImportMap( -Export.ClassIndex-1 );
+			checkSlow(Import.PackageIndex<0);
+			return ImportMap( -Import.PackageIndex-1 ).ObjectName;
+		}
+		else if( Export.ClassIndex > 0 )
+		{
+			return LinkerRoot->GetFName();
+		}
+		else
+		{
+			return NAME_Core;
+		}
+		unguardSlow;
+	}
+	FName GetExportClassName( INT i )
+	{
+		guardSlow(GetExportClassName);
+		FObjectExport& Export = ExportMap(i);
+		if( Export.ClassIndex < 0 )
+		{
+			return ImportMap( -Export.ClassIndex-1 ).ObjectName;
+		}
+		else if( Export.ClassIndex > 0 )
+		{
+			return ExportMap( Export.ClassIndex-1 ).ObjectName;
+		}
+		else
+		{
+			return NAME_Class;
+		}
+		unguardSlow;
+	}
 
 	// Safely verify an import.
 	void VerifyImport( INT i )
 	{
 		guard(ULinkerLoad::VerifyImport);
+		SharewareHack://oldver
 		FObjectImport& Import = ImportMap(i);
-		if( Import.SourceIndex != -1 )
+		if
+		(	Import.SourceIndex	!= INDEX_NONE
+		||	Import.ClassPackage	== NAME_None
+		||	Import.ClassName	== NAME_None
+		||	Import.ObjectName	== NAME_None )
 		{
-			// Already verified.
+			// Already verified, or not relevent in this context.
 			return;
 		}
-		if
-		(	Import.ClassPackage  != NAME_None
-		&&	Import.ClassName     != NAME_None
-		&&	Import.ObjectName    != NAME_None
-		&&	(Ver()>=50 || Import._ObjectPackage!=NAME_None) )
-		{
-			UObject* Pkg=NULL;
-			if( Ver()>=50 )
-			{
-				if( Import.PackageIndex == 0 )
-				{
-					check(Import.ClassName==NAME_Package);
-					check(Import.ClassPackage==NAME_Core);
-					UPackage* TmpPkg = GObj.CreatePackage( NULL, *Import.ObjectName );
-					Import.SourceLinker = GObj.GetPackageLinker( TmpPkg, NULL, LOAD_Throw | (LoadFlags & LOAD_Propagate), NULL, NULL );
-				}
-				else
-				{
-					check(Import.PackageIndex<0);
-					VerifyImport( -Import.PackageIndex-1 );
-					Import.SourceLinker = ImportMap(-Import.PackageIndex-1).SourceLinker;
-					check(Import.SourceLinker);
-					FObjectImport* Top;
-					for
-					(	Top = &Import
-					;	Top->PackageIndex<0
-					;	Top = &ImportMap(-Top->PackageIndex-1) );
-					Pkg = GObj.CreatePackage( NULL, *Top->ObjectName );
-				}
-			}
-			else
-			{
-				//oldver
-				Pkg = GObj.CreatePackage( NULL, *Import._ObjectPackage );
-				Import.SourceLinker = GObj.GetPackageLinker( Pkg, NULL, LOAD_Throw | (LoadFlags & LOAD_Propagate), NULL, NULL );
-			}
 
-			//caveat: Fast enough, but could be much faster with hashing.
-			UBOOL SafeReplace = 0;
-			for( INT j=0; j<Import.SourceLinker->ExportMap.Num(); j++ )
+		// Find or load this import's linker.
+		INT Depth=0;
+		UObject* Pkg=NULL;
+		if( Import.PackageIndex == 0 )
+		{
+			check(Import.ClassName==NAME_Package);
+			check(Import.ClassPackage==NAME_Core);
+			UPackage* TmpPkg = CreatePackage( NULL, *Import.ObjectName );
+			SharewareKludge://oldver
+			try
 			{
-				FObjectExport& Source = Import.SourceLinker->ExportMap( j );
-				if
-				(	Source.ObjectName	== Import.ObjectName
-				&&	Source.ClassName	== Import.ClassName
-				&&	Source.ClassPackage	== Import.ClassPackage )
-				{
-					if( Ver()>=50 && Import.SourceLinker->Ver()>=50 && Import.PackageIndex<0 )
-					{
-						FObjectImport& ParentImport = ImportMap(-Import.PackageIndex-1);
-						if( ParentImport.SourceLinker )
-						{
-							if( ParentImport.SourceIndex==-1 )
-							{
-								if( Source.PackageIndex!=0 )
-								{
-									continue;
-								}
-							}
-							else if( ParentImport.SourceIndex+1 != Source.PackageIndex )
-							{
-								if( Source.PackageIndex!=0 )
-								{
-									continue;
-								}
-							}
-						}
-					}
-					if( !(Source.ObjectFlags & RF_Public) )
-						appThrowf( LocalizeError("FailedImportPrivate"), *Source.ClassName, Import.SourceLinker->LinkerRoot->GetClassName(), *Source.ObjectName );
-					Import.SourceIndex = j;
-					break;
-				}
+				Import.SourceLinker = GetPackageLinker( TmpPkg, NULL, LOAD_Throw | (LoadFlags & LOAD_Propagate), NULL, NULL );
 			}
+			catch( const TCHAR* Error )//oldver
+			{
+				if( TmpPkg->GetFName()==NAME_UnrealI )
+				{
+					TmpPkg = CreatePackage( NULL, TEXT("UnrealShare") );
+					goto SharewareKludge;
+				}
+				appThrowf( Error );
+			}
+		}
+		else
+		{
+			check(Import.PackageIndex<0);
+			VerifyImport( -Import.PackageIndex-1 );
+			Import.SourceLinker = ImportMap(-Import.PackageIndex-1).SourceLinker;
+#ifdef __EMSCRIPTEN__
+			// A nested import whose package is missing leaves SourceLinker NULL (GetPackageLinker returns NULL with
+			// catching off): mark broken links instead of aborting the module.
+			if( !Import.SourceLinker )
+			{
+				if( Cast<UPackage>(LinkerRoot) )
+					Cast<UPackage>(LinkerRoot)->PackageFlags |= PKG_BrokenLinks;
+				return;
+			}
+#else
+			check(Import.SourceLinker);
+#endif
+			FObjectImport* Top;
+			for
+			(	Top = &Import
+			;	Top->PackageIndex<0
+			;	Top = &ImportMap(-Top->PackageIndex-1),Depth++ );
+			Pkg = CreatePackage( NULL, *Top->ObjectName );
+		}
+
+#ifdef __EMSCRIPTEN__
+		// A missing referenced package resolves SourceLinker to NULL (GetPackageLinker returns NULL with catching
+		// off): bail as a broken import rather than dereference SourceLinker->ExportHash below. This covers a map
+		// that exists but references a package that is not present.
+		if( !Import.SourceLinker )
+		{
+			if( Cast<UPackage>(LinkerRoot) )
+				Cast<UPackage>(LinkerRoot)->PackageFlags |= PKG_BrokenLinks;
+			return;
+		}
+#endif
+		// Find this import within its existing linker.
+		UBOOL SafeReplace = 0;
+	Rehack://oldver
+		//new:
+		INT iHash = HashNames( Import.ObjectName, Import.ClassName, Import.ClassPackage) & (ARRAY_COUNT(ExportHash)-1);
+		for( INT j=Import.SourceLinker->ExportHash[iHash]; j!=INDEX_NONE; j=Import.SourceLinker->ExportMap(j)._iHashNext )
+		//old:
+		//for( INT j=0; j<Import.SourceLinker->ExportMap.Num(); j++ )
+		{
+			FObjectExport& Source = Import.SourceLinker->ExportMap( j );
+			UBOOL ClassHack = Import.ClassPackage==NAME_UnrealI && Import.SourceLinker->GetExportClassPackage(j)==NAME_UnrealShare;//oldver
 			if
-			(	Import.SourceIndex==-1
-			//&&	Import.SourceLinker->Ver()<58
-			&&	(	Import.ClassName==NAME_Texture
-				||	Import.ClassName==NAME_Sound
-				||	Import.ClassName==NAME_FireTexture
-				||	Import.ClassName==NAME_IceTexture
-				||	Import.ClassName==NAME_WaterTexture
-				||	Import.ClassName==NAME_WaveTexture
-				||	Import.ClassName==NAME_WetTexture ) )//oldver
+			(	(Source.ObjectName	                          ==Import.ObjectName               )
+			&&	(Import.SourceLinker->GetExportClassName   (j)==Import.ClassName                )
+			&&  (Import.SourceLinker->GetExportClassPackage(j)==Import.ClassPackage || ClassHack) )
 			{
-				// See if there's a match without the proper package.
-				for( INT j=0; j<Import.SourceLinker->ExportMap.Num(); j++ )
+				if( Import.PackageIndex<0 )
 				{
-					FObjectExport& Source = Import.SourceLinker->ExportMap( j );
-					if
-					(	Source.ObjectName	== Import.ObjectName
-					&&	Source.ClassName	== Import.ClassName
-					&&	Source.ClassPackage	== Import.ClassPackage )
+					FObjectImport& ParentImport = ImportMap(-Import.PackageIndex-1);
+					if( ParentImport.SourceLinker )
 					{
-						Import.SourceIndex = j;
-						break;
+						if( ParentImport.SourceIndex==INDEX_NONE )
+						{
+							if( Source.PackageIndex!=0 )
+							{
+								continue;
+							}
+						}
+						else if( ParentImport.SourceIndex+1 != Source.PackageIndex )
+						{
+							if( Source.PackageIndex!=0 )
+							{
+								continue;
+							}
+						}
+					}
+				}
+				if( !(Source.ObjectFlags & RF_Public) )
+				{
+					if( LoadFlags & LOAD_Forgiving )
+					{
+						if( Cast<UPackage>(LinkerRoot) )
+							Cast<UPackage>(LinkerRoot)->PackageFlags |= PKG_BrokenLinks;
+						debugf( TEXT("Broken import: %s %s (file %s)"), *Import.ClassName, *GetImportFullName(i), *Import.SourceLinker->Filename );
+						return;
+					}
+					appThrowf( LocalizeError("FailedImportPrivate"), *Import.ClassName, *GetImportFullName(i) );
+				}
+				Import.SourceIndex = j;
+				break;
+			}
+		}
+		if( appStricmp(*Import.ClassName,TEXT("Mesh"))==0 )//oldver
+		{
+			Import.ClassName=FName(TEXT("LodMesh"));
+			goto Rehack;
+		}
+
+		// If not found in file, see if it's a public native transient class.
+		if( Import.SourceIndex==INDEX_NONE && Pkg!=NULL )
+		{
+			UObject* ClassPackage = FindObject<UPackage>( NULL, *Import.ClassPackage );
+			if( ClassPackage )
+			{
+				UClass* FindClass = FindObject<UClass>( ClassPackage, *Import.ClassName );
+				if( FindClass )
+				{
+					UObject* FindObject = StaticFindObject( FindClass, Pkg, *Import.ObjectName );
+					if
+					(	(FindObject)
+					&&	(FindObject->GetFlags() & RF_Public)
+					&&	(FindObject->GetFlags() & RF_Native)
+					&&	(FindObject->GetFlags() & RF_Transient) )
+					{
+						Import.XObject = FindObject;
+						GImportCount++;
+					}
+					else if( FindClass->ClassFlags & CLASS_SafeReplace )
+					{
+						if( GCheckConflicts )
+							debugf( TEXT("Missing %s %s"), FindClass->GetName(), *GetImportFullName(i) );
+						SafeReplace = 1;
 					}
 				}
 			}
-			if( Import.SourceIndex==-1 && (Ver()<50 || Pkg!=NULL) )
+			if( !Import.XObject && Pkg!=NULL && Pkg->GetFName()==NAME_UnrealI && Depth==1 )//oldver
 			{
-				// If not found in file, see if it's a public transient class.
-				UObject* ClassPackage = FindObject<UPackage>( NULL, *Import.ClassPackage );
-				if( ClassPackage )
+				Import.PackageIndex = -ImportMap.Num()-1;
+				FObjectImport& New  = *new(ImportMap)FObjectImport;
+				New.ClassPackage	= NAME_Core;
+				New.ClassName		= NAME_Package;
+				New.PackageIndex	= 0;
+				New.ObjectName		= NAME_UnrealShare;
+				New.XObject			= NULL;
+				New.SourceLinker	= NULL;
+				New.SourceIndex		= INDEX_NONE;
+				VerifyImport(ImportMap.Num()-1);
+				goto SharewareHack;
+			}
+			if( !Import.XObject && !SafeReplace )
+			{
+				if( LoadFlags & LOAD_Forgiving )
 				{
-					UClass* FindClass = FindObject<UClass>( ClassPackage, *Import.ClassName );
-					if( FindClass )
-					{
-						UObject* FindObject = GObj.FindObject( FindClass, Pkg, *Import.ObjectName );
-						if
-						(	(FindObject)
-						&&	(FindObject->GetFlags() & RF_Public)
-						&&	(FindObject->GetFlags() & RF_Transient) )
-						{
-							Import.Object = FindObject;
-						}
-						else if( FindClass->ClassFlags & CLASS_SafeReplace )
-						{
-							SafeReplace = 1;
-						}
-					}
+					if( Cast<UPackage>(LinkerRoot) )
+						Cast<UPackage>(LinkerRoot)->PackageFlags |= PKG_BrokenLinks;
+					debugf( TEXT("Broken import: %s %s (file %s)"), *Import.ClassName, *GetImportFullName(i), *Import.SourceLinker->Filename );
+					return;
 				}
-				if( !Import.Object && !SafeReplace )
-				{
-					FString S = "";
-					for( INT j=-i-1; j!=0; j=ImportMap(-j-1).PackageIndex )
-					{
-						if( j != -i-1 )
-							S = FString(".") + S;
-						S = FString(*ImportMap(-j-1).ObjectName) + S;
-					}
-					appThrowf( LocalizeError("FailedImport"), *Import.ClassName, *S, Import.SourceLinker->Filename );
-				}
+				appThrowf( LocalizeError("FailedImport"), *Import.ClassName, *GetImportFullName(i) );
 			}
 		}
 		unguard;
@@ -746,40 +697,48 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 	void LoadAllObjects()
 	{
 		guard(ULinkerLoad::LoadAllObjects);
-
-		// Load all exports.
-		guard(LoadExports);
-		if( Summary.ExportCount > 0 )
-		{
-			//debugf( NAME_Log, "Loading all objects: %i objects", Summary.ExportCount );
-			for( INT i=0; i<Summary.ExportCount; i++ )
-				CreateExport( i );
-		}
-		unguard;
-
-		// Success.
+		for( INT i=0; i<Summary.ExportCount; i++ )
+			CreateExport( i );
 		unguardobj;
+	}
+
+	// Find the index of a specified object.
+	//!!without regard to specific package
+	INT FindExportIndex( FName ClassName, FName ClassPackage, FName ObjectName, INT PackageIndex )
+	{
+		guard(ULinkerLoad::FindExportIndex);
+	Rehack://oldver
+		INT iHash = HashNames( ObjectName, ClassName, ClassPackage ) & (ARRAY_COUNT(ExportHash)-1);
+		for( INT i=ExportHash[iHash]; i!=INDEX_NONE; i=ExportMap(i)._iHashNext )
+		{
+			if
+			(  (ExportMap(i).ObjectName  ==ObjectName                              )
+			&& (ExportMap(i).PackageIndex==PackageIndex || PackageIndex==INDEX_NONE)
+			&& (GetExportClassPackage(i) ==ClassPackage                            )
+			&& (GetExportClassName   (i) ==ClassName                               ) )
+			{
+				return i;
+			}
+		}
+		if( appStricmp(*ClassName,TEXT("Mesh"))==0 )//oldver.
+		{
+			ClassName = FName(TEXT("LodMesh"));
+			goto Rehack;
+		}
+		return INDEX_NONE;
+		unguard;
 	}
 
 	// Create a single object.
 	UObject* Create( UClass* ObjectClass, FName ObjectName, DWORD LoadFlags, UBOOL Checked )
 	{
 		guard(ULinkerLoad::Create);
-		//caveat: Fast enough, but could be much faster with hashing.
-		for( INT i=0; i<ExportMap.Num(); i++ )
-		{
-			if
-			(	ExportMap(i).ObjectName   == ObjectName
-			&&	ExportMap(i).ClassPackage == ObjectClass->GetParent()->GetFName()
-			&&	ExportMap(i).ClassName    == ObjectClass->GetFName() )
-			{
-				// Found it.
-				if( !(LoadFlags & LOAD_Verify) )
-					return CreateExport( i );
-				else
-					return (UObject*)-1;
-			}
-		}
+		//old:
+		//for( INT i=0; i<ExportMap.Num(); i++ )
+		//new:
+		INT Index = FindExportIndex( ObjectClass->GetFName(), ObjectClass->GetOuter()->GetFName(), ObjectName, INDEX_NONE );
+		if( Index!=INDEX_NONE )
+			return (LoadFlags & LOAD_Verify) ? (UObject*)-1 : CreateExport(Index);
 		if( Checked )
 			appThrowf( LocalizeError("FailedCreate"), ObjectClass->GetName(), *ObjectName );
 		return NULL;
@@ -788,25 +747,49 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 	void Preload( UObject* Object )
 	{
 		guard(ULinkerLoad::Preload);
+		check(IsValid());
 		check(Object);
-		if( Object->GetLinker() )
+		if( Object->GetFlags() & RF_Preloading )
 		{
-			// If this is a struct, preload its super.
-			if(	Object->IsA(UStruct::StaticClass) )
-				if( ((UStruct*)Object)->SuperField )
-					Object->GetLinker()->Preload( ((UStruct*)Object)->SuperField );
-
+			// Warning for internal development.
+			//debugf( "Object preload reentrancy: %s", Object->GetFullName() );
+		}
+		if( Object->GetLinker()==this )
+		{
 			// Preload the object if necessary.
 			if( Object->GetFlags() & RF_NeedLoad )
 			{
+				// If this is a struct, preload its super.
+				if(	Object->IsA(UStruct::StaticClass()) )
+					if( ((UStruct*)Object)->SuperField )
+						Preload( ((UStruct*)Object)->SuperField );
+
 				// Load the local object now.
-				Object->GetLinker()->LoadObject( Object );
+				guard(LoadObject);
+				FObjectExport& Export = ExportMap( Object->_LinkerIndex );
+				check(Export._Object==Object);
+				INT SavedPos = Loader->Tell();
+				Loader->Seek( Export.SerialOffset );
+				Loader->Precache( Export.SerialSize );
+
+				// Load the object.
+				Object->ClearFlags ( RF_NeedLoad );
+				Object->SetFlags   ( RF_Preloading );
+				Object->Serialize  ( *this );
+				Object->ClearFlags ( RF_Preloading );
+				//debugf(NAME_Log,"    %s: %i", Object->GetFullName(), Export.SerialSize );
+
+				// Make sure we serialized the right amount of stuff.
+				if( Tell()-Export.SerialOffset != Export.SerialSize )
+					appErrorf( LocalizeError("SerialSize"), Object->GetFullName(), Tell()-Export.SerialOffset, Export.SerialSize );
+				Loader->Seek( SavedPos );
+				unguardf(( TEXT("(%s %i==%i/%i %i %i)"), Object->GetFullName(), Loader->Tell(), Loader->Tell(), Loader->TotalSize(), ExportMap( Object->_LinkerIndex ).SerialOffset, ExportMap( Object->_LinkerIndex ).SerialSize ));
 			}
-			else if( Object->GetFlags() & RF_Preloading )
-			{
-				// Warning for internal development.
-				//debugf( "Object preload reentrancy: %s", Object->GetFullName() );
-			}
+		}
+		else if( Object->GetLinker() )
+		{
+			// Send to the object's linker.
+			Object->GetLinker()->Preload( Object );
 		}
 		unguard;
 	}
@@ -819,144 +802,72 @@ private:
 
 		// Map the object into our table.
 		FObjectExport& Export = ExportMap( Index );
-		if( Export._Object )
+		if( !Export._Object && (Export.ObjectFlags & _ContextFlags) )
 		{
-			return Export._Object;
-		}
-		else if
-		(	(Export.ObjectFlags & ContextFlags)
-		&&	(Ver()>=57 || appStricmp(*Export.ClassName,"Camera")) )
-		{
-			check(Export._Object==NULL);
-			check(Export.ObjectName!=NAME_None);
+			check(Export.ObjectName!=NAME_None || !(Export.ObjectFlags&RF_Public));
 
 			// Get the object's class.
 			UClass* LoadClass = (UClass*)IndexToObject( Export.ClassIndex );
 			if( !LoadClass )
-				LoadClass = UClass::StaticClass;
+				LoadClass = UClass::StaticClass();
 			check(LoadClass);
-			check(LoadClass->GetClass()==UClass::StaticClass);
+			check(LoadClass->GetClass()==UClass::StaticClass());
+			if( LoadClass->GetFName()==NAME_Camera )//oldver
+				return NULL;
 			Preload( LoadClass );
 
-			// Get the object's package.
+			// Get the outer object. If that caused the object to load, return it.
 			UObject* ThisParent = Export.PackageIndex ? IndexToObject(Export.PackageIndex) : LinkerRoot;
-
-			// If preloading the class caused this object to load, return it now.
 			if( Export._Object )
 				return Export._Object;
 
+			//oldver: Move actors from root to level.
+			/*if( Ver() <= 61 )
+			{
+				static UClass* ActorClass = FindObject<UClass>(ANY_PACKAGE,"Actor");
+				static UClass* LevelClass = FindObject<UClass>(ANY_PACKAGE,"Level");
+				if( ActorClass && LoadClass->IsChildOf(ActorClass) && ThisParent==LinkerRoot )
+					ThisParent = StaticFindObjectChecked( LevelClass, LinkerRoot, "MyLevel" );
+			}*/
+
 			// Create the export object.
-			Export._Object = GObj.ConstructObject
+			Export._Object = StaticConstructObject
 			(
 				LoadClass,
 				ThisParent,
 				Export.ObjectName,
-				(Export.ObjectFlags & RF_Load) | RF_NeedLoad | RF_NeedPostLoad,
-				NULL
+				(Export.ObjectFlags & RF_Load) | RF_NeedLoad | RF_NeedPostLoad
 			);
-			debugfSlow( NAME_DevLoad, "Created %s", Export._Object->GetFullName() );
 			Export._Object->SetLinker( this, Index );
+			GObjLoaded.AddItem( Export._Object );
+			debugfSlow( NAME_DevLoad, TEXT("Created %s"), Export._Object->GetFullName() );
 
 			// If it's a struct or class, set its parent.
-			if( Export._Object->IsA(UStruct::StaticClass) && Export.ParentIndex!=0 )
-				((UStruct*)Export._Object)->SuperField = (UStruct*)IndexToObject( Export.ParentIndex );
+			if( Export._Object->IsA(UStruct::StaticClass()) && Export.SuperIndex!=0 )
+				((UStruct*)Export._Object)->SuperField = (UStruct*)IndexToObject( Export.SuperIndex );
 
-			// If it's a class, set its vtable.
-			if( Export._Object->IsA( UClass::StaticClass ) )
+			// If it's a class, bind it to C++.
+			if( Export._Object->IsA( UClass::StaticClass() ) )
 				((UClass*)Export._Object)->Bind();
-
-			return Export._Object;
 		}
-		else return NULL;
-		unguardf(( "(%s %i %p)", *ExportMap(Index).ObjectName, Tell(), File ));
+		return Export._Object;
+		unguardf(( TEXT("(%s %i)"), *ExportMap(Index).ObjectName, Tell() ));
 	}
 
 	// Return the loaded object corresponding to an import index; any errors are fatal.
 	UObject* CreateImport( INT Index )
 	{
 		guard(ULinkerLoad::CreateImport);
-
 		FObjectImport& Import = ImportMap( Index );
-		if( !Import.Object && (LoadFlags & LOAD_KeepImports) )
+		if( !Import.XObject && Import.SourceIndex>=0 )
 		{
-			// If keeping existing imports, try to map to existing object.
-			UObject* ClassPackage = FindObject<UPackage>( NULL, *Import.ClassPackage );
-			if( ClassPackage )
-			{
-				UClass* FindClass = FindObject<UClass>( ClassPackage, *Import.ClassName );
-				if( FindClass )
-				{
-					UObject* ObjectPackage;
-					if( Ver()>=50 && Import.PackageIndex )
-					{
-						check(Import.PackageIndex<0);
-						ObjectPackage = IndexToObject( Import.PackageIndex );
-					}
-					else if( Ver()>=50 )
-					{
-						ObjectPackage = NULL;
-					}
-					else
-					{
-						//oldver
-						ObjectPackage = FindObject<UPackage>( NULL, *Import._ObjectPackage );
-					}
-					if( ObjectPackage )
-					{
-						UObject* Found = GObj.FindObject( FindClass, ObjectPackage, *Import.ObjectName );
-						if( Found && Found->GetLinker() )
-						{
-							//debugf( "Imported existing %s", Found->GetFullName() );
-							Import.Object = Found;
-						}
-					}
-				}
-			}
-		}
-		if( !Import.Object && Import.SourceIndex>=0 )
-		{
-			check(Import.SourceLinker);
 			//debugf( "Imported new %s %s.%s", *Import.ClassName, *Import.ObjectPackage, *Import.ObjectName );
-			Import.Object = Import.SourceLinker->CreateExport( Import.SourceIndex );
+			check(Import.SourceLinker);
+			Import.XObject = Import.SourceLinker->CreateExport( Import.SourceIndex );
+			GImportCount++;
 		}
-		return Import.Object;
+		return Import.XObject;
 		unguard;
-	}
-
-	// Load an object; any errors here are fatal.
-	void LoadObject( UObject* Object )
-	{
-		guard(ULinkerLoad::LoadObject);
-		check(IsValid());
-		check(Object->GetLinker()==this);
-		check(Object->GetFlags() & RF_NeedLoad);
-
-		// Update flags.
-		Object->ClearFlags( RF_NeedLoad );
-		Object->SetFlags( RF_Preloading );
-
-		// Find export definition.
-		FObjectExport& Export = ExportMap( Object->GetLinkerIndex() );
-		check(Export._Object==Object);
-
-		// Go to the object's position.
-		FFileStatus SavedStatus;
-		BYTE NewBuffer[LoadBufferSize];
-		Push( SavedStatus, NewBuffer );
-		Seek( Export.SerialOffset, Export.SerialSize );
-
-		// Load the object.
-		Object->Serialize( *this );
-		//debugf(NAME_Log,"    %s: %i", Object->GetFullName(), Export.Size );
-
-		// Make sure we serialized the right amount of stuff.
-		//if( Tell()-Export.SerialOffset != Export.SerialSize )
-		//	appErrorf( LocalizeError("SerialSize"), Object->GetFullName(), Tell()-Export.SerialOffset, Export.SerialSize );
-
-		// Restore position.
-		Pop( SavedStatus );
-		Object->ClearFlags( RF_Preloading );
-		unguardf(( "(%s %i==%i/%i (%i %i) %p)", Object->GetFullName(), Tell(), Pos, Eof, ExportMap( Object->GetLinkerIndex() ).SerialOffset, ExportMap( Object->GetLinkerIndex() ).SerialSize, File ));
 	}
 
 	// Map an import/export index to an object; all errors here are fatal.
@@ -979,60 +890,143 @@ private:
 		unguard;
 	}
 
+	// Detach an export from this linker.
+	void DetachExport( INT i )
+	{
+		guard(ULinkerLoad::DetachExport);
+		FObjectExport& E = ExportMap( i );
+		check(E._Object);
+		if( !E._Object->IsValid() )
+			appErrorf( TEXT("Linker object %s %s.%s is invalid"), *GetExportClassName(i), LinkerRoot->GetName(), *E.ObjectName );
+		if( E._Object->GetLinker()!=this )
+			appErrorf( TEXT("Linker object %s %s.%s mislinked"), *GetExportClassName(i), LinkerRoot->GetName(), *E.ObjectName );
+		if( E._Object->_LinkerIndex!=i )
+			appErrorf( TEXT("Linker object %s %s.%s misindexed"), *GetExportClassName(i), LinkerRoot->GetName(), *E.ObjectName );
+		ExportMap(i)._Object->SetLinker( NULL, INDEX_NONE );
+		unguard;
+	}
+
 	// UObject interface.
+	void Serialize( FArchive& Ar )
+	{
+		guard(ULinkerLoad::Serialize);
+		Super::Serialize( Ar );
+		LazyLoaders.CountBytes( Ar );
+		unguard;
+	}
 	void Destroy()
 	{
 		guard(ULinkerLoad::Destroy);
-		debugf( "Unloading: %s", LinkerRoot->GetFullName() );
+		debugf( TEXT("Unloading: %s"), LinkerRoot->GetFullName() );
+
+		// Detach all lazy loaders.
+		DetachAllLazyLoaders( 0 );
 
 		// Detach all objects linked with this linker.
 		for( INT i=0; i<ExportMap.Num(); i++ )
-		{
-			FObjectExport& E = ExportMap(i);
-			if( E._Object )
-			{
-				if( !E._Object->IsValid() )
-					appErrorf( "Linker object %s %s.%s is invalid", *E.ClassName, LinkerRoot->GetName(), *E.ObjectName );
-				if( E._Object->GetLinker()!=this )
-					appErrorf( "Linker object %s %s.%s mislinked", *E.ClassName, LinkerRoot->GetName(), *E.ObjectName );
-				if( E._Object->GetLinkerIndex()!=i )
-					appErrorf( "Linker object %s %s.%s misindexed", *E.ClassName, LinkerRoot->GetName(), *E.ObjectName );
-				ExportMap(i)._Object->SetLinker( NULL, INDEX_NONE );
-			}
-		}
+			if( ExportMap(i)._Object )
+				DetachExport( i );
 
 		// Remove from object manager, if it has been added.
-		GObj.Loaders.RemoveItem( this );
+		GObjLoaders.RemoveItem( this );
+		if( Loader )
+			delete Loader;
+		Loader = NULL;
 
-		ULinker::Destroy();
+		Super::Destroy();
 		unguardobj;
 	}
 
 	// FArchive interface.
+	void AttachLazyLoader( FLazyLoader* LazyLoader )
+	{
+		guard(ULinkerLoad::AttachLazyLoader);
+		checkSlow(LazyLoader->SavedAr==NULL);
+		checkSlow(LazyLoaders.FindItemIndex(LazyLoader)==INDEX_NONE);
+
+		LazyLoaders.AddItem( LazyLoader );
+		LazyLoader->SavedAr  = this;
+		LazyLoader->SavedPos = Tell();
+
+		unguard;
+	}
+	void DetachLazyLoader( FLazyLoader* LazyLoader )
+	{
+		guard(ULinkerLoad::DetachLazyLoader);
+		checkSlow(LazyLoader->SavedAr==this);
+
+		INT RemovedCount = LazyLoaders.RemoveItem(LazyLoader);
+		if( RemovedCount!=1 )
+			appErrorf( TEXT("Detachment inconsistency: %i (%s)"), RemovedCount, *Filename );
+		LazyLoader->SavedAr = NULL;
+		LazyLoader->SavedPos = 0;
+
+		unguard;
+	}
+	void DetachAllLazyLoaders( UBOOL Load )
+	{
+		guard(ULinkerLoad::DetachAllLazyLoaders);
+		for( INT i=0; i<LazyLoaders.Num(); i++ )
+		{
+			FLazyLoader* LazyLoader = LazyLoaders( i );
+			if( Load )
+				LazyLoader->Load();
+			LazyLoader->SavedAr  = NULL;
+			LazyLoader->SavedPos = 0;
+		}
+		LazyLoaders.Empty();
+		unguard;
+	}
+
+	// FArchive interface.
+	void Seek( INT InPos )
+	{
+		guard(ULinkerLoad::Seek);
+		Loader->Seek( InPos );
+		unguard;
+	}
+	INT Tell()
+	{
+		guard(ULinkerLoad::Tell);
+		return Loader->Tell();
+		unguard;
+	}
+	INT TotalSize()
+	{
+		guard(ULinkerLoad::TotalSize);
+		return Loader->TotalSize();
+		unguard;
+	}
+	void Serialize( void* V, INT Length )
+	{
+		guard(ULinkerLoad::Serialize);
+		Loader->Serialize( V, Length );
+		unguard;
+	}
 	FArchive& operator<<( UObject*& Object )
 	{
 		guard(ULinkerLoad<<UObject);
 
 		INT Index;
-		*this << AR_INDEX(Index);
+		*Loader << AR_INDEX(Index);
 		Object = IndexToObject( Index );
 
 		return *this;
-		unguardf(( "(%s %i %p))", GetFullName(), Tell(), File ));
+		unguardf(( TEXT("(%s %i))"), GetFullName(), Tell() ));
 	}
 	FArchive& operator<<( FName& Name )
 	{
 		guard(ULinkerLoad<<FName);
 
 		NAME_INDEX NameIndex;
-		*this << AR_INDEX(NameIndex);
+		*Loader << AR_INDEX(NameIndex);
 
 		if( !NameMap.IsValidIndex(NameIndex) )
-			appErrorf( "Bad name index %i/%i", NameIndex, NameMap.Num() );	
+			appErrorf( TEXT("Bad name index %i/%i"), NameIndex, NameMap.Num() );	
 		Name = NameMap( NameIndex );
 
 		return *this;
-		unguardf(( "(%s %i %p))", GetFullName(), Tell(), File ));
+		unguardf(( TEXT("(%s %i))"), GetFullName(), Tell() ));
 	}
 };
 
@@ -1043,37 +1037,54 @@ private:
 //
 // A file saver.
 //
-class ULinkerSave : public ULinker, public FArchiveFileSave
+class ULinkerSave : public ULinker, public FArchive
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(ULinkerSave,ULinker,CLASS_Transient);
+	DECLARE_CLASS(ULinkerSave,ULinker,CLASS_Transient);
 	NO_DEFAULT_CONSTRUCTOR(ULinkerSave);
 
 	// Variables.
+	FArchive* Saver;
 	TArray<INT> ObjectIndices;
 	TArray<INT> NameIndices;
 
 	// Constructor.
-	ULinkerSave( UObject* InParent, const char* InFilename )
+	ULinkerSave( UObject* InParent, const TCHAR* InFilename )
 	:	ULinker( InParent, InFilename )
-	,	FArchiveFileSave( InFilename )
+	,	Saver( NULL )
 	{
+		// Create file saver.
+		Saver = GFileManager->CreateFileWriter( InFilename, 0, GThrow );
+		if( !Saver )
+			// Name the file (see the loader above).
+			appThrowf( TEXT("%s: %s"), LocalizeError("OpenFailed"), InFilename );
+
 		// Set main summary info.
 		Summary.Tag           = PACKAGE_FILE_TAG;
 		Summary.FileVersion	  = PACKAGE_FILE_VERSION;
 		Summary.PackageFlags  = Cast<UPackage>(LinkerRoot) ? Cast<UPackage>(LinkerRoot)->PackageFlags : 0;
 
 		// Set status info.
-		ArIsSaving  = 1;
-		ArForEdit   = GIsEditor;
-		ArForClient = 1;
-		ArForServer = 1;
+		ArIsSaving     = 1;
+		ArIsPersistent = 1;
+		ArForEdit      = GIsEditor;
+		ArForClient    = 1;
+		ArForServer    = 1;
 
 		// Allocate indices.
-		ObjectIndices.AddZeroed( GObj.Objects.Num() );
+		ObjectIndices.AddZeroed( UObject::GObjObjects.Num() );
 		NameIndices  .AddZeroed( FName::GetMaxNames() );
 
 		// Success.
 		Success=1;
+	}
+	void Destroy()
+	{
+		guard(ULinkerSave::Destroy);
+		if( Saver )
+			delete Saver;
+		Saver = NULL;
+		Super::Destroy();
+		unguard;
 	}
 
 	// FArchive interface.
@@ -1089,6 +1100,8 @@ class ULinkerSave : public ULinker, public FArchiveFileSave
 		return Object ? ObjectIndices(Object->GetIndex()) : 0;
 		unguardobjSlow;
 	}
+
+	// FArchive interface.
 	FArchive& operator<<( FName& Name )
 	{
 		guardSlow(ULinkerSave<<FName);
@@ -1102,6 +1115,18 @@ class ULinkerSave : public ULinker, public FArchiveFileSave
 		INT Save = Obj ? ObjectIndices(Obj->GetIndex()) : 0;
 		return *this << AR_INDEX(Save);
 		unguardobjSlow;
+	}
+	void Seek( INT InPos )
+	{
+		Saver->Seek( InPos );
+	}
+	INT Tell()
+	{
+		return Saver->Tell();
+	}
+	void Serialize( void* V, INT Length )
+	{
+		Saver->Serialize( V, Length );
 	}
 };
 

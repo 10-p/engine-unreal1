@@ -1,25 +1,23 @@
 #include <string.h>
 #include <ctype.h>
 
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+// The worker creates and presents its own WebGL context; see OpenWindow.
+#include <stdint.h>
+#include <emscripten/html5.h>
+#include <emscripten/html5_webgl.h>
+#endif
+
 #include "NSDLDrv.h"
 #include "NSDLInputTest.h"
 #include "UnRender.h"
 
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-// The worker creates and presents its own WebGL context; see OpenWindow and Unlock.
-#include <stdint.h>
-#include <emscripten/html5.h>
-#include <emscripten/html5_webgl.h>
-
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 #include <math.h>
-// The canvas backing store must be the canvas's device-pixel size, or the browser resamples the picture and
-// blurs it on a scaled display. SDL2's Emscripten backend measures and sets the CSS size of #canvas (its
-// pixel_ratio is 1 without SDL_WINDOW_ALLOW_HIGHDPI) and reports that in WINDOWEVENT_RESIZED. Passing the
-// device size to SDL_SetWindowSize makes SDL set the backing store to exactly that (CSS untouched), report it
-// from SDL_GetWindowSize and rescale menu mouse coordinates into it by itself. Both calls are sync-proxied to
-// the main thread; SDL already makes the first from this thread on every mouse move. Returns false when the
-// box reads 0x0 (display:none) so the caller keeps SDL's own numbers.
+// The canvas's device-pixel size, so the backing store matches the panel (SDL2's Emscripten backend sizes it
+// to the CSS size, which the browser then resamples). Passed to SDL_SetWindowSize, it makes SDL set the backing
+// store to exactly that (CSS untouched) and rescale menu mouse coordinates into it. Both calls are sync-proxied
+// to the main thread. Returns false when the box reads 0x0 (display:none), so the caller keeps SDL's numbers.
 static UBOOL ufrontCanvasDevicePixelSize( INT& OutW, INT& OutH )
 {
 	double CssW = 0.0, CssH = 0.0;
@@ -33,7 +31,6 @@ static UBOOL ufrontCanvasDevicePixelSize( INT& OutW, INT& OutH )
 	OutW = W; OutH = H;
 	return 1;
 }
-#endif
 #endif
 
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
@@ -64,7 +61,8 @@ const BYTE UNSDLViewport::MouseButtonMap[6] =
 };
 
 //
-// SDL_CONTROLLER_BUTTON_ -> EInputKey translation map.
+// SDL_CONTROLLER_BUTTON_ -> EInputKey translation map: the pad's Joy keys, which the bindings give their actions.
+// While the pad has the menus' cursor, PadMenuKey stands the menus' keys in for some of them.
 //
 const BYTE UNSDLViewport::JoyButtonMap[SDL_CONTROLLER_BUTTON_MAX] =
 {
@@ -83,28 +81,6 @@ const BYTE UNSDLViewport::JoyButtonMap[SDL_CONTROLLER_BUTTON_MAX] =
 	/* BUTTON_DPAD_DOWN     */ IK_JoyPovDown,
 	/* BUTTON_DPAD_LEFT     */ IK_JoyPovLeft,
 	/* BUTTON_DPAD_RIGHT    */ IK_JoyPovRight,
-};
-
-//
-// SDL_CONTROLLER_BUTTON_ -> EInputKey translation map for UI controls.
-//
-const BYTE UNSDLViewport::JoyButtonMapUI[SDL_CONTROLLER_BUTTON_MAX] =
-{
-	/* BUTTON_A             */ IK_Enter,
-	/* BUTTON_B             */ IK_Escape,
-	/* BUTTON_X             */ IK_N,
-	/* BUTTON_Y             */ IK_Y,
-	/* BUTTON_BACK          */ IK_Escape,
-	/* BUTTON_GUIDE         */ IK_Escape,
-	/* BUTTON_START         */ IK_Escape,
-	/* BUTTON_LEFTSTICK     */ IK_Joy8,
-	/* BUTTON_RIGHTSTICK    */ IK_Joy9,
-	/* BUTTON_LEFTSHOULDER  */ IK_Joy10,
-	/* BUTTON_RIGHTSHOULDER */ IK_Joy11,
-	/* BUTTON_DPAD_UP       */ IK_Up,
-	/* BUTTON_DPAD_DOWN     */ IK_Down,
-	/* BUTTON_DPAD_LEFT     */ IK_Left,
-	/* BUTTON_DPAD_RIGHT    */ IK_Right,
 };
 
 //
@@ -153,6 +129,10 @@ void UNSDLViewport::InitKeyMap()
 	KeyMap[SDL_SCANCODE_RALT] = IK_Alt;
 	KeyMap[SDL_SCANCODE_GRAVE] = IK_Tilde;
 	KeyMap[SDL_SCANCODE_ESCAPE] = IK_Escape;
+#if defined(__ANDROID__)
+	// The system's Back key (UNSDLClient::Init traps it) is the game's Escape.
+	KeyMap[SDL_SCANCODE_AC_BACK] = IK_Escape;
+#endif
 	KeyMap[SDL_SCANCODE_SPACE] = IK_Space;
 	KeyMap[SDL_SCANCODE_RETURN] = IK_Enter;
 	KeyMap[SDL_SCANCODE_BACKSPACE] = IK_Backspace;
@@ -187,36 +167,14 @@ void UNSDLViewport::InitKeyMap()
 	INIT_KEY_RANGE( SDL_SCANCODE_F1,   SDL_SCANCODE_F12,  IK_F1,      IK_F12 );
 	INIT_KEY_RANGE( SDL_SCANCODE_F13,  SDL_SCANCODE_F24,  IK_F13,     IK_F24 );
 
-#if defined(__ANDROID__)
-	// The system's Back (trapped by the client: SDL_HINT_ANDROID_TRAP_BACK_BUTTON) is Escape: back in the menus,
-	// the menu in a game.
-	KeyMap[SDL_SCANCODE_AC_BACK] = IK_Escape;
-#endif
-
 	#undef INIT_KEY_RANGE
-}
-
-#if defined(__ANDROID__)
-// A Back press went to the exit question (its release goes nowhere either).
-static UBOOL GBackAskedExit = 0;
-#endif
-
-//
-// Static init.
-//
-void UNSDLViewport::InternalClassInitializer( UClass* Class )
-{
-	guard(UNSDLViewport::InternalClassInitializer);
-	// Fill in keymap.
-	InitKeyMap();
-	unguard;
 }
 
 //
 // Constructor.
 //
 UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
-:	UViewport( InLevel, InClient )
+:	UViewport()
 ,	Client( InClient )
 {
 	guard(UNSDLViewport::UNSDLViewport);
@@ -225,6 +183,9 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 	SoftFB = NULL;
 	SoftFBBytes = 0;
 #endif
+
+	// Fill the scancode -> EInputKey map (a static array; idempotent) before any TickInput.
+	InitKeyMap();
 
 	// Set color bytes based on screen resolution.
 	SDL_DisplayMode Mode;
@@ -243,15 +204,22 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 
 	// Init input.
 	if( GIsEditor )
-		Input->Init( this, GSystem );
+		Input->Init( this );
 
 	Destroyed = false;
 	QuitRequested = false;
+	HoldCount = 0;
 	SoftwareFallback = 0;
+
+	appMemzero( PadKeySent, sizeof(PadKeySent) );
+	PadCursor = 0;
+	PadCursorX = PadCursorY = 0.f;
+	MenusFollowPointer = 0;
+	PadStickOut[0] = PadStickOut[1] = 0;
 	InputTest = NULL;
-	char InputTestFile[256];
-	if( Parse( appCmdLine(), "INPUTTEST=", InputTestFile, ARRAY_COUNT(InputTestFile) ) )
-		InputTest = new FNSDLInputTest( InputTestFile );
+	FString InputTestFile;
+	if( Parse( appCmdLine(), TEXT("INPUTTEST="), InputTestFile ) )
+		InputTest = new FNSDLInputTest( *InputTestFile );
 
 	unguard;
 }
@@ -260,10 +228,7 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 void UNSDLViewport::Destroy()
 {
 	guard(UNSDLViewport::Destroy);
-	if( Client->FullscreenViewport == this )
-	{
-		Client->FullscreenViewport = NULL;
-	}
+	// Note: FullscreenViewport tracking removed - Unreal 1 specific
 	delete InputTest;
 	InputTest = NULL;
 	UViewport::Destroy();
@@ -283,12 +248,12 @@ void UNSDLViewport::SetModeCursor()
 //
 // Update user viewport interface.
 //
-void UNSDLViewport::UpdateWindow()
+void UNSDLViewport::UpdateWindowFrame()
 {
-	guard(UNSDLViewport::UpdateViewportWindow);
+	guard(UNSDLViewport::UpdateWindowFrame);
 
 	// If not a window, exit.
-	if( hWnd==NULL || OnHold )
+	if( hWnd==NULL || HoldCount > 0 )
 		return;
 
 	// Set viewport window's name to show resolution.
@@ -318,75 +283,90 @@ void UNSDLViewport::UpdateWindow()
 	unguard;
 }
 
-#if !defined(__EMSCRIPTEN__) || !defined(__EMSCRIPTEN_PTHREADS__)
-//
-// The sample count a render device will run with: its NumAASamples (the compiled default, then the ini), read
-// from a probe instance of the device class; 0 for a device without the option.
-//
-static INT RenderDeviceAASamples( const char* Device )
-{
-	UClass* Class = Device[0] ? GObj.LoadClass( URenderDevice::StaticClass, NULL, Device, NULL, LOAD_NoWarn | LOAD_KeepImports, NULL ) : NULL;
-	if( !Class )
-		return 0;
-	for( TFieldIterator<UIntProperty> It( Class ); It; ++It )
-	{
-		if( appStricmp( It->GetName(), "NumAASamples" )==0 )
-		{
-			UObject* Probe = ConstructClassObject<UObject>( Class );
-			const INT Samples = *(INT*)( (BYTE*)Probe + It->Offset );
-			delete Probe;
-			return Samples;
-		}
-	}
-	return 0;
-}
-#endif
-
 //
 // Open a viewport window.
 //
-void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY )
+void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY )
 {
 	guard(UNSDLViewport::OpenWindow);
 	check(Actor);
-	check(!OnHold);
+	check(HoldCount == 0);
 	UBOOL DoRepaint=0, DoSetActive=0;
 	UBOOL DoOpenGL=0;
 	UBOOL NoHard=ParseParam( appCmdLine(), "nohard" );
 	SDL_GLprofile GLProfile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-	char Device[256] = "";	// the render device about to load, as configured
-	INT AASamples = 0;		// the multisampling asked of the window's GL surface
+	// The web and Android context's GLES major (3 = WebGL 2 / GLES 3, 2 = GLES 2): on the web every GL device gets
+	// WebGL 2; on Android XOpenGLDrv gets GLES 3 and the others GLES 2. Set from the device name below.
+	INT WebGLESMajor = 2;
+
+	// Clamp invalid sizes – SDL textures can't be 0x0
+	// If no size specified, try to read from config
+	if( NewX <= 0 || NewY <= 0 )
+	{
+		if( !Temporary && !GIsEditor )
+		{
+			// Try to get windowed viewport size from config
+			INT ConfigX = 0, ConfigY = 0;
+			if( GConfig->GetInt( TEXT("NSDLDrv.NSDLClient"), TEXT("WindowedViewportX"), ConfigX ) && ConfigX > 0 )
+				NewX = ConfigX;
+			if( GConfig->GetInt( TEXT("NSDLDrv.NSDLClient"), TEXT("WindowedViewportY"), ConfigY ) && ConfigY > 0 )
+				NewY = ConfigY;
+
+			// Then the client object (its compiled default), before the 320x240 floor: a retail ini has no
+			// [NSDLDrv.NSDLClient] section.
+			if( Client )
+			{
+				if( NewX <= 0 && Client->WindowedViewportX > 0 ) NewX = Client->WindowedViewportX;
+				if( NewY <= 0 && Client->WindowedViewportY > 0 ) NewY = Client->WindowedViewportY;
+			}
+		}
+		// Final fallback
+		if( NewX <= 0 ) NewX = 320;
+		if( NewY <= 0 ) NewY = 240;
+	}
 	NewX = Align(NewX,4);
+	debugf( NAME_Log, TEXT("OpenWindow: NewX=%d, NewY=%d"), NewX, NewY );
 
 	if( !Temporary && !GIsEditor && !NoHard && !SoftwareFallback )
 	{
 		// HACK: Just check if we're about to load OpenGLDrv. Not sure how else you would know to add the GL flag.
-		char Temp[256] = "";
-		GetConfigString( "Engine.Engine", "GameRenderDevice", Device, ARRAY_COUNT(Device) );
-		appStrcpy( Temp, Device );
-		appStrupr( Temp );
-		if( !appStrstr( Temp, "OPENGL" ) )
+		FString Temp;
+		Parse( appCmdLine(), TEXT("GAMERENDERDEVICE="), Temp );
+		if( Temp.Len() == 0 )
+			GConfig->GetString( TEXT("Engine.Engine"), TEXT("GameRenderDevice"), Temp );
+		appStrupr( (TCHAR*)*Temp );
+		if( Temp.InStr(TEXT("OPENGL")) == INDEX_NONE )
 		{
-			GetConfigString( "Engine.Engine", "WindowedRenderDevice", Device, ARRAY_COUNT(Device) );
-			appStrcpy( Temp, Device );
-			appStrupr( Temp );
-			if( appStrstr( Temp, "OPENGL" ) )
+			Parse( appCmdLine(), TEXT("WINDOWEDRENDERDEVICE="), Temp );
+			if( Temp.Len() == 0 )
+				GConfig->GetString( TEXT("Engine.Engine"), TEXT("WindowedRenderDevice"), Temp );
+			appStrupr( (TCHAR*)*Temp );
+			if( Temp.InStr(TEXT("OPENGL")) != INDEX_NONE )
 				DoOpenGL = 1;
 		}
 		else
 		{
 			DoOpenGL = 1;
 		}
-		if( DoOpenGL && appStrstr( Temp, "GLES" ) )
-			GLProfile = SDL_GL_CONTEXT_PROFILE_ES;
+		if( DoOpenGL && Temp.InStr(TEXT("GLES")) != INDEX_NONE )
+			GLProfile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
+		// XOpenGLDrv needs a GLES3 / WebGL 2 context.
+		if( DoOpenGL && Temp.InStr(TEXT("XOPENGL")) != INDEX_NONE )
+			WebGLESMajor = 3;
+#ifdef __EMSCRIPTEN__
+		// WebGL 2 for every GL device: NOpenGLESDrv's and gl4es's (OpenGLDrv/UTGLR) GLES2 calls run on it unchanged,
+		// and their antialiasing needs it (msaa-backbuffer.js).
+		if( DoOpenGL )
+			WebGLESMajor = 3;
+#endif
 	}
 
 	// User window of launcher if no parent window was specified.
 	if( !InParentWindow )
 	{
 		QWORD ParentPtr;
-		Parse( appCmdLine(), "HWND=", ParentPtr );
-		InParentWindow = (void*)ParentPtr;
+		Parse( appCmdLine(), TEXT("HWND="), ParentPtr );
+		InParentWindow = (PTRINT)ParentPtr;
 	}
 
 	if( Temporary )
@@ -407,32 +387,45 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 		}
 		else
 		{
-#if defined(__ANDROID__)
-			// The whole screen (immersive). SDL's Android window is the surface, the screen's size or the fixed size
-			// the app gave it (GameActivity.applyRenderScale); it cannot be resized from here, and SetClientSize
-			// takes its size whatever is asked.
-			Flags = SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN;
-#else
-			// Resizable, so the window can be resized and the viewport follows: the WINDOWEVENT_RESIZED
-			// handler in TickInput() syncs the engine viewport and framebuffer.
+			// Resizable: the viewport follows the OS window or the browser canvas (the WINDOWEVENT_RESIZED handler
+			// in TickInput()).
 			Flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE;
-#endif
 		}
 		if( DoOpenGL )
 		{
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-			// Do not ask SDL for a GL window. SDL_WINDOW_OPENGL makes SDL bring up its EGL path, Emscripten
-			// proxies EGL to the browser main thread, and the canvas has been transferred to this worker, so
-			// the main thread's getContext() throws InvalidStateError. The WebGL context is created further
-			// down; SDL is here for the window and input only, which need no GL flag.
+			// No SDL GL window on a worker: SDL's EGL path is proxied to the main thread, which can no longer see
+			// the transferred canvas (Emscripten #24792). The WebGL context is created further down; SDL keeps the
+			// window and input.
 #else
 			Flags |= SDL_WINDOW_OPENGL;
 #endif
 		}
+#if defined(__ANDROID__)
+		// The whole screen, landscape either way up, with the system bars hidden: SDLActivity reads the
+		// orientation hint when the window is created. The ini's StartupFullscreen stays off, so the viewport
+		// keeps the absolute mouse path the menus use with touch (ResizeViewport).
+		SDL_SetHint( SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight" );
+		Flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
 
 		// Set OpenGL attributes if needed.
 		if( DoOpenGL )
 		{
+#ifdef __EMSCRIPTEN__
+			// WebGL takes an ES profile at WebGLESMajor (Emscripten rejects the COMPATIBILITY profile).
+			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, WebGLESMajor );
+			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
+			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES );
+#elif defined(__ANDROID__)
+			// Android has GLES only: GLES 3.0 for XOpenGLDrv, GLES 2.0 for NOpenGLESDrv and OpenGLDrv/UTGLR's gl4es
+			// (WebGLESMajor, from the device name above), with a 24-bit depth buffer (SDL's default asks for 16).
+			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, WebGLESMajor );
+			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
+			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES );
+			SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 24 );
+			SDL_GL_SetAttribute( SDL_GL_STENCIL_SIZE, 8 );
+#else
 			if( GLProfile == SDL_GL_CONTEXT_PROFILE_ES )
 			{
 				// Request GLES2.
@@ -440,17 +433,6 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 				SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
 			}
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, GLProfile );
-#if defined(__ANDROID__)
-			// SDL asks EGL for a 16-bit depth buffer by default, and the GLES renderer z-fights in bands on one; the
-			// web build has the same 24-bit requirement.
-			SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 24 );
-#endif
-#if !defined(__EMSCRIPTEN__) || !defined(__EMSCRIPTEN_PTHREADS__)
-			// Multisampling belongs to the window's GL surface, so it is requested before the window and its
-			// context exist, from the render device's NumAASamples. It holds for the life of the window.
-			AASamples = RenderDeviceAASamples( Device );
-			SDL_GL_SetAttribute( SDL_GL_MULTISAMPLEBUFFERS, AASamples > 1 ? 1 : 0 );
-			SDL_GL_SetAttribute( SDL_GL_MULTISAMPLESAMPLES, AASamples > 1 ? AASamples : 0 );
 #endif
 		}
 
@@ -471,15 +453,6 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 		{
 			// Creating new viewport.
 			hWnd = SDL_CreateWindow( "", OpenX, OpenY, NewX, NewY, Flags );
-			if( !hWnd && DoOpenGL && AASamples > 1 )
-			{
-				// Try without multisampling.
-				debugf( NAME_Warning, "Could not create a %ix multisampled OpenGL window: %s. Trying without multisampling.", AASamples, SDL_GetError() );
-				SDL_GL_SetAttribute( SDL_GL_MULTISAMPLEBUFFERS, 0 );
-				SDL_GL_SetAttribute( SDL_GL_MULTISAMPLESAMPLES, 0 );
-				AASamples = 0;
-				hWnd = SDL_CreateWindow( "", OpenX, OpenY, NewX, NewY, Flags );
-			}
 			if( !hWnd && DoOpenGL )
 			{
 				// Try without GL.
@@ -516,26 +489,20 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 			if( !GLCtx )
 			{
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-				// Create the WebGL context directly, not through SDL2. SDL2's Emscripten GL path is all EGL
-				// (SDL_EGL_CreateContext_impl), and Emscripten's EGL emulation always proxies to the browser
-				// main thread. Under -sPROXY_TO_PTHREAD the canvas has been transferred to this worker, so the
-				// main thread can no longer getContext() on it and SDL_GL_CreateContext fails. This context
-				// belongs to the worker, so GL calls are not proxied.
-				//
-				// SDL2 still owns the window and all input; the only SDL call replaced is context creation.
+				// Create the WebGL context directly on the worker: SDL2's GL path is EGL, which Emscripten proxies to
+				// the main thread, where the transferred canvas is out of reach (Emscripten #24792). The context is the
+				// worker's own, so no GL call is proxied. SDL2 still owns the window and all input.
 				EmscriptenWebGLContextAttributes Attrs;
 				emscripten_webgl_init_context_attributes( &Attrs );
-				// WebGL 2, on which NOpenGLESDrv's GLES2 calls run unchanged, for its antialiasing
-				// (msaa-backbuffer.js needs multisampled renderbuffers).
+				// WebGL 2 (GLES 3).
 				Attrs.majorVersion              = 2;
 				Attrs.minorVersion              = 0;
 				Attrs.alpha                     = 0;
 				Attrs.depth                     = 1;
 				Attrs.stencil                   = 1;
 				Attrs.antialias                 = 0;
-				// explicitSwapControl + renderViaOffscreenBackBuffer are what make the frame ours to
-				// present: without them the browser composites at its own cadence and commit_frame() is
-				// meaningless on a worker.
+				// explicitSwapControl + renderViaOffscreenBackBuffer: the frame is presented by
+				// emscripten_webgl_commit_frame() in Unlock.
 				Attrs.explicitSwapControl       = 1;
 				Attrs.renderViaOffscreenBackBuffer = 1;
 				EMSCRIPTEN_WEBGL_CONTEXT_HANDLE WebGLCtx = emscripten_webgl_create_context( "#canvas", &Attrs );
@@ -552,7 +519,8 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 				{
 					appErrorf( "Could not make the worker WebGL context current" );
 				}
-				// Stash it where the rest of the viewport already tests for "do we have GL".
+				// Kept in GLCtx, which the rest of the viewport tests for GL. XOpenGL adopts it through
+				// emscripten_webgl_get_current_context(), as it adopts the SDL context on other builds.
 				GLCtx = (SDL_GLContext)(intptr_t)WebGLCtx;
 				debugf( NAME_Init, "Created WebGL 2.0 context on the worker (handle %i)", (INT)WebGLCtx );
 #else
@@ -577,25 +545,13 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 		else
 		{
-			// No SDL renderer here: SDL's Emscripten renderer is GLES-backed, so SDL_CreateRenderer goes through
-			// eglCreateContext, which Emscripten proxies to the browser main thread, where the canvas has been
-			// transferred to this worker and getContext() throws; the proxied call never completes and blocks
-			// the engine thread. SoftDrv renders into SoftFB instead, and Unlock blits it to the canvas through
-			// a 2D context. A null device never locks, so it pays nothing for this.
-			FramebufferFormat = SDL_PIXELFORMAT_ARGB8888;
-			ColorBytes   = SDL_BYTESPERPIXEL( FramebufferFormat );
+			// No SDL renderer on a worker: it is GLES-backed, and its proxied eglCreateContext would block the
+			// engine thread for good. SoftDrv renders into SoftFB and Unlock blits it to the transferred
+			// OffscreenCanvas through a 2D context; a device that never locks pays nothing.
+			SDLTexFormat = SDL_PIXELFORMAT_ARGB8888;
+			ColorBytes   = SDL_BYTESPERPIXEL( SDLTexFormat );
 			Caps         = 0;
-			INT Needed   = NewX * NewY * ColorBytes;
-			if( SoftFB && SoftFBBytes < Needed )
-			{
-				appFree( SoftFB );
-				SoftFB = NULL;
-			}
-			if( !SoftFB )
-			{
-				SoftFB = (BYTE*)appMalloc( Needed, "ufrontSoftFB" );
-				SoftFBBytes = Needed;
-			}
+			// SoftFB is allocated in Lock(), where SizeX/SizeY are final.
 		}
 #else
 		else
@@ -613,10 +569,10 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 				}
 			}
 			// Create framebuffer texture.
-			FramebufferFormat = SDL_PIXELFORMAT_ARGB8888;
-			ColorBytes = SDL_BYTESPERPIXEL( FramebufferFormat );
-			Caps = ( SDL_PIXELLAYOUT( FramebufferFormat ) == SDL_PACKEDLAYOUT_565 ) ? CC_RGB565 : 0;
-			SDLTex = SDL_CreateTexture( SDLRen, FramebufferFormat, SDL_TEXTUREACCESS_STREAMING, NewX, NewY );
+			SDLTexFormat = SDL_PIXELFORMAT_ARGB8888;
+			ColorBytes = SDL_BYTESPERPIXEL( SDLTexFormat );
+			Caps = ( SDL_PIXELLAYOUT( SDLTexFormat ) == SDL_PACKEDLAYOUT_565 ) ? CC_RGB565 : 0;
+			SDLTex = SDL_CreateTexture( SDLRen, SDLTexFormat, SDL_TEXTUREACCESS_STREAMING, NewX, NewY );
 			if( !SDLTex )
 			{
 				appErrorf( "Could not create framebuffer texture: %s", SDL_GetError() );
@@ -635,13 +591,12 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 			DisplaySize.h = DisplayMode.h;
 		}
 
-		// Adopt the window's real size instead of the ini size, and match the drawing buffer and the software
-		// framebuffer to it; WINDOWEVENT_RESIZED (TickInput) keeps it in sync.
+		// Adopt the real drawable size instead of the ini size (on the web, the canvas); WINDOWEVENT_RESIZED
+		// (TickInput) keeps it in sync.
 		int RealW = 0, RealH = 0;
 		SDL_GetWindowSize( hWnd, &RealW, &RealH );
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-		// The canvas's device-pixel size, unaligned: Align rounds up, and any width other than the box's own
-		// is a fractional rescale in the browser, the blur this exists to remove.
+		// The canvas's device-pixel size, unaligned: any other width is a fractional rescale in the browser.
 		INT DevW = 0, DevH = 0;
 		if( ufrontCanvasDevicePixelSize( DevW, DevH ) )
 		{
@@ -660,7 +615,7 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 			if( SDLRen && SDLTex )
 			{
 				SDL_DestroyTexture( SDLTex );
-				SDLTex = SDL_CreateTexture( SDLRen, FramebufferFormat, SDL_TEXTUREACCESS_STREAMING, NewX, NewY );
+				SDLTex = SDL_CreateTexture( SDLRen, SDLTexFormat, SDL_TEXTUREACCESS_STREAMING, NewX, NewY );
 				if( !SDLTex )
 					appErrorf( "Could not create framebuffer texture: %s", SDL_GetError() );
 			}
@@ -669,23 +624,6 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 
 	SizeX = NewX;
 	SizeY = NewY;
-
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-	// Grow the software framebuffer to the size adopted above: SoftFB is allocated from the requested size
-	// before the drawable-size block replaces NewX/NewY, and SoftDrv writes SizeX*SizeY*ColorBytes bytes into it.
-	// Sized here because this is the one place SizeX/SizeY are final, so every path that can change them (first
-	// open, the drawable-size block, the WINDOWEVENT_RESIZED re-entry from TickInput) is covered.
-	if( SoftFB )
-	{
-		const INT Needed = SizeX * SizeY * ColorBytes;
-		if( SoftFBBytes < Needed )
-		{
-			appFree( SoftFB );
-			SoftFB      = (BYTE*)appMalloc( Needed, "ufrontSoftFB" );
-			SoftFBBytes = Needed;
-		}
-	}
-#endif
 
 	if( !RenDev && ( Temporary || SoftwareFallback ) )
 		Client->TryRenderDevice( this, "SoftDrv.SoftwareRenderDevice", 0 );
@@ -702,9 +640,9 @@ void UNSDLViewport::OpenWindow( void* InParentWindow, UBOOL Temporary, INT NewX,
 	check(RenDev);
 
 	if( !Temporary )
-		UpdateWindow();
+		UpdateWindowFrame();
 	if( DoRepaint )
-		Repaint();
+		Repaint( 1 );
 
 	unguard;
 }
@@ -733,8 +671,7 @@ void UNSDLViewport::CloseWindow()
 		if( GLCtx )
 		{
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-			// GLCtx is an Emscripten WebGL handle here, not an SDL context: SDL never made it and must not be
-			// asked to destroy it.
+			// GLCtx is an Emscripten WebGL handle here, not an SDL context.
 			emscripten_webgl_destroy_context( (EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)GLCtx );
 #else
 			SDL_GL_DeleteContext( GLCtx );
@@ -757,11 +694,11 @@ UBOOL UNSDLViewport::FallBackToSoftware()
 {
 	guard(UNSDLViewport::FallBackToSoftware);
 
-	if( SoftwareFallback || !GObj.LoadClass( URenderDevice::StaticClass, NULL, "SoftDrv.SoftwareRenderDevice", NULL, LOAD_NoWarn | LOAD_KeepImports, NULL ) )
+	if( SoftwareFallback || !UObject::StaticLoadClass( URenderDevice::StaticClass(), NULL, TEXT("SoftDrv.SoftwareRenderDevice"), NULL, LOAD_NoWarn, NULL ) )
 		return 0;
-	char Device[256] = "";
-	GetConfigString( "Engine.Engine", "GameRenderDevice", Device, ARRAY_COUNT(Device) );
-	debugf( NAME_Warning, "Render device %s cannot start: falling back to SoftDrv.SoftwareRenderDevice for this run", Device );
+	FString Device;
+	GConfig->GetString( TEXT("Engine.Engine"), TEXT("GameRenderDevice"), Device );
+	debugf( NAME_Warning, TEXT("Render device %s cannot start: falling back to SoftDrv.SoftwareRenderDevice for this run"), *Device );
 	SoftwareFallback = 1;
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 	// The worker's window has no GL flag, so it stays; the WebGL context goes with the device.
@@ -785,7 +722,7 @@ UBOOL UNSDLViewport::FallBackToSoftware()
 UBOOL UNSDLViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, DWORD RenderLockFlags, BYTE* HitData, INT* HitSize )
 {
 	guard(UNSDLViewport::LockWindow);
-	uclock(Client->DrawCycles);
+	clock(Client->DrawCycles);
 
 	// Make sure window is lockable.
 	if( !hWnd )
@@ -793,16 +730,26 @@ UBOOL UNSDLViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClea
 		return 0;
 	}
 
-	if( OnHold || !SizeX || !SizeY )
+	if( HoldCount > 0 || !SizeX || !SizeY )
 	{
 		appErrorf( "Failed locking viewport" );
 		return 0;
 	}
 
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-	if( SoftFB )
+	if( !GLCtx )
 	{
-		// No SDL texture to lock on a worker — the engine draws straight into our framebuffer.
+		// No SDL texture to lock on a worker: the engine draws straight into SoftFB, sized here, where SizeX/SizeY
+		// are final (a resize changes them without revisiting OpenWindow). It shrinks as well as grows, and a
+		// device that never locks allocates nothing.
+		const INT Needed = SizeX * SizeY * ColorBytes;
+		if( SoftFBBytes != Needed )
+		{
+			if( SoftFB )
+				appFree( SoftFB );
+			SoftFB      = (BYTE*)appMalloc( Needed, "ufrontSoftFB" );
+			SoftFBBytes = Needed;
+		}
 		ScreenPointer = SoftFB;
 		Stride = SizeX;
 	}
@@ -819,9 +766,95 @@ UBOOL UNSDLViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClea
 #endif
 
 	// Success.
-	uunclock(Client->DrawCycles);
+	unclock(Client->DrawCycles);
 
 	return UViewport::Lock( FlashScale, FlashFog, ScreenClear, RenderLockFlags, HitData, HitSize );
+
+	unguard;
+}
+
+//
+// Return whether fullscreen.
+//
+UBOOL UNSDLViewport::IsFullscreen()
+{
+	guard(UNSDLViewport::IsFullscreen);
+	if( !hWnd )
+		return 0;
+	Uint32 Flags = SDL_GetWindowFlags( hWnd );
+	return (Flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+	unguard;
+}
+
+//
+// Resize the viewport.
+//
+UBOOL UNSDLViewport::ResizeViewport( DWORD NewBlitFlags, INT InNewX, INT InNewY, INT InNewColorBytes )
+{
+	guard(UNSDLViewport::ResizeViewport);
+
+	// Remember viewport for audio (mimic X/Win behaviour).
+	UViewport* SavedViewport = NULL;
+	if( Client->Engine->Audio && !GIsEditor && !(GetFlags() & RF_Destroyed) )
+		SavedViewport = Client->Engine->Audio->GetViewport();
+
+	// Accept default parameters.
+	INT NewX          = InNewX         == INDEX_NONE ? SizeX      : InNewX;
+	INT NewY          = InNewY         == INDEX_NONE ? SizeY      : InNewY;
+	INT NewColorBytes = InNewColorBytes== INDEX_NONE ? ColorBytes : InNewColorBytes;
+
+	// Default resolution handling: use client defaults when not explicitly specified.
+	if( InNewX == INDEX_NONE || InNewY == INDEX_NONE )
+	{
+		const SDL_DisplayMode& DefaultMode = Client->GetDefaultDisplayMode();
+		if( NewBlitFlags & BLIT_Fullscreen )
+		{
+			// In fullscreen, prefer desktop resolution if nothing is specified.
+			NewX = InNewX != INDEX_NONE ? InNewX : DefaultMode.w;
+			NewY = InNewY != INDEX_NONE ? InNewY : DefaultMode.h;
+		}
+	}
+
+	// Apply new size / mode.
+	if( NewBlitFlags & BLIT_Fullscreen )
+	{
+		// Switching to fullscreen.
+		MakeFullscreen( NewX, NewY, 1 );
+	}
+	else
+	{
+		// Windowed resize.
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		SetClientSize( NewX, NewY, 1 );
+		EndFullscreen();
+#else
+		SetClientSize( NewX, NewY, 0 );
+		EndFullscreen();
+		// The profile keeps the window's size as the windowed one (MakeFullscreen keeps the fullscreen one).
+		Client->WindowedViewportX = SizeX;
+		Client->WindowedViewportY = SizeY;
+		Client->SaveConfig();
+#endif
+	}
+
+	// Update color depth if requested (render devices read this).
+	ColorBytes = NewColorBytes;
+
+	// The absolute Windows-mouse path on windowed viewports, as the stock WinViewport sets it: UWindow's
+	// WindowConsole.RenderUWindow then puts its cursor at WindowsMouseX/Y, which MousePosition fills from
+	// absolute SDL motion, and the system pointer draws it. UGameEngine::Tick releases relative mode while a menu
+	// is up, so absolute motion arrives there. While the pad has the cursor UWindow draws its own (SetPadCursor).
+	MenusFollowPointer = !(NewBlitFlags & BLIT_Fullscreen);
+	bWindowsMouseAvailable = MenusFollowPointer && !PadCursor;
+
+	// Update audio.
+	if( SavedViewport && SavedViewport!=Client->Engine->Audio->GetViewport() )
+		Client->Engine->Audio->SetViewport( SavedViewport );
+
+	// Update window frame.
+	UpdateWindowFrame();
+
+	return 1;
 
 	unguard;
 }
@@ -834,22 +867,22 @@ void UNSDLViewport::Unlock( UBOOL Blit )
 	guard(UNSDLViewport::Unlock);
 
 	Client->DrawCycles=0;
-	uclock(Client->DrawCycles);
+	clock(Client->DrawCycles);
 
 	// Unlock base.
 	UViewport::Unlock( Blit );
 
 	// Blit, if desired.
-	if( Blit && hWnd && !OnHold )
+	if( Blit && hWnd && HoldCount == 0 )
 	{
 		if( GLCtx )
 		{
-			// Flip OpenGL buffers.
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-			// The context was created with explicitSwapControl, so this is the present. SDL_GL_SwapWindow
-			// would go through the EGL emulation, which cannot see the worker's context.
+			// The context was created with explicitSwapControl, so this is the present (SDL_GL_SwapWindow
+			// would go through the EGL emulation, which cannot see the worker's context).
 			emscripten_webgl_commit_frame();
 #else
+
 			SDL_GL_SwapWindow( hWnd );
 #endif
 		}
@@ -902,7 +935,7 @@ void UNSDLViewport::Unlock( UBOOL Blit )
 #endif
 	}
 
-	uunclock(Client->DrawCycles);
+	unclock(Client->DrawCycles);
 
 	unguard;
 }
@@ -921,25 +954,29 @@ void UNSDLViewport::MakeCurrent()
 		if( OldViewport->Current && OldViewport != this )
 		{
 			OldViewport->Current = 0;
-			OldViewport->UpdateWindow();
+			OldViewport->UpdateWindowFrame();
 		}
 	}
 	if( GLCtx )
 	{
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+		emscripten_webgl_make_context_current( (EMSCRIPTEN_WEBGL_CONTEXT_HANDLE)(intptr_t)GLCtx );
+#else
 		SDL_GL_MakeCurrent( hWnd, GLCtx );
+#endif
 	}
-	UpdateWindow();
+	UpdateWindowFrame();
 	unguard;
 }
 
 //
 // Repaint the viewport.
 //
-void UNSDLViewport::Repaint()
+void UNSDLViewport::Repaint( UBOOL Blit )
 {
 	guard(UNSDLViewport::Repaint);
-	if( !OnHold && RenDev && SizeX && SizeY )
-		Client->Engine->Draw( this, 0 );
+	if( HoldCount == 0 && RenDev && SizeX && SizeY )
+		Client->Engine->Draw( this, Blit );
 	unguard;
 }
 
@@ -950,6 +987,10 @@ void UNSDLViewport::SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile )
 {
 	guard(UNSDLViewport::SetClientSize);
 
+	// Guard against zero/negative sizes.
+	if( NewX <= 0 ) NewX = 320;
+	if( NewY <= 0 ) NewY = 240;
+
 	if( hWnd )
 	{
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
@@ -958,16 +999,11 @@ void UNSDLViewport::SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile )
 		if( !DesktopFullscreen( hWnd ) )
 #endif
 		SDL_SetWindowSize( hWnd, NewX, NewY );
-#if defined(__ANDROID__)
-		// The surface's size is the frame's: a requested size is not one the window can take.
-		SDL_GetWindowSize( hWnd, &NewX, &NewY );
-		NewX = Align( NewX, 4 );
-#endif
 		// Resize output texture if required.
 		if( SDLRen && SDLTex )
 		{
 			SDL_DestroyTexture( SDLTex );
-			SDLTex = SDL_CreateTexture( SDLRen, FramebufferFormat, SDL_TEXTUREACCESS_STREAMING, NewX, NewY );
+			SDLTex = SDL_CreateTexture( SDLRen, SDLTexFormat, SDL_TEXTUREACCESS_STREAMING, NewX, NewY );
 			if( !SDLTex )
 			{
 				appErrorf( "Could not create framebuffer texture: %s", SDL_GetError() );
@@ -981,8 +1017,8 @@ void UNSDLViewport::SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile )
 	// Optionally save this size in the profile.
 	if( UpdateProfile )
 	{
-		Client->ViewportX = NewX;
-		Client->ViewportY = NewY;
+		Client->FullscreenViewportX = NewX;
+		Client->FullscreenViewportY = NewY;
 		Client->SaveConfig();
 	}
 
@@ -1010,47 +1046,48 @@ void UNSDLViewport::MakeFullscreen( INT NewX, INT NewY, UBOOL UpdateProfile )
 	if( Client->BorderlessFullscreen )
 	{
 		// SDL's desktop fullscreen: the display keeps its mode and the viewport takes the window's size. The size
-		// asked for and the profile's ViewportX/Y are left as they are.
+		// asked for and the profile's fullscreen size are left as they are.
 		if( !DesktopFullscreen( hWnd ) )
 		{
-			if( Client->FullscreenViewport )
-				Client->EndFullscreen();
+			Client->EndFullscreen();
 			SavedX = SizeX;
 			SavedY = SizeY;
-			Client->FullscreenViewport = this;
 			SDL_SetWindowFullscreen( hWnd, SDL_WINDOW_FULLSCREEN_DESKTOP );
 		}
 		INT W = 0, H = 0;
 		SDL_GetWindowSize( hWnd, &W, &H );
 		if( W > 0 && H > 0 )
 			SetClientSize( Align( W, 4 ), H, false );
-		debugf( NAME_Log, "NSDLViewport: borderless fullscreen at %ix%i", SizeX, SizeY );
-		SetMouseCapture(1, 1, 0);
+		debugf( NAME_Log, TEXT("NSDLViewport: borderless fullscreen at %ix%i"), SizeX, SizeY );
 		return;
 	}
 #endif
 
 	// If someone else is fullscreen, stop them.
-	if( Client->FullscreenViewport )
-		Client->EndFullscreen();
+	// Note: FullscreenViewport tracking removed - Unreal 1 specific
+	Client->EndFullscreen();
 
 	// Save this window.
 	SavedX = SizeX;
 	SavedY = SizeY;
 
+#if defined(__ANDROID__)
+	// The window is the screen already (OpenWindow): the surface's size stays, whatever the ini asks for.
+	SDL_SetWindowFullscreen( hWnd, SDL_WINDOW_FULLSCREEN_DESKTOP );
+	(void)NewX; (void)NewY;
+#else
 	// Exclusive fullscreen: the display changes to the mode nearest the window's size.
-	Client->FullscreenViewport = this;
+	// Note: FullscreenViewport tracking removed - Unreal 1 specific
 	SetClientSize( NewX, NewY, false );
 	SDL_SetWindowFullscreen( hWnd, SDL_WINDOW_FULLSCREEN );
+#endif
 
 	if( UpdateProfile )
 	{
-		Client->ViewportX = NewX;
-		Client->ViewportY = NewY;
+		Client->FullscreenViewportX = NewX;
+		Client->FullscreenViewportY = NewY;
 		Client->SaveConfig();
 	}
-
-	SetMouseCapture(1, 1, 0);
 
 	unguard;
 }
@@ -1062,10 +1099,16 @@ void UNSDLViewport::EndFullscreen()
 {
 	guard(UNSDLViewport::EndFullscreen);
 
-#if !defined(__ANDROID__)	// (Android: the window stays the whole screen.)
+	// Restore the saved size only when leaving fullscreen with a valid saved size: ResizeViewport()'s windowed
+	// branch calls this right after SetClientSize(), and SetClientSize(0,0) would clamp the viewport to 320x240.
+#if defined(__ANDROID__)
+	// The window stays the screen.
+#else
+	const UBOOL WasFullscreen = hWnd && ( SDL_GetWindowFlags( hWnd ) & SDL_WINDOW_FULLSCREEN );
 	SDL_SetWindowFullscreen( hWnd, 0 );
+	if( WasFullscreen && SavedX > 0 && SavedY > 0 )
+		SetClientSize( SavedX, SavedY, false );
 #endif
-	SetClientSize( SavedX, SavedY, false );
 
 	unguard;
 }
@@ -1095,19 +1138,14 @@ void UNSDLViewport::SetMouseCapture( UBOOL Capture, UBOOL Clip, UBOOL OnlyFocus 
 {
 	guard(UNSDLViewport::SetMouseCapture);
 
-	// Without the mouse there is nothing to capture.
-	if( !Client->UseMouse )
-		return;
-
 	// If only focus, reject.
 #ifndef __EMSCRIPTEN__
 	if( OnlyFocus )
 		if( hWnd != SDL_GetMouseFocus() )
 			return;
 #else
-	// No focus gate: the canvas fills the window and SDL2's Emscripten port defers the pointer lock to the
-	// next click anyway, so gating the menu->game capture transition on SDL_GetMouseFocus() (which can be
-	// stale on the transition frame) would drop the lock request.
+	// No focus gate on the web: the canvas fills the window, SDL's Emscripten port takes the lock on the next
+	// click, and SDL_GetMouseFocus() can be stale on the menu -> game frame.
 	(void)OnlyFocus;
 #endif
 
@@ -1148,9 +1186,9 @@ void UNSDLViewport::UpdatePadAxis( INT Axis, INT NewValue )
 	{
 		// Treat the axis like a trigger.
 		if ( PrevValue < JoyAxisPressThreshold && NewValue >= JoyAxisPressThreshold )
-			CauseInputEvent( Key, IST_Press );
+			PadKey( Key, IST_Press );
 		else if ( PrevValue >= JoyAxisPressThreshold && NewValue < JoyAxisPressThreshold )
-			CauseInputEvent( Key, IST_Release );
+			PadKey( Key, IST_Release );
 	}
 	else
 	{
@@ -1169,41 +1207,542 @@ void UNSDLViewport::UpdatePadAxis( INT Axis, INT NewValue )
 // down), so they are a tap: released at the next tick.
 static BYTE GHeldTap[32];
 static INT GHeldTapNum = 0;
+#if defined(__ANDROID__)
+// Mouse button events held back for later ticks, and the one-pixel move after a press (TickInput).
+struct FAndroidClick { BYTE Key; BYTE Action; };
+static FAndroidClick GAndroidClick[16];
+static INT GAndroidClickNum = 0;
+#endif
 static INT GPadsOn = -1;	// UseJoystick as last seen (-1: not yet; the client's Init said it)
 
 //
-// Whether the console is in its Menuing state: the pad's buttons then take the menu map (JoyButtonMapUI). Not
-// while the key-binding menu waits for a key, which is its own state.
-//
-UBOOL UNSDLViewport::InMenu()
-{
-	return Console
-		&& ((UObject*)Console)->GetMainFrame()
-		&& ((UObject*)Console)->GetMainFrame()->StateNode
-		&& ((UObject*)Console)->GetMainFrame()->StateNode->GetFName() == "Menuing";
-}
-
-//
-// Nothing may stay held when the pad goes (removed, or UseJoystick off): every pad key is released (both
-// maps) and the axes the frame loop re-sends are zeroed.
+// Nothing stays held when the pad goes (removed, or UseJoystick off): every pad key is released and the axes the
+// frame loop re-sends are zeroed.
 //
 void UNSDLViewport::ReleasePad()
 {
 	guard(UNSDLViewport::ReleasePad);
-	for( INT b=0; b<SDL_CONTROLLER_BUTTON_MAX; b++ )
-	{
-		if( JoyButtonMap[b] )
-			CauseInputEvent( JoyButtonMap[b], IST_Release );
-		if( JoyButtonMapUI[b] && JoyButtonMapUI[b] != JoyButtonMap[b] )
-			CauseInputEvent( JoyButtonMapUI[b], IST_Release );
-	}
+	for( INT k=0; k<IK_MAX; k++ )
+		PadKey( k, IST_Release );
 	for( INT a=0; a<SDL_CONTROLLER_AXIS_MAX; a++ )
-	{
-		if( JoyAxisMap[a] && JoyAxisMap[a] < IK_JoyX && JoyAxis[a] >= JoyAxisPressThreshold )
-			CauseInputEvent( JoyAxisMap[a], IST_Release );
 		JoyAxis[a] = 0;
-	}
 	MoveStick[0] = MoveStick[1] = 0;
+	unguard;
+}
+
+//
+// A pad key's press or release. While UWindow shows its cursor a press takes the cursor for the pad and raises the
+// menus' key the pad key stands for there; anywhere else, and while the mouse has the cursor, the pad key is
+// itself. A press already held is ignored, and a release sends the engine key the press sent.
+//
+void UNSDLViewport::PadKey( INT Key, EInputAction Action )
+{
+	guard(UNSDLViewport::PadKey);
+	if( Key <= 0 || Key >= IK_MAX )
+		return;
+	INT Sent = PadKeySent[Key];
+	if( Action == IST_Press )
+	{
+		if( Sent )
+			return;
+		const UBOOL HadCursor = PadCursor;
+		if( bShowWindowsMouse )
+			SetPadCursor( 1 );
+		Sent = PadCursor ? PadMenuKey( Key, HadCursor ) : Key;
+		PadKeySent[Key] = Sent;
+		if( !Sent )
+			return;
+	}
+	else
+	{
+		if( !Sent )
+			return;
+		PadKeySent[Key] = 0;
+	}
+	if( InputTest )
+		debugf( NAME_Log, TEXT("NSDLInputTest: key %s %s"), Input->GetKeyName( (EInputKey)Sent ), Action == IST_Press ? TEXT("press") : TEXT("release") );
+	CauseInputEvent( Sent, Action );
+	// A press that brought UWindow up gives the cursor to the pad too.
+	if( Action == IST_Press && bShowWindowsMouse )
+		SetPadCursor( 1 );
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	The menu cursor on the pad.
+-----------------------------------------------------------------------------*/
+
+//
+// The menus' keys on the pad while it has their cursor: Back and B go back, Start and A confirm (A clicks instead:
+// under the cursor shown when that is on a control, else the focused control when that takes a click), the D-pad
+// is the arrow keys (an arrow the focused control does not use moves the focus as Tab does: down and right to the
+// next control, up and left to the previous one). A message box takes A, Start and the way back as
+// MessageBoxAnswer says, an open drop-down list the others as ComboListKey says.
+//
+static const struct { BYTE PadKey; BYTE MenuKey; } GPadMenuKeys[] =
+{
+	{ IK_Joy5,        IK_Escape },	// Back
+	{ IK_Joy7,        IK_Enter  },	// Start
+	{ IK_Joy1,        IK_Enter  },	// A
+	{ IK_Joy2,        IK_Escape },	// B
+	{ IK_JoyPovUp,    IK_Up     },
+	{ IK_JoyPovDown,  IK_Down   },
+	{ IK_JoyPovLeft,  IK_Left   },
+	{ IK_JoyPovRight, IK_Right  },
+};
+
+//
+// The mouse buttons the menu cursor clicks with: a pad key bound to one of these commands clicks its button while
+// UWindow shows its cursor.
+//
+static const struct { const TCHAR* Command; BYTE Button; } GPadCursorClicks[] =
+{
+	{ TEXT("Fire"),    IK_LeftMouse  },
+	{ TEXT("AltFire"), IK_RightMouse },
+};
+
+//
+// UWindow's windows are script objects of other packages, read here by property and class name.
+//
+static UObject* ObjectProp( UObject* Obj, const TCHAR* Name )
+{
+	UObjectProperty* P = Obj ? FindField<UObjectProperty>( Obj->GetClass(), Name ) : NULL;
+	UObject* Value = NULL;
+	if( P )
+		appMemcpy( &Value, (BYTE*)Obj + P->Offset, sizeof(Value) );
+	return Value;
+}
+
+static UBOOL BoolProp( UObject* Obj, const TCHAR* Name )
+{
+	UBoolProperty* P = Obj ? FindField<UBoolProperty>( Obj->GetClass(), Name ) : NULL;
+	return P && ( *(DWORD*)((BYTE*)Obj + P->Offset) & P->BitMask );
+}
+
+static UBOOL IsAClassNamed( UObject* Obj, const TCHAR* Name )
+{
+	for( UClass* C = Obj ? Obj->GetClass() : NULL; C; C = C->GetSuperClass() )
+		if( appStricmp( C->GetName(), Name ) == 0 )
+			return 1;
+	return 0;
+}
+
+static FLOAT* FloatProp( UObject* Obj, const TCHAR* Name )
+{
+	UFloatProperty* P = Obj ? FindField<UFloatProperty>( Obj->GetClass(), Name ) : NULL;
+	return P ? (FLOAT*)((BYTE*)Obj + P->Offset) : NULL;
+}
+
+//
+// UWindow's own cursor, the one it draws where the viewport has no system pointer for it: WindowConsole's MouseX/Y,
+// in its root window's units, drawn at the root's GUIScale. Viewport pixels here; false while there is no root.
+//
+struct FUWindowCursor
+{
+	FLOAT* X;
+	FLOAT* Y;
+	FLOAT* Scale;
+	FUWindowCursor( UObject* Console )
+	:	X( FloatProp( Console, TEXT("MouseX") ) )
+	,	Y( FloatProp( Console, TEXT("MouseY") ) )
+	,	Scale( FloatProp( ObjectProp( Console, TEXT("Root") ), TEXT("GUIScale") ) )
+	{}
+	UBOOL Get( FLOAT& OutX, FLOAT& OutY ) const
+	{
+		if( !X || !Y || !Scale || *Scale <= 0.f )
+			return 0;
+		OutX = *X * *Scale;
+		OutY = *Y * *Scale;
+		return 1;
+	}
+	UBOOL Set( FLOAT InX, FLOAT InY )
+	{
+		if( !X || !Y || !Scale || *Scale <= 0.f )
+			return 0;
+		*X = InX / *Scale;
+		*Y = InY / *Scale;
+		return 1;
+	}
+};
+
+//
+// A call of a script function of a UWindow window, its parameters set by name (the others zero, None or False).
+//
+struct FUWindowCall
+{
+	UObject* Obj;
+	UFunction* Function;
+	TArray<BYTE> Parms;
+	FUWindowCall( UObject* InObj, const TCHAR* Name )
+	:	Obj( InObj )
+	,	Function( InObj ? InObj->FindFunction( FName( Name, FNAME_Find ) ) : NULL )
+	{
+		if( Function )
+			Parms.AddZeroed( Function->ParmsSize );
+	}
+	void Set( const TCHAR* Name, const void* Value, INT Size )
+	{
+		UProperty* P = Function ? FindField<UProperty>( Function, Name ) : NULL;
+		if( P && P->ElementSize >= Size )
+			appMemcpy( &Parms(P->Offset), Value, Size );
+	}
+	UBOOL Call()
+	{
+		if( !Function )
+			return 0;
+		Obj->ProcessEvent( Function, Parms.Num() ? &Parms(0) : NULL );
+		return 1;
+	}
+};
+
+//
+// Whether a UWindow window and every window it sits in are shown.
+//
+static UBOOL WindowShown( UObject* Window )
+{
+	for( INT Depth = 0; Window && Depth < 64; Depth++ )
+	{
+		if( !BoolProp( Window, TEXT("bWindowVisible") ) )
+			return 0;
+		Window = ObjectProp( Window, TEXT("ParentWindow") );
+	}
+	return 1;
+}
+
+//
+// Whether the window under UWindow's cursor is a control a click acts on (labels are not); a grid's rows are its
+// columns' windows.
+//
+static UBOOL ControlUnderCursor( UObject* Root )
+{
+	UObject* Window = ObjectProp( Root, TEXT("MouseWindow") );
+	if( IsAClassNamed( Window, TEXT("UWindowDialogControl") ) )
+		return !IsAClassNamed( Window, TEXT("UWindowLabelControl") );
+	return IsAClassNamed( Window, TEXT("UWindowTabControlTabArea") ) || IsAClassNamed( Window, TEXT("UWindowGrid") )
+		|| IsAClassNamed( Window, TEXT("UWindowGridColumn") )
+		|| IsAClassNamed( Window, TEXT("UWindowVScrollBar") ) || IsAClassNamed( Window, TEXT("UWindowHScrollBar") );
+}
+
+//
+// Whether the window with the keyboard focus acts on arrow key Key (its KeyDown uses it).
+//
+static UBOOL FocusUsesArrow( UObject* Root, INT Key )
+{
+	UObject* Focus = ObjectProp( Root, TEXT("KeyFocusWindow") );
+	const UBOOL Across = Key == IK_Left || Key == IK_Right;
+	if( IsAClassNamed( Focus, TEXT("UWindowPulldownMenu") ) )
+		return 1;
+	if( IsAClassNamed( Focus, TEXT("UWindowMenuBar") ) || IsAClassNamed( Focus, TEXT("UWindowHSliderControl") ) )
+		return Across;
+	if( IsAClassNamed( Focus, TEXT("UWindowGrid") ) )
+		return !Across;
+	if( IsAClassNamed( Focus, TEXT("UWindowEditBox") ) )
+		return BoolProp( Focus, TEXT("bCanEdit") ) && ( Across || BoolProp( Focus, TEXT("bHistory") ) );
+	return 0;
+}
+
+//
+// Moves the keyboard focus to the next or the previous control of the focused control's tab ring that is shown and
+// takes the focus (a label does not), as UWindowDialogControl's Tab does (ActivateWindow); a dialog with no focused
+// control starts at its first control. Returns the control focused, NULL when there is none to move to.
+//
+static UObject* MoveFocus( UObject* Root, UBOOL Next )
+{
+	const TCHAR* Link = Next ? TEXT("TabNext") : TEXT("TabPrev");
+	UObject* Focus = ObjectProp( Root, TEXT("KeyFocusWindow") );
+	UObject* From = Focus;
+	while( From && !ObjectProp( From, Link ) )
+		From = ObjectProp( From, TEXT("ParentWindow") );
+	UObject* To = NULL;
+	if( From )
+		To = ObjectProp( From, Link );
+	else
+		for( UObject* Client = Focus; Client && !To; Client = ObjectProp( Client, TEXT("ParentWindow") ) )
+			if( UObject* Last = ObjectProp( Client, TEXT("TabLast") ) )
+				To = Next ? ObjectProp( Last, TEXT("TabNext") ) : Last;
+	// Past the controls hidden or without the focus: no further than the control it starts from, or once round.
+	UObject* Start = To;
+	for( INT i = 0; To && To != From && i < 256; i++ )
+	{
+		if( BoolProp( To, TEXT("bWindowVisible") ) && BoolProp( To, TEXT("bAcceptsFocus") ) )
+			break;
+		To = ObjectProp( To, Link );
+		if( To == Start )
+			To = NULL;
+	}
+	if( To == From )
+		return NULL;
+	FUWindowCall Activate( To, TEXT("ActivateWindow") );
+	return Activate.Call() ? To : NULL;
+}
+
+//
+// The keys of an open drop-down list (UWindowComboList, the focus while it is open), whose mouse-only items take
+// the pad's here: Up and Down select the item before or after (scrolled into view), Enter picks the selected one (or
+// closes the list when none is), Escape closes it. Returns whether MenuKey was one of them.
+//
+static UBOOL ComboListKey( UObject* List, INT MenuKey )
+{
+	UObject* Items = ObjectProp( List, TEXT("Items") );
+	UObjectProperty* SelectedProp = FindField<UObjectProperty>( List->GetClass(), TEXT("Selected") );
+	UObject* Selected = ObjectProp( List, TEXT("Selected") );
+	if( MenuKey == IK_Up || MenuKey == IK_Down )
+	{
+		UObject* To = Selected ? ObjectProp( Selected, MenuKey == IK_Down ? TEXT("Next") : TEXT("Prev") )
+			: ObjectProp( Items, TEXT("Next") );
+		if( To && To != Items && SelectedProp )
+		{
+			appMemcpy( (BYTE*)List + SelectedProp->Offset, &To, sizeof(To) );
+			// The selected row in view, as the scroll bar shows a row (UWindowVScrollBar.Show).
+			FLOAT Row = 0.f;
+			for( UObject* I = ObjectProp( Items, TEXT("Next") ); I && I != To; I = ObjectProp( I, TEXT("Next") ) )
+				Row += 1.f;
+			UObject* ScrollBar = ObjectProp( List, TEXT("VertSB") );
+			if( BoolProp( ScrollBar, TEXT("bWindowVisible") ) )
+			{
+				FUWindowCall Show( ScrollBar, TEXT("Show") );
+				Show.Set( TEXT("P"), &Row, sizeof(Row) );
+				Show.Call();
+			}
+		}
+		return 1;
+	}
+	if( MenuKey == IK_Enter && Selected )
+	{
+		FUWindowCall Execute( List, TEXT("ExecuteItem") );
+		Execute.Set( TEXT("I"), &Selected, sizeof(Selected) );
+		Execute.Call();
+		return 1;
+	}
+	if( MenuKey == IK_Enter || MenuKey == IK_Escape )
+	{
+		FUWindowCall Close( List, TEXT("CloseUp") );
+		Close.Call();
+		return 1;
+	}
+	return 0;
+}
+
+//
+// Whether A gives the focused control a click (a button presses, a checkbox toggles, a drop-down list opens) rather
+// than Enter, which the controls that take it keep (pull-down menus, editable boxes, message boxes) and which the
+// controls a click at the centre would set at random do too (lists, the menu bar, sliders; labels take neither).
+//
+static UBOOL FocusTakesClick( UObject* Focus )
+{
+	return IsAClassNamed( Focus, TEXT("UWindowDialogControl") )
+		&& !IsAClassNamed( Focus, TEXT("UWindowListControl") )
+		&& !IsAClassNamed( Focus, TEXT("UWindowLabelControl") )
+		&& !IsAClassNamed( Focus, TEXT("UWindowHSliderControl") )
+		&& !( IsAClassNamed( Focus, TEXT("UWindowEditBox") ) && BoolProp( Focus, TEXT("bCanEdit") ) );
+}
+
+//
+// A left click at the centre of a window, as the mouse's would be there: UWindow's mouse down and up at that point,
+// with the root's mouse position there meanwhile (the captures read it); the cursor stays where it is.
+//
+static UBOOL ClickWindow( UObject* Root, UObject* Window )
+{
+	FLOAT* RootX = FloatProp( Root, TEXT("MouseX") );
+	FLOAT* RootY = FloatProp( Root, TEXT("MouseY") );
+	FLOAT* Width = FloatProp( Window, TEXT("WinWidth") );
+	FLOAT* Height = FloatProp( Window, TEXT("WinHeight") );
+	if( !RootX || !RootY || !Width || !Height )
+		return 0;
+	FLOAT X = *Width / 2.f, Y = *Height / 2.f;
+	for( UObject* W = Window; W && W != Root; W = ObjectProp( W, TEXT("ParentWindow") ) )
+	{
+		FLOAT* Left = FloatProp( W, TEXT("WinLeft") );
+		FLOAT* Top = FloatProp( W, TEXT("WinTop") );
+		X += Left ? *Left : 0.f;
+		Y += Top ? *Top : 0.f;
+	}
+	const FLOAT SavedX = *RootX, SavedY = *RootY;
+	*RootX = X;
+	*RootY = Y;
+	const INT LeftMouse = IK_LeftMouse;
+	for( BYTE Message = 0; Message < 2; Message++ )	// WM_LMouseDown, WM_LMouseUp
+	{
+		FUWindowCall Event( Root, TEXT("WindowEvent") );
+		Event.Set( TEXT("Msg"), &Message, sizeof(Message) );
+		Event.Set( TEXT("X"), &X, sizeof(X) );
+		Event.Set( TEXT("Y"), &Y, sizeof(Y) );
+		Event.Set( TEXT("Key"), &LeftMouse, sizeof(LeftMouse) );
+		Event.Call();
+	}
+	*RootX = SavedX;
+	*RootY = SavedY;
+	return 1;
+}
+
+//
+// A click on the focused control when it takes one (FocusTakesClick). Returns the control, or NULL.
+//
+static UObject* ClickFocus( UObject* Root )
+{
+	UObject* Focus = ObjectProp( Root, TEXT("KeyFocusWindow") );
+	return FocusTakesClick( Focus ) && ClickWindow( Root, Focus ) ? Focus : NULL;
+}
+
+//
+// A message box on top (UWindowMessageBox, modal) answers the pad's A and Start with its affirmative button (Yes,
+// else OK) and the pad's way back with its negative one (Cancel, else No; a box with OK alone keeps Escape's answer).
+// Returns the button clicked, or NULL.
+//
+static UObject* MessageBoxAnswer( UObject* Root, UBOOL Affirmative )
+{
+	UObject* Box = ObjectProp( Root, TEXT("ActiveWindow") );
+	if( !IsAClassNamed( Box, TEXT("UWindowMessageBox") ) )
+		return NULL;
+	UObject* Client = ObjectProp( Box, TEXT("ClientArea") );
+	UObject* Button = Affirmative ? ObjectProp( Client, TEXT("YesButton") ) : ObjectProp( Client, TEXT("CancelButton") );
+	if( !Button )
+		Button = Affirmative ? ObjectProp( Client, TEXT("OKButton") ) : ObjectProp( Client, TEXT("NoButton") );
+	return Button && ClickWindow( Root, Button ) ? Button : NULL;
+}
+
+//
+// Whether a key-binding page of the menus is on screen and waits for a key (its bPolling): the pad's keys then
+// reach it as themselves, so that they can be bound.
+//
+static UBOOL KeyBinderPolling()
+{
+	static const TCHAR* Binders[] = { TEXT("UMenuCustomizeClientWindow"), TEXT("SpeechBinderCW") };
+	for( INT i = 0; i < ARRAY_COUNT(Binders); i++ )
+	{
+		UClass* Class = FindObject<UClass>( ANY_PACKAGE, Binders[i] );
+		if( !Class )
+			continue;
+		for( TObjectIterator<UObject> It; It; ++It )
+			if( It->IsA( Class ) && BoolProp( *It, TEXT("bPolling") ) && WindowShown( *It ) )
+				return 1;
+	}
+	return 0;
+}
+
+//
+// The key a pad key raises while the pad has the menus' cursor: the menus' key of GPadMenuKeys, else the mouse
+// button of GPadCursorClicks its binding names, else itself; 0 when it clicked or moved the focus instead. A key-binding page
+// waiting for a key gets the pad's own keys, but for Back, which closes it as the keyboard's Escape does.
+// HadCursor: the cursor was the pad's, so shown, before this press.
+//
+INT UNSDLViewport::PadMenuKey( INT Key, UBOOL HadCursor )
+{
+	guard(UNSDLViewport::PadMenuKey);
+	if( !Input || Key <= 0 || Key >= IK_MAX )
+		return Key;
+	INT MenuKey = 0;
+	for( INT i = 0; i < ARRAY_COUNT(GPadMenuKeys) && !MenuKey; i++ )
+		if( GPadMenuKeys[i].PadKey == Key )
+			MenuKey = GPadMenuKeys[i].MenuKey;
+	for( INT i = 0; i < ARRAY_COUNT(GPadCursorClicks) && !MenuKey; i++ )
+		if( appStricmp( *Input->Bindings[Key], GPadCursorClicks[i].Command ) == 0 )
+			MenuKey = GPadCursorClicks[i].Button;
+	if( !MenuKey || ( Key != IK_Joy5 && KeyBinderPolling() ) )
+		return Key;
+	UObject* Root = ObjectProp( (UObject*)Console, TEXT("Root") );
+	if( Key == IK_Joy1 && HadCursor && ControlUnderCursor( Root ) )
+		return IK_LeftMouse;
+	const UBOOL Affirmative = Key == IK_Joy1 || Key == IK_Joy7;	// A and Start
+	if( Affirmative || MenuKey == IK_Escape )
+		if( UObject* Answer = MessageBoxAnswer( Root, Affirmative ) )
+		{
+			if( InputTest )
+				debugf( NAME_Log, TEXT("NSDLInputTest: key %s answers the message box with %s"), Input->GetKeyName( (EInputKey)Key ), Answer->GetName() );
+			return 0;
+		}
+	UObject* Focus = ObjectProp( Root, TEXT("KeyFocusWindow") );
+	if( IsAClassNamed( Focus, TEXT("UWindowComboList") ) && ComboListKey( Focus, MenuKey ) )
+	{
+		if( InputTest )
+			debugf( NAME_Log, TEXT("NSDLInputTest: key %s works the open list %s"), Input->GetKeyName( (EInputKey)Key ), Focus->GetName() );
+		return 0;
+	}
+	if( Key == IK_Joy1 )
+	{
+		if( UObject* Clicked = ClickFocus( Root ) )
+		{
+			if( InputTest )
+				debugf( NAME_Log, TEXT("NSDLInputTest: key %s clicks %s"), Input->GetKeyName( (EInputKey)Key ), Clicked->GetName() );
+			return 0;
+		}
+	}
+	if( ( MenuKey == IK_Up || MenuKey == IK_Down || MenuKey == IK_Left || MenuKey == IK_Right ) && !FocusUsesArrow( Root, MenuKey ) )
+		if( UObject* Focused = MoveFocus( Root, MenuKey == IK_Down || MenuKey == IK_Right ) )
+		{
+			if( InputTest )
+				debugf( NAME_Log, TEXT("NSDLInputTest: key %s moves the focus to %s"), Input->GetKeyName( (EInputKey)Key ), Focused->GetName() );
+			return 0;
+		}
+	return MenuKey;
+	unguard;
+}
+
+//
+// The pad takes the menu cursor where UWindow shows it, and gives it back to the mouse. Meanwhile UWindow draws its
+// own cursor, as on a viewport without a system pointer, and the system pointer is hidden where the mouse left it.
+//
+void UNSDLViewport::SetPadCursor( UBOOL On )
+{
+	guard(UNSDLViewport::SetPadCursor);
+	if( !On == !PadCursor )
+		return;
+	PadCursor = On;
+	if( On )
+	{
+		PadCursorX = WindowsMouseX;
+		PadCursorY = WindowsMouseY;
+		if( !bWindowsMouseAvailable )
+			FUWindowCursor( (UObject*)Console ).Get( PadCursorX, PadCursorY );
+	}
+	bWindowsMouseAvailable = MenusFollowPointer && !On;
+	SDL_ShowCursor( On ? SDL_DISABLE : SDL_ENABLE );
+	if( GUfrontLog )
+		debugf( NAME_Log, TEXT("NSDLClient: the menu cursor follows the %s"), On ? TEXT("pad") : TEXT("mouse") );
+	unguard;
+}
+
+//
+// While UWindow shows its cursor, a stick pushed out of its dead zone gives the cursor to the pad (a stick held out
+// since does not take it back from the mouse), and while the pad has it the left stick moves it: linear from the
+// dead zone's edge to full tilt, across the viewport's width in PadCursorSeconds, with no acceleration. It sets
+// UWindow's cursor every tick (the root window that scales it can appear after the take) and the mouse position.
+//
+void UNSDLViewport::TickPadCursor( FLOAT DeltaTime )
+{
+	guard(UNSDLViewport::TickPadCursor);
+	UBOOL Pushed = 0;
+	for( INT s = 0; s < 2; s++ )
+	{
+		const UBOOL Out = s == 0
+			? ( JoyAxis[SDL_CONTROLLER_AXIS_LEFTX] || JoyAxis[SDL_CONTROLLER_AXIS_LEFTY] )
+			: ( JoyAxis[SDL_CONTROLLER_AXIS_RIGHTX] || JoyAxis[SDL_CONTROLLER_AXIS_RIGHTY] );
+		if( Out && !PadStickOut[s] )
+			Pushed = 1;
+		PadStickOut[s] = Out;
+	}
+	if( !bShowWindowsMouse )
+	{
+		SetPadCursor( 0 );
+		return;
+	}
+	if( Pushed )
+		SetPadCursor( 1 );
+	if( !PadCursor )
+		return;
+	const FLOAT DeadZone = Clamp( Client->DeadZoneXYZ, 0.f, 0.99f );
+	const INT Axes[2] = { SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY };
+	FLOAT Tilt[2];
+	for( INT i = 0; i < 2; i++ )
+	{
+		const FLOAT Value = Clamp( JoyAxis[Axes[i]] / 32767.f, -1.f, 1.f );
+		Tilt[i] = Abs( Value ) > DeadZone ? ( Value - ( Value > 0.f ? DeadZone : -DeadZone ) ) / ( 1.f - DeadZone ) : 0.f;
+	}
+	const FLOAT Step = SizeX * DeltaTime / Max( Client->PadCursorSeconds, 0.01f );
+	PadCursorX = Clamp( PadCursorX + Tilt[0] * Step, 0.f, (FLOAT)Max( SizeX - 1, 0 ) );
+	PadCursorY = Clamp( PadCursorY + Tilt[1] * Step, 0.f, (FLOAT)Max( SizeY - 1, 0 ) );
+	FUWindowCursor( (UObject*)Console ).Set( PadCursorX, PadCursorY );
+	Client->Engine->MousePosition( this, 0, PadCursorX, PadCursorY );
 	unguard;
 }
 
@@ -1212,32 +1751,30 @@ void UNSDLViewport::ReleasePad()
 static const BYTE PadWalkBit = 0x40;
 
 //
-// The left stick. Its dead zone is radial; out of it, on any pad but the touch pad (IsTouchPad, which goes to the
-// bindings as it is), a player with physics gets the direction at full length on the X and Y bindings, so it sets off at
-// once as on a key. With PadTiltSpeed the tilt past the dead zone is that share of full speed; off, a tilt below
-// PadWalkTilt walks. A client's server moves the player at its own speed and corrects the client. A spectator, moved
-// directly by its input, gets X and Y as they are.
+// The left stick in play (the menu cursor has it while the pad has the cursor). Its dead zone is radial; out of it, a
+// player with physics gets the direction at full length on the X and Y bindings, so it sets off at once as on a key. With
+// PadTiltSpeed the tilt past the dead zone is that share of full speed; off, a tilt below PadWalkTilt walks. A client's
+// server moves the player at its own speed and corrects the client. A spectator, moved directly by its input, gets X and
+// Y as they are.
 //
 void UNSDLViewport::TickMoveStick( FLOAT DeltaTime )
 {
 	guard(UNSDLViewport::TickMoveStick);
 	UBOOL Walk = 0;
 	GMoveStickPawn = NULL;
-	const FLOAT X = MoveStick[0] / 32767.f, Y = MoveStick[1] / 32767.f;
-	const FLOAT Length = appSqrt( X*X + Y*Y );
-	const FLOAT Tilt = Min( Length, 1.f );
-	if( Tilt > 0.f && Tilt >= Client->DeadZoneXYZ )
+	if( !PadCursor )
 	{
-		SDL_GameController* GC = Client->GetController();
-		const UBOOL TouchPad = GC && Client->IsTouchPad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) );
-		const UBOOL HasPhysics = Actor && Actor->Physics != PHYS_None;
-		const FLOAT Scale = Client->ScaleXYZ * DeltaTime / ( TouchPad || !HasPhysics ? 1.f : Length );
-		if( X != 0.f )
-			CauseInputEvent( IK_JoyX, IST_Axis, X * Scale * JoyAxisDefaultScale[SDL_CONTROLLER_AXIS_LEFTX] );
-		if( Y != 0.f )
-			CauseInputEvent( IK_JoyY, IST_Axis, Y * Scale * JoyAxisDefaultScale[SDL_CONTROLLER_AXIS_LEFTY] * ( Client->InvertY ? -1.f : 1.f ) );
-		if( !TouchPad )
+		const FLOAT X = MoveStick[0] / 32767.f, Y = MoveStick[1] / 32767.f;
+		const FLOAT Length = appSqrt( X*X + Y*Y );
+		const FLOAT Tilt = Min( Length, 1.f );
+		if( Tilt > 0.f && Tilt >= Client->DeadZoneXYZ )
 		{
+			const UBOOL HasPhysics = Actor && Actor->Physics != PHYS_None;
+			const FLOAT Scale = Client->ScaleXYZ * DeltaTime / ( HasPhysics ? Length : 1.f );
+			if( X != 0.f )
+				CauseInputEvent( IK_JoyX, IST_Axis, X * Scale * JoyAxisDefaultScale[SDL_CONTROLLER_AXIS_LEFTX] );
+			if( Y != 0.f )
+				CauseInputEvent( IK_JoyY, IST_Axis, Y * Scale * JoyAxisDefaultScale[SDL_CONTROLLER_AXIS_LEFTY] * ( Client->InvertY ? -1.f : 1.f ) );
 			if( HasPhysics && Client->PadTiltSpeed )
 			{
 				GMoveStickPawn = Actor;
@@ -1263,44 +1800,59 @@ UBOOL UNSDLViewport::TickInput()
 
 	SDL_Event Ev;
 	INT Tmp;
-	// DOUBLE: appSeconds() can be a large number (seconds since the epoch on some targets), and a FLOAT that size
-	// moves in steps of up to 128 s: DeltaTime would be 0 on nearly every frame, and a held stick, scaled by it
-	// below, would not move. The first call has no previous time, and a long hitch is not one big step.
+	// DOUBLE: on the threaded web build appSeconds() counts from the epoch, which a FLOAT cannot resolve to a frame.
+	// The first call has no previous time, and a long hitch is clamped to 0.25 s.
 	const DOUBLE CurTime = appSeconds();
 	const FLOAT DeltaTime = InputUpdateTime > 0.0 ? (FLOAT)Clamp( CurTime - InputUpdateTime, 0.0, 0.25 ) : 0.f;
 	for( INT k = 0; k < GHeldTapNum; k++ )
-		CauseInputEvent( GHeldTap[k], IST_Release );
+		PadKey( GHeldTap[k], IST_Release );
 	GHeldTapNum = 0;
 
 	if( InputTest )
 		InputTest->Tick( this );
 
-	// UseJoystick, every tick. The game's own joystick option (`set ini:Engine.Engine.ViewportManager UseJoystick
-	// ...`) sets it on this live client, so it takes effect at once: off closes the pad (keys released), back on
-	// opens the first one present (a pad connected while it was off has already sent its ADDED event).
+#if defined(__ANDROID__)
+	// A touch's tap arrives in one poll: the motion, the press and the release. UWindow acts on the cursor it
+	// drew last frame, so a press sent with its motion lands where the finger was before. In absolute mode each
+	// button event waits for a later tick, one per tick, after a frame has put the cursor under the finger. A
+	// press is followed by a one-pixel move: UWindow's menu bar takes a pulldown's clicks only once the mouse
+	// has moved while its button was down, which a finger held still never does.
+	if( GAndroidClickNum )
 	{
-		const INT On = Client->UseJoystick ? 1 : 0;
+		if( GAndroidClick[0].Action == IST_Axis )
+		{
+			WindowsMouseX += 1.f;
+			Client->Engine->MousePosition( this, 0, WindowsMouseX, WindowsMouseY );
+			CauseInputEvent( IK_MouseX, IST_Axis, 1.f );
+		}
+		else
+			CauseInputEvent( GAndroidClick[0].Key, (EInputAction)GAndroidClick[0].Action );
+		for( INT k = 1; k < GAndroidClickNum; k++ )
+			GAndroidClick[k-1] = GAndroidClick[k];
+		GAndroidClickNum--;
+	}
+#endif
+
+	// UseJoystick, every tick. The game's "Use Joystick" option (`set ini:Engine.Engine.ViewportManager UseJoystick ...`)
+	// sets it on this live client: off closes the pad (keys released), on opens the first one present.
+	{
+		UNSDLClient* PadClient = Client;
+		const INT On = PadClient->UseJoystick ? 1 : 0;
 		if( GPadsOn >= 0 && On != GPadsOn )
 		{
-			debugf( NAME_Init, "NSDLClient: game pads %s (UseJoystick)", On ? "on" : "off" );
+			debugf( NAME_Init, TEXT("NSDLClient: game pads %s (UseJoystick)"), On ? TEXT("on") : TEXT("off") );
 			if( !On )
 			{
-				if( SDL_GameController* GC = Client->GetController() )
-					if( Client->ClosePad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) ) )
+				if( SDL_GameController* GC = PadClient->GetController() )
+					if( PadClient->ClosePad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) ) )
 						ReleasePad();
 			}
 			else
-				for( INT i=0; i<SDL_NumJoysticks() && !Client->GetController(); i++ )
-					Client->OpenPad( i, NULL );
+				for( INT i=0; i<SDL_NumJoysticks() && !PadClient->GetController(); i++ )
+					PadClient->OpenPad( i, NULL );
 		}
 		GPadsOn = On;
 	}
-
-	// The on-screen pad (Android): the pad the overlay last asked for, then its state, read by SDL when it updates
-	// its joysticks in the poll below.
-	if( Client->SwitchTouchPad() )
-		ReleasePad();
-	Client->FeedTouchPad();
 
 	while( SDL_PollEvent( &Ev ) )
 	{
@@ -1320,26 +1872,13 @@ UBOOL UNSDLViewport::TickInput()
 				}
 				break;
 			case SDL_KEYDOWN:
-				if( Ev.key.keysym.sym == SDLK_RETURN && (Ev.key.keysym.mod & KMOD_ALT) )
-				{
-					Exec("ToggleFullscreen", this);
-					break;
-				}
-#if defined(__ANDROID__)
-				// Back with nothing left to go back to asks whether to exit the game.
-				if( Ev.key.keysym.scancode == SDL_SCANCODE_AC_BACK && !Ev.key.repeat && Client->BackLeavesGame() )
-				{
-					GBackAskedExit = 1;
-					Client->AskToExit();
-					break;
-				}
-#endif
 			case SDL_KEYUP:
-#if defined(__ANDROID__)
-				// The release of a Back that asked to exit is not Escape's either.
-				if( Ev.type == SDL_KEYUP && Ev.key.keysym.scancode == SDL_SCANCODE_AC_BACK && GBackAskedExit )
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+				// Alt+Enter toggles fullscreen, once per press; its Enter press does not reach the game.
+				if( Ev.type == SDL_KEYDOWN && Ev.key.keysym.sym == SDLK_RETURN && ( Ev.key.keysym.mod & KMOD_ALT ) )
 				{
-					GBackAskedExit = 0;
+					if( !Ev.key.repeat )
+						Exec( TEXT("ToggleFullscreen"), *GLog );
 					break;
 				}
 #endif
@@ -1347,13 +1886,24 @@ UBOOL UNSDLViewport::TickInput()
 				break;
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
-				if( !Client->UseMouse )
+#if defined(__ANDROID__)
+				if( !SDL_GetRelativeMouseMode() && GAndroidClickNum < ARRAY_COUNT(GAndroidClick) - 1 )
+				{
+					GAndroidClick[GAndroidClickNum].Key = MouseButtonMap[Ev.button.button];
+					GAndroidClick[GAndroidClickNum].Action = ( Ev.type == SDL_MOUSEBUTTONDOWN ) ? IST_Press : IST_Release;
+					GAndroidClickNum++;
+					if( Ev.type == SDL_MOUSEBUTTONDOWN )
+					{
+						GAndroidClick[GAndroidClickNum].Key = 0;
+						GAndroidClick[GAndroidClickNum].Action = IST_Axis;
+						GAndroidClickNum++;
+					}
 					break;
+				}
+#endif
 				CauseInputEvent( MouseButtonMap[Ev.button.button], ( Ev.type == SDL_MOUSEBUTTONDOWN ) ? IST_Press : IST_Release );
 				break;
 			case SDL_MOUSEWHEEL:
-				if( !Client->UseMouse )
-					break;
 				if( Ev.wheel.y )
 				{
 					CauseInputEvent( IK_MouseW, IST_Axis, Ev.wheel.y );
@@ -1369,22 +1919,15 @@ UBOOL UNSDLViewport::TickInput()
 					}
 				}
 				break;
-			// Hot-plug: a pad connected after start opens here (the first one; UseJoystick gates it,
-			// UNSDLClient::OpenPad), and the one in use closes when it goes.
+			// Hot-plug: a pad connected after start opens here (the first one; UseJoystick gates it, UNSDLClient::OpenPad),
+			// and the one in use closes when it goes.
 			case SDL_CONTROLLERDEVICEADDED:
 				{
-					// A real pad takes over from the on-screen pad (Android), which stays attached and takes the place
-					// back when the real one goes (below).
-					if( SDL_GameController* GC = Client->GetController() )
-						if( Client->IsTouchPad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) ) && !SDL_JoystickIsVirtual( Ev.cdevice.which ) )
-							if( Client->ClosePad( SDL_JoystickInstanceID( SDL_GameControllerGetJoystick( GC ) ) ) )
-								ReleasePad();
 					DWORD Held = 0;
 					if( Client->OpenPad( Ev.cdevice.which, &Held ) && Held )
 					{
-						// The press that made the browser list the pad (Held is set on the web only) is never
-						// reported by SDL; give it to the game now (W3C "standard" button order -> SDL's; the
-						// menus' map while a menu is up, as below).
+						// Web: the press that made the browser list the pad is already down in SDL's snapshot and is
+						// never reported; give it to the game now (W3C "standard" button order -> SDL's).
 						static const INT W3CToSDL[17] =
 						{
 							SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
@@ -1394,7 +1937,6 @@ UBOOL UNSDLViewport::TickInput()
 							SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
 							SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, SDL_CONTROLLER_BUTTON_GUIDE,
 						};
-						const BYTE* JoyMap = InMenu() ? JoyButtonMapUI : JoyButtonMap;
 						for( INT b=0; b<17; b++ )
 						{
 							if( !(Held & (1u<<b)) )
@@ -1405,47 +1947,59 @@ UBOOL UNSDLViewport::TickInput()
 								const INT Axis = b==6 ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
 								if( JoyAxisMap[Axis] )
 								{
-									CauseInputEvent( JoyAxisMap[Axis], IST_Press );
+									PadKey( JoyAxisMap[Axis], IST_Press );
 									GHeldTap[GHeldTapNum++] = JoyAxisMap[Axis];	// released next tick (a tap)
 								}
 							}
-							else if( JoyMap[W3CToSDL[b]] )
+							else if( JoyButtonMap[W3CToSDL[b]] )
 							{
-								CauseInputEvent( JoyMap[W3CToSDL[b]], IST_Press );
-								GHeldTap[GHeldTapNum++] = JoyMap[W3CToSDL[b]];	// released next tick (a tap)
+								PadKey( JoyButtonMap[W3CToSDL[b]], IST_Press );
+								GHeldTap[GHeldTapNum++] = JoyButtonMap[W3CToSDL[b]];	// released next tick (a tap)
 							}
 						}
-						debugf( NAME_Init, "NSDLClient: buttons held at the connect given to the game: 0x%x", Held );
+						debugf( NAME_Init, TEXT("NSDLClient: buttons held at the connect given to the game: 0x%x"), Held );
 					}
 				}
 				break;
 			case SDL_CONTROLLERDEVICEREMOVED:
 				if( Client->ClosePad( Ev.cdevice.which ) )
-				{
 					ReleasePad();	// nothing may stay held
-					// The next pad present takes the place (the on-screen pad, Android, attached while a real one had it).
-					for( INT i=0; i<SDL_NumJoysticks() && !Client->GetController(); i++ )
-						Client->OpenPad( i, NULL );
-				}
 				break;
 			case SDL_CONTROLLERBUTTONDOWN:
 			case SDL_CONTROLLERBUTTONUP:
-				{
-					// HACK: Swap to alternate bindings when in menus, but not when waiting for keypress in the keybind menu.
-					const BYTE* JoyMap = InMenu() ? JoyButtonMapUI : JoyButtonMap;
-					CauseInputEvent( JoyMap[Ev.cbutton.button], ( Ev.type == SDL_CONTROLLERBUTTONDOWN ) ? IST_Press : IST_Release );
-				}
+				PadKey( JoyButtonMap[Ev.cbutton.button], ( Ev.type == SDL_CONTROLLERBUTTONDOWN ) ? IST_Press : IST_Release );
 				break;
 			case SDL_CONTROLLERAXISMOTION:
 				// The sticks and triggers are read from the pad's state every tick (below), not from these.
 				break;
 			case SDL_MOUSEMOTION:
-				if( !Client->UseMouse )
-					break;
-				if( !Client->FullscreenViewport && !SDL_GetRelativeMouseMode() )
+				if( InputTest )
+					debugf( NAME_Log, TEXT("NSDLInputTest: motion %i,%i rel %i,%i"), Ev.motion.x, Ev.motion.y, Ev.motion.xrel, Ev.motion.yrel );
+				// The mouse's own motion takes the menu cursor back from the pad, a touch's too; the motion SDL
+				// reports in place when it releases the capture moves nothing and leaves it.
+				if( Ev.motion.xrel || Ev.motion.yrel || Ev.motion.which == SDL_TOUCH_MOUSEID )
+					SetPadCursor( 0 );
+				if( !SDL_GetRelativeMouseMode() )
 				{
-					// If cursor isn't captured, just do MousePosition.
+					// Absolute (menu / cursor-visible) mode. MousePosition feeds WindowsMouseX/Y, which UWindow reads on
+					// a windowed viewport (bWindowsMouseAvailable); the axis deltas move its cursor where that is off
+					// (fullscreen). In game the relative branch runs (capture is armed while a level is up and no menu shows).
+#if defined(__ANDROID__)
+					// A touch's tap arrives with no deltas (SDL zeroes them for a finger's first position); UWindow
+					// moves its cursor on the mouse axis events, as a mouse's, so they come from the cursor's last
+					// position (the position itself it takes from WindowsMouseX/Y each frame).
+					if( !Ev.motion.xrel && !Ev.motion.yrel )
+					{
+						const INT XRel = Ev.motion.x - (INT)WindowsMouseX, YRel = Ev.motion.y - (INT)WindowsMouseY;
+						Client->Engine->MousePosition( this, 0, Ev.motion.x, Ev.motion.y );
+						if( XRel ) CauseInputEvent( IK_MouseX, IST_Axis, XRel );
+						if( YRel ) CauseInputEvent( IK_MouseY, IST_Axis, -YRel );
+						break;
+					}
+#endif
 					Client->Engine->MousePosition( this, 0, Ev.motion.x, Ev.motion.y );
+					if( Ev.motion.xrel ) CauseInputEvent( IK_MouseX, IST_Axis, Ev.motion.xrel );
+					if( Ev.motion.yrel ) CauseInputEvent( IK_MouseY, IST_Axis, -Ev.motion.yrel );
 				}
 				else
 				{
@@ -1462,17 +2016,16 @@ UBOOL UNSDLViewport::TickInput()
 				}
 				break;
 			case SDL_WINDOWEVENT:
-				// Follow window resizes. SetClientSize re-syncs the SDL window, the software framebuffer and
-				// SizeX/SizeY; the GL render device re-issues glViewport from Viewport->SizeX/SizeY on the next
-				// frame. The no-op guard keeps the SDL_SetWindowSize inside SetClientSize from recursing.
+				// Follow OS window and browser canvas resizes. SetClientSize re-syncs the SDL window, the
+				// software framebuffer and SizeX/SizeY; a GL device re-issues glViewport on the next frame.
+				// The no-change guard keeps the SDL_SetWindowSize inside SetClientSize from recursing.
 				if( ( Ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || Ev.window.event == SDL_WINDOWEVENT_RESIZED )
 					&& Ev.window.data1 > 0 && Ev.window.data2 > 0 )
 				{
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-					// SDL reports the CSS size and has just reset the backing store to it, so re-apply
-					// whenever its size differs from the device size, not only when ours does. The
-					// echo SIZE_CHANGED from SetClientSize's SDL_SetWindowSize carries the device size and
-					// stays a no-op. Unaligned on purpose (see ufrontCanvasDevicePixelSize).
+					// SDL reports the CSS size and has just reset the backing store to it, so re-apply the
+					// device size whenever SDL's differs from it; the echo from SetClientSize's
+					// SDL_SetWindowSize carries the device size and is a no-op. Unaligned (ufrontCanvasDevicePixelSize).
 					INT NewX = Ev.window.data1, NewY = Ev.window.data2;
 					ufrontCanvasDevicePixelSize( NewX, NewY );
 					if( NewX != Ev.window.data1 || NewY != Ev.window.data2 || NewX != SizeX || NewY != SizeY )
@@ -1481,6 +2034,15 @@ UBOOL UNSDLViewport::TickInput()
 					const INT NewX = Align( Ev.window.data1, 4 ), NewY = Ev.window.data2;
 					if( NewX != SizeX || NewY != SizeY )
 						SetClientSize( NewX, NewY, false );
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+					// A window resized from outside keeps its size in the profile as the windowed one.
+					if( !IsFullscreen() && ( Client->WindowedViewportX != SizeX || Client->WindowedViewportY != SizeY ) )
+					{
+						Client->WindowedViewportX = SizeX;
+						Client->WindowedViewportY = SizeY;
+						Client->SaveConfig();
+					}
+#endif
 #endif
 				}
 				break;
@@ -1489,13 +2051,28 @@ UBOOL UNSDLViewport::TickInput()
 		}
 	}
 
-	// The sticks and triggers come from the pad's state every tick, not from SDL_CONTROLLERAXISMOTION. A joystick
-	// driver that reports no axis values when a pad opens (SDL's Emscripten one) makes SDL take the first value an
-	// axis reports as its resting point and post no event for it (SDL_PrivateJoystickAxis), so the first push of a
-	// stick would be lost and a held stick taken for the centre. The state is always right.
+	// The sticks and triggers come from the pad's state every tick, not from SDL_CONTROLLERAXISMOTION: SDL's
+	// Emscripten driver reports no axis values at the open, so SDL takes an axis's first value for its resting
+	// point and posts no event for it.
 	if( SDL_GameController* GC = Client->GetController() )
 		for( INT a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++ )
-			UpdatePadAxis( a, SDL_GameControllerGetAxis( GC, (SDL_GameControllerAxis)a ) );
+		{
+			INT Value = SDL_GameControllerGetAxis( GC, (SDL_GameControllerAxis)a );
+#if defined(__ANDROID__)
+			// SDL's Android joystick gives the L2 and R2 keys buttons 15 and 16, which no controller mapping uses: a
+			// trigger that sends only its key is pulled all the way while the key is down.
+			if( a == SDL_CONTROLLER_AXIS_TRIGGERLEFT || a == SDL_CONTROLLER_AXIS_TRIGGERRIGHT )
+			{
+				SDL_Joystick* Joy = SDL_GameControllerGetJoystick( GC );
+				const INT Key = a == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? 15 : 16;
+				if( Key < SDL_JoystickNumButtons( Joy ) && SDL_JoystickGetButton( Joy, Key ) )
+					Value = 32767;
+			}
+#endif
+			UpdatePadAxis( a, Value );
+		}
+
+	TickPadCursor( DeltaTime );
 
 	// Constantly hammer the input system with axis events for axes that are not zero; the left stick is TickMoveStick's.
 	TickMoveStick( DeltaTime );
@@ -1516,13 +2093,11 @@ UBOOL UNSDLViewport::TickInput()
 		}
 	}
 
+#if defined(__ANDROID__)
+	TickAndroidTouch();
+#endif
+
 	InputUpdateTime = CurTime;
-
-	// Gyro aiming (Android).
-	Client->ApplyGyro( this );
-
-	// What the on-screen pad draws (menus or game) and whether it is in use, for the app's UI thread (Android).
-	Client->PublishTouchPadState();
 
 	return QuitRequested;
 
@@ -1533,50 +2108,67 @@ UBOOL UNSDLViewport::TickInput()
 	Command line.
 -----------------------------------------------------------------------------*/
 
-UBOOL UNSDLViewport::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UNSDLViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UNSDLViewport::Exec);
-	if( UViewport::Exec( Cmd, Out ) )
+	if( UViewport::Exec( Cmd, Ar ) )
 	{
 		return 1;
 	}
-	else if( ParseCommand(&Cmd, "ToggleFullscreen") )
+	else if( ParseCommand(&Cmd, TEXT("ToggleFullscreen")) )
 	{
 		// Toggle fullscreen.
+		// Note: FullscreenViewport tracking removed - Unreal 1 specific
 		// The software fallback keeps SoftDrv: the window has no GL for the configured devices.
-		if( Client->FullscreenViewport )
+		const char* GameDevice = SoftwareFallback ? "SoftDrv.SoftwareRenderDevice" : "ini:Engine.Engine.GameRenderDevice";
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		Client->EndFullscreen();
+		if( !(Actor->ShowFlags & SHOW_ChildWindow) )
+			Client->TryRenderDevice( this, GameDevice, 1 );
+#else
+		if( IsFullscreen() )
 			Client->EndFullscreen();
 		else if( !(Actor->ShowFlags & SHOW_ChildWindow) )
-			Client->TryRenderDevice( this, SoftwareFallback ? "SoftDrv.SoftwareRenderDevice" : "ini:Engine.Engine.GameRenderDevice", 1 );
+		{
+			const char* WindowedDevice = SoftwareFallback ? "SoftDrv.SoftwareRenderDevice" : "ini:Engine.Engine.WindowedRenderDevice";
+			Client->TryRenderDevice( this, GameDevice, 1 );
+			// A game device that fails falls back to the windowed device, fullscreen and then in a window.
+			if( !RenDev )
+				Client->TryRenderDevice( this, WindowedDevice, 1 );
+			if( !RenDev )
+				Client->TryRenderDevice( this, WindowedDevice, 0 );
+		}
+#endif
 		return 1;
 	}
-	else if( ParseCommand(&Cmd, "GetCurrentRes") )
+	else if( ParseCommand(&Cmd, TEXT("GetCurrentRes")) )
 	{
-		Out->Logf( "%ix%i", SizeX, SizeY );
+		Ar.Logf( TEXT("%ix%i"), SizeX, SizeY );
 		return 1;
 	}
-	else if( ParseCommand(&Cmd, "SetRes") )
+	else if( ParseCommand(&Cmd, TEXT("SetRes")) )
 	{
-		INT X=appAtoi(Cmd), Y=appAtoi(appStrchr(Cmd,'x') ? appStrchr(Cmd,'x')+1 : appStrchr(Cmd,'X') ? appStrchr(Cmd,'X')+1 : "");
+		INT X=appAtoi(Cmd), Y=appAtoi(appStrchr(Cmd,TEXT('x')) ? appStrchr(Cmd,TEXT('x'))+1 : appStrchr(Cmd,TEXT('X')) ? appStrchr(Cmd,TEXT('X'))+1 : TEXT(""));
 		if( X && Y )
 		{
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+			// Note: FullscreenViewport tracking removed - Unreal 1 specific
+			MakeFullscreen( X, Y, 1 );
+#else
+			// The render device takes the size in the current mode, windowed or fullscreen; if it cannot, fullscreen ends.
 			// Borderless fullscreen keeps the display's size.
 			if( Client->BorderlessFullscreen && DesktopFullscreen( hWnd ) )
-				debugf( NAME_Log, "SetRes %ix%i not applied: borderless fullscreen stays at %ix%i", X, Y, SizeX, SizeY );
-			else
+				debugf( NAME_Log, TEXT("SetRes %ix%i not applied: borderless fullscreen stays at %ix%i"), X, Y, SizeX, SizeY );
+			else if( RenDev && !RenDev->SetRes( X, Y, ColorBytes, IsFullscreen() ) )
+				EndFullscreen();
 #endif
-			if( Client->FullscreenViewport )
-				MakeFullscreen( X, Y, 1 );
-			else
-				SetClientSize( X, Y, 1 );
 		}
 		return 1;
 	}
-	else if( ParseCommand(&Cmd, "Preferences") )
+	else if( ParseCommand(&Cmd, TEXT("Preferences")) )
 	{
-		if( Client->FullscreenViewport )
-			Client->EndFullscreen();
+		// Note: FullscreenViewport tracking removed - Unreal 1 specific
+		Client->EndFullscreen();
 		return 1;
 	}
 	else return 0;

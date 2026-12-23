@@ -1,7 +1,7 @@
 //=============================================================================
 // HomeBase.
 //=============================================================================
-class HomeBase expands NavigationPoint;
+class HomeBase extends NavigationPoint;
 
 #exec Texture Import File=Textures\Flag1.pcx Name=S_Flag Mips=Off Flags=2
 

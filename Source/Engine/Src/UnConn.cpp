@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnConn.h: Unreal connection base class.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -10,317 +10,76 @@
 #include "UnNet.h"
 
 /*-----------------------------------------------------------------------------
-	AInfo object implementation.
+	UNetConnection implementation.
 -----------------------------------------------------------------------------*/
 
-IMPLEMENT_CLASS(AInfo);
-
-/*-----------------------------------------------------------------------------
-	UNetDriver implementation.
------------------------------------------------------------------------------*/
-
-UNetDriver::UNetDriver()
-:	Connections				()
-,	Time					( appSeconds() )
-,	ConnectionTimeout		( 15.0  )
-,	InitialConnectTimeout	( 120.0 )
-,	AckTimeout				( 1.0   )
-,	KeepAliveTime			( 1.0   )
-,	DefaultByteLimit		( 22000 )
-,	MaxClientByteLimit		( 22000 )
-,	DumbProxyTimeout		( 1.0   )
-,	SimulatedProxyTimeout	( 10.0  )
-,	SpawnPrioritySeconds    ( 1.0   )
-,	ServerTravelPause		( 5.0   )
-,	DuplicateClientMoves	( 1 )
-,	MaxTicksPerSecond		( 30 )
+UNetConnection::UNetConnection()
+:	Out					( 0 )
 {}
-
-void UNetDriver::InternalClassInitializer( UClass* Class )
+UNetConnection::UNetConnection( UNetDriver* InDriver, const FURL& InURL )
+:	Driver				( InDriver )
+,	Out					( 0 )
+,	State				( USOCK_Invalid )
+,	ProtocolVersion		( MIN_PROTOCOL_VERSION )
+,	MaxPacket			( 0 )
+,	LastReceiveTime		( Driver->Time )
+,	LastSendTime		( Driver->Time )
+,	LastTickTime		( Driver->Time )
+,	StatUpdateTime		( Driver->Time )
+,	LastRepTime			( 0.0 )
+,	QueuedBytes			( 0 )
+,	URL					( InURL )
+,	StatPeriod          ( 1.0  )
+,	OutAckPacketId		( -1 )
+,	InPacketId			( -1 )
+,	LagAcc				( 9999 )
+,	BestLagAcc			( 9999 )
+,	BestLag				( 9999 )
+,	AvgLag				( 9999 )
+,	NegotiatedVer		( ENGINE_NEGOTIATION_VERSION )
 {
-	guard(UNetDriver::InternalClassInitializer);
-	if( appStricmp( Class->GetName(), "NetDriver" )==0 )
-	{
-		new(Class,"ConnectionTimeout",    RF_Public)UFloatProperty(CPP_PROPERTY(ConnectionTimeout    ), "Client", CPF_Config );
-		new(Class,"InitialConnectTimeout",RF_Public)UFloatProperty(CPP_PROPERTY(InitialConnectTimeout), "Client", CPF_Config );
-		new(Class,"AckTimeout",           RF_Public)UFloatProperty(CPP_PROPERTY(AckTimeout           ), "Client", CPF_Config );
-		new(Class,"KeepAliveTime",        RF_Public)UFloatProperty(CPP_PROPERTY(KeepAliveTime        ), "Client", CPF_Config );
-		new(Class,"DumbProxyTimeout",     RF_Public)UFloatProperty(CPP_PROPERTY(DumbProxyTimeout     ), "Client", CPF_Config );
-		new(Class,"SimulatedProxyTimeout",RF_Public)UFloatProperty(CPP_PROPERTY(SimulatedProxyTimeout), "Client", CPF_Config );
-		new(Class,"SpawnPrioritySeconds", RF_Public)UFloatProperty(CPP_PROPERTY(SpawnPrioritySeconds ), "Client", CPF_Config );
-		new(Class,"ServerTravelPause",    RF_Public)UFloatProperty(CPP_PROPERTY(ServerTravelPause    ), "Client", CPF_Config );
-		new(Class,"DefaultByteLimit",     RF_Public)UIntProperty  (CPP_PROPERTY(DefaultByteLimit     ), "Client", CPF_Config );
-		new(Class,"MaxClientByteLimit",   RF_Public)UIntProperty  (CPP_PROPERTY(MaxClientByteLimit   ), "Client", CPF_Config );
-		new(Class,"MaxTicksPerSecond",    RF_Public)UIntProperty  (CPP_PROPERTY(MaxTicksPerSecond    ), "Client", CPF_Config );
-		new(Class,"DuplicateClientMoves", RF_Public)UBoolProperty (CPP_PROPERTY(DuplicateClientMoves ), "Client", CPF_Config );
-	}
-	unguard;
-}
-UBOOL UNetDriver::Init( UBOOL Connect, FNetworkNotify* InNotify, FURL& URL, char* Error256 )
-{
-	guard(UNetDriver::Init);
+	guard(UNetConnection::UNetConnection);
 
-	// Save notify.
-	Notify = InNotify;
+	// Command-line parameters.
+#if DO_ENABLE_NET_TEST
+	Parse(appCmdLine(),TEXT("PktLoss="), PktLoss);
+	Parse(appCmdLine(),TEXT("PktOrder="),PktOrder);
+	Parse(appCmdLine(),TEXT("PktDup="),  PktDup);
+	Parse(appCmdLine(),TEXT("PktLag="),  PktLag);
+#endif
 
-	return 1;
-	unguard;
-}
-void UNetDriver::Serialize( FArchive& Ar )
-{
-	guard(UNetDriver::Serialize);
+	// Other parameters.
+	CurrentNetSpeed = URL.HasOption(TEXT("LAN")) ? GetDefault<UPlayer>()->ConfiguredLanSpeed : GetDefault<UPlayer>()->ConfiguredInternetSpeed;
 
-	UObject::Serialize( Ar );
-	Ar << Connections << ServerConnection << Map;
-
-	unguard;
-}
-void UNetDriver::Destroy()
-{
-	guard(UNetDriver::Destroy);
-
-	// Destroy the connections before the driver. The driver reports its connections to the garbage collector,
-	// but a connection does not report its Driver, so when a level is torn down both can become garbage in the
-	// same purge and the driver can go first, leaving each connection's Driver dangling. Each `delete` runs
-	// UNetConnection::Destroy, which removes itself from `Connections`, so the drain ends; a connection is either
-	// ServerConnection or in Connections, never both, so nothing is deleted twice.
-	if( ServerConnection )
-		delete ServerConnection;
-	while( Connections.Num() )
-		delete Connections( 0 );
-
-	Super::Destroy();
-	unguard;
-}
-IMPLEMENT_CLASS(UNetDriver);
-
-/*-----------------------------------------------------------------------------
-	UPendingLevel implementation.
------------------------------------------------------------------------------*/
-
-//
-// Constructor.
-//
-UPendingLevel::UPendingLevel( UEngine* InEngine, const FURL& InURL )
-:	ULevelBase( InEngine, InURL )
-{
-	guard(UPendingLevel::UPendingLevel);
-
-	// Init.
-	URL        = InURL;
-	*Error256  = 0;
-	NetDriver  = NULL;
-
-	// Try to create network driver.
-	UClass* NetDriverClass = GObj.LoadClass( UNetDriver::StaticClass, NULL, "ini:Engine.Engine.NetworkDevice", NULL, LOAD_NoFail | LOAD_KeepImports, NULL );
-	NetDriver = ConstructClassObject<UNetDriver>( NetDriverClass );
-	if( NetDriver->Init( 1, this, URL, Error256) )
-	{
-		// Send initial message.
-		NetDriver->ServerConnection->Logf( "HELLO REVISION=1", NET_REVISION );
-		NetDriver->ServerConnection->FlushNet();
-	}
-	else
-	{
-		delete NetDriver;
-		NetDriver=NULL;
-	}
-	unguard;
-}
-
-//
-// FNetworkNotify interface.
-//
-EAcceptConnection UPendingLevel::NotifyAcceptingConnection()
-{
-	guard(UPendingLevel::NotifyAcceptingConnection);
-	return ACCEPTC_Reject;
-	unguard;
-}
-void UPendingLevel::NotifyAcceptedConnection( class UNetConnection* Connection )
-{
-	guard(UPendingLevel::NotifyAcceptedConnection);
-	unguard;
-}
-UBOOL UPendingLevel::NotifyAcceptingChannel( class FChannel* Channel )
-{
-	guard(UPendingLevel::NotifyAcceptingChannel);
-	return 0;
-	unguard;
-}
-ULevel* UPendingLevel::NotifyGetLevel()
-{
-	guard(UPendingLevel::NotifyGetLevel);
-	return NULL;
-	unguard;
-}
-void UPendingLevel::NotifyReceivedText( UNetConnection* Connection, const char* Text )
-{
-	guard(UPendingLevel::NotifyReceivedText);
-	check(Connection==NetDriver->ServerConnection);
-	debugf( NAME_DevNet, "PendingLevel received: %s", Text );
-
-	// This client got a response from the server.
-	if( ParseCommand(&Text,"UPGRADE") )
-	{
-		// Report mismatch.
-		INT Revision=0;
-		Parse( Text, "REVISION=", Revision );
-		Engine->SetProgress( "", "", -1.0 );
-	}
-	else if( ParseCommand(&Text,"FAILURE") )
-	{
-		// Report problem to user.
-		Engine->SetProgress( "Rejected By Server", Text, 10.0 );
-	}
-	else if( ParseCommand( &Text, "USES" ) )
-	{
-		// Dependency information.
-		FPackageInfo& Info = Connection->Driver->Map( Connection->Driver->Map.AddItem( FPackageInfo(NULL) ) );
-		char PackageName[NAME_SIZE];
-		Parse( Text, "GUID=", Info.Guid );
-		Parse( Text, "SIZE=", Info.FileSize );
-		Parse( Text, "FLAGS=", Info.PackageFlags );
-		Parse( Text, "PACKAGE=", PackageName, ARRAY_COUNT(PackageName) );
-		Info.Parent = GObj.CreatePackage(NULL,PackageName);
-	}
-	else if( ParseCommand( &Text, "CHALLENGE" ) )
-	{
-		// Challenged by server.
-		Parse( Text,"CHALLENGE=", Connection->Challenge );
-		FString Str;
-		URL.String( Str );
-		NetDriver->ServerConnection->Logf( "LOGIN RESPONSE=%i URL=%s", Engine->ChallengeResponse(Connection->Challenge), *Str );
-		NetDriver->ServerConnection->FlushNet();
-	}
-	else if( ParseCommand( &Text, "WELCOME" ) )
-	{
-		// Server accepted connection.
-		debugf( NAME_DevNet, "Welcomed by server: %s", Text );
-
-		// Parse welcome message.
-		URL.Map.Parse( Text, "LEVEL=" );
-		ParseUBOOL( Text, "LONE=", LonePlayer );
-		Parse( Text, "CHALLENGE=", Connection->Challenge );
-
-		// Make sure all packages we need are downloadable.
-		INT i;
-		for( i=0; i<Connection->Driver->Map.Num(); i++ )
-		{
-			char Filename[256];
-			FPackageInfo& Info = Connection->Driver->Map(i);
-			if( !appFindPackageFile( Info.Parent->GetName(), &Info.Guid, Filename ) )
-			{
-				appSprintf( Filename, "%s.dll", Info.Parent->GetName() );
-				if( appFSize(Filename) <= 0 )
-				{
-					// We need to download this package.
-					FilesNeeded++;
-					Info.PackageFlags |= PKG_Need;
-					if( !(Info.PackageFlags & PKG_AllowDownload) )
-					{
-						char Msg[256];
-						appSprintf( Msg, "Downloading '%s' not allowed", Info.Parent->GetName() );
-						Engine->SetProgress( "Unable To Enter This Server", Msg, 10.0 );
-						NetDriver->ServerConnection->State = USOCK_Closed;
-						return;
-					}
-				}
-			}
-		}
-
-		// Send first download request.
-		for( i=0; i<Connection->Driver->Map.Num(); i++ )
-			if( Connection->Driver->Map(i).PackageFlags & PKG_Need )
-				{Connection->ReceiveFile( i ); break;}
-
-		// We have successfully connected.
-		Success = 1;
-	}
-	else
-	{
-		// Other command.
-	}
-	unguard;
-}
-void UPendingLevel::NotifyReceivedFile( UNetConnection* Connection, INT PackageIndex, const char* Error )
-{
-	guard(UPendingLevel::NotifyReceivedFile);
-	check(NetDriver->Map.IsValidIndex(PackageIndex));
-
-	// Map pack to package.
-	FPackageInfo& Info = NetDriver->Map(PackageIndex);
-	if( Error[0] )
-	{
-		// If transfer failed, so propagate error.
-		if( !Error256[0] )
-			appSprintf( Error256, LocalizeError("DownloadFailed"), Info.Parent->GetName(), Error );
-	}
-	else
-	{
-		// Now that a file has been successfully received, mark its package as downloaded.
-		check(Connection==NetDriver->ServerConnection);
-		check(Info.PackageFlags&PKG_Need);
-		Info.PackageFlags &= ~PKG_Need;
-		FilesNeeded--;
-
-		// Send next download request.
-		for( INT i=0; i<Connection->Driver->Map.Num(); i++ )
-			if( Connection->Driver->Map(i).PackageFlags & PKG_Need )
-				{Connection->ReceiveFile( i ); break;}
-	}
-	unguard;
-}
-UBOOL UPendingLevel::NotifySendingFile( UNetConnection* Connection, FGuid Guid )
-{
-	guard(UPendingLevel::NotifySendingFile);
-
-	// Server has requested a file from this client.
-	debugf( NAME_DevNet, LocalizeError("RequestDenied") );
-	return 0;
+	// Create package map.
+	PackageMap = new(this)UPackageMapLevel(this);
 
 	unguard;
 }
-
-//
-// Update the pending level's status.
-//
-void UPendingLevel::Tick( FLOAT DeltaTime )
-{
-	guard(UPendingLevel::Tick);
-	check(NetDriver);
-	check(NetDriver->ServerConnection);
-
-	// Handle timed out or failed connection.
-	if( NetDriver->ServerConnection->State==USOCK_Closed && !Error256[0] )
-	{
-		appSprintf( Error256, LocalizeError("ConnectionFailed") );
-		return;
-	}
-
-	// Update network driver.
-	NetDriver->Tick();
-
-	unguard;
-}
-IMPLEMENT_CLASS(UPendingLevel);
-
-/*-----------------------------------------------------------------------------
-	UNetConnection object implementation.
------------------------------------------------------------------------------*/
-
-void UNetConnection::Serialize( FArchive &Ar )
+void UNetConnection::Serialize( FArchive& Ar )
 {
 	guard(UNetConnection::Serialize);
 
-	// Serialize parent class.
-	UPlayer::Serialize( Ar );
+	Super::Serialize( Ar );
+	Ar << PackageMap;
+	for( INT i=0; i<MAX_CHANNELS; i++ )
+		Ar << Channels[i];
 
 	unguard;
 }
 void UNetConnection::Destroy()
 {
 	guard(UNetConnection::Destroy);
+
+	// Log.
+	debugf( NAME_NetComeGo, TEXT("Close %s %s"), GetName(), appTimestamp() );
+
+	// Close the control channel.
+	if( Channels[0] )
+	{
+		Channels[0]->Close();
+		FlushNet();
+	}
 
 	// Remove from driver.
 	if( Driver->ServerConnection )
@@ -330,283 +89,581 @@ void UNetConnection::Destroy()
 	}
 	else
 	{
-		INT Index;
 		check(Driver->ServerConnection==NULL);
-		check(Driver->Connections.FindItem( this, Index ));
-		Driver->Connections.RemoveItem( this );
+		verify(Driver->ClientConnections.RemoveItem( this )==1);
 	}
 
 	// Set to closed so the channels don't try to send data.
 	State = USOCK_Closed;
 
 	// Kill all channels.
-	for( FChannelIterator It(this); It; ++It )
-		delete *It;
+	for( INT i=OpenChannels.Num()-1; i>=0; i-- )
+		delete OpenChannels(i);
+
+	// Kill package map.
+	delete PackageMap;
 
 	Super::Destroy();
 	unguard;
 }
-IMPLEMENT_CLASS(UNetConnection);
-
-/*-----------------------------------------------------------------------------
-	Base class init and exit.
------------------------------------------------------------------------------*/
-
-//
-// Init this connection's base properties.
-//
-UNetConnection::UNetConnection( UNetDriver* InDriver )
-:	Driver				( InDriver )
-,	State				( USOCK_Invalid )
-,	ProtocolVersion		( MIN_PROTOCOL_VERSION )
-,	MaxPacket			( 0 )
-,	ByteLimit			( InDriver->DefaultByteLimit )
-,	SimLatency			( 0 )
-,	SimPacketLoss		( 0 )
-,	LastReceiveTime		( Driver->Time )
-,	LastSendTime		( Driver->Time )
-,	LastTickTime		( Driver->Time )
-,	QueuedBytes			( 0 )
-,	OutNum				( 0 )
-,	URL					()
+UBOOL UNetConnection::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	guard(UNetConnection::UNetConnection);
-
-	// Init the list of channels.
-	for( INT i=0; i<MAX_CHANNELS; i++ )
+	guard(UNetConnection::Exec);
+	if( ParseCommand(&Cmd,TEXT("GETPING")) )
 	{
-		Channels     [i] = NULL;
-		OutReliable  [i] = SEQ_None;
-		OutSequence  [i] = SEQ_Initial;
-		LastInRetired[i] = SEQ_None;
-		LastInRcvd   [i] = SEQ_None;
+		Ar.Logf( TEXT(" %i"), (INT) (BestLag*1000.0) );
+		return 1;
 	}
+	else if( ParseCommand(&Cmd,TEXT("GETLOSS")) )
+	{
+		Ar.Logf( TEXT(" %i"), (INT) InLoss );
+		return 1;
+	}
+	else if( UPlayer::Exec(Cmd,Ar) )
+	{
+		return 1;
+	}
+	return 0;
 	unguard;
 }
-
-/*-----------------------------------------------------------------------------
-	Validation.
------------------------------------------------------------------------------*/
-
-//
-// Make sure this connection is in a reasonable state.
-//
 void UNetConnection::AssertValid()
 {
 	guard(UNetConnection::AssertValid);
 
+	// Make sure this connection is in a reasonable state.
 	check(ProtocolVersion>=MIN_PROTOCOL_VERSION);
 	check(ProtocolVersion<=MAX_PROTOCOL_VERSION);
 	check(State==USOCK_Closed || State==USOCK_Pending || State==USOCK_Open);
-	check(MaxPacket<=MAX_PACKET_SIZE);
 
 	unguard;
 }
+void UNetConnection::SendPackageMap()
+{
+	guard(UNetConnection::SendPackageMap);
 
-/*-----------------------------------------------------------------------------
-	Flush.
------------------------------------------------------------------------------*/
+	// Send package map to the remote.
+	for( TArray<FPackageInfo>::TIterator It(PackageMap->List); It; ++It )
+		Logf
+		(
+			TEXT("USES GUID=%s PKG=%s FLAGS=%i SIZE=%i GEN=%i"),
+			It->Guid.String(),
+			It->Parent->GetName(),
+			It->PackageFlags,
+			It->FileSize,
+			It->LocalGeneration
+		);
 
-void UNetConnection::FlushNet( UBOOL Duplicate )
+	unguard;
+}
+void UNetConnection::InitOut()
+{
+	guard(UDemoRecConnection::InitOut);
+
+	// Initialize the one outgoing buffer.
+	Out = FBitWriter(MaxPacket*8);
+
+	unguard;
+}
+void UNetConnection::ReceivedRawPacket( void* InData, INT Count )
+{
+	guard(UNetConnection::ReceivedRawPacket);
+	BYTE* Data = (BYTE*)InData;
+
+	// Handle an incoming raw packet from the driver.
+	debugfSlow( NAME_DevNetTraffic, TEXT("%03i: Received %i"), (INT)(appSeconds()*1000)%1000, Count );
+	InByteAcc += Count + PacketOverhead;
+	InPktAcc++;
+	if( Count>0 )
+	{
+		BYTE LastByte = Data[Count-1];
+		if( LastByte )
+		{
+			INT BitSize = Count*8-1;
+			while( !(LastByte & 0x80) )
+			{
+				LastByte *= 2;
+				BitSize--;
+			}
+			FBitReader Reader( Data, BitSize );
+			ReceivedPacket( Reader );
+		}
+		else appErrorfSlow( TEXT("Packet missing trailing 1") );
+	}
+	else appErrorfSlow( TEXT("Received zero-size packet") );
+
+	unguard;
+}
+void UNetConnection::FlushNet()
 {
 	guard(UNetConnection::FlushNet);
-	LastBunchEnd = 0;
+
+	// Update info.
+	check(!Out.IsError());
+	LastEnd = FBitWriterMark();
+	TimeSensitive = 0;
+
+	// If there is any pending data to send, send it.
+	if( Out.GetNumBits() || Driver->Time-LastSendTime>Driver->KeepAliveTime )
+	{
+		// If sending keepalive packet, still generate header.
+		if( Out.GetNumBits()==0 )
+			PreSend( 0 );
+
+		// Make sure packet size is byte-aligned.
+		Out.WriteBit( 1 );
+		check(!Out.IsError());
+		while( Out.GetNumBits() & 7 )
+			Out.WriteBit( 0 );
+		check(!Out.IsError());
+
+		// Send now.
+#if DO_ENABLE_NET_TEST
+		if( PktOrder )
+		{
+			DelayedPacket& B = *(new(Delayed)DelayedPacket);
+			B.Data.Add( Out.GetNumBytes() );
+			appMemcpy( &B.Data(0), Out.GetData(), Out.GetNumBytes() );
+
+			for( INT i=Delayed.Num()-1; i>=0; i-- )
+			{
+				if( appFrand()>0.50 )
+				{
+					if( !PktLoss || appFrand()*100.0>PktLoss )
+						LowLevelSend( (char*)&Delayed(i).Data(0), Delayed(i).Data.Num() );
+					Delayed.Remove( i );
+				}
+			}
+		}
+		else if( PktLag )
+		{
+			if( !PktLoss || appFrand()*100.0>PktLoss )
+			{
+				DelayedPacket& B = *(new(Delayed)DelayedPacket);
+				B.Data.Add( Out.GetNumBytes() );
+				appMemcpy( &B.Data(0), Out.GetData(), Out.GetNumBytes() );
+				B.SendTime = appSeconds() + DOUBLE(PktLag) / 1000.0;
+			}
+		}
+		else if( !PktLoss || appFrand()*100.0>=PktLoss )
+		{
+#endif
+			LowLevelSend( Out.GetData(), Out.GetNumBytes() );
+#if DO_ENABLE_NET_TEST
+			if( PktDup && appFrand()*100.0<PktDup )
+				LowLevelSend( (char*)Out.GetData(), Out.GetNumBytes() );
+		}
+#endif
+
+		// Update stuff.
+		INT Index = OutPacketId & (ARRAY_COUNT(OutLagPacketId)-1);
+		OutLagPacketId [Index] = OutPacketId;
+		OutLagTime     [Index] = Driver->Time;
+		OutPacketId++;
+		OutPktAcc++;
+		LastSendTime = Driver->Time;
+		QueuedBytes += Out.GetNumBytes() + PacketOverhead;
+		OutByteAcc  += Out.GetNumBytes() + PacketOverhead;
+		InitOut();
+	}
+
+	// Move acks around.
+	for( INT i=0; i<QueuedAcks.Num(); i++ )
+		ResendAcks.AddItem(QueuedAcks(i));
+	QueuedAcks.Empty(32);
+
 	unguard;
 }
-
-/*-----------------------------------------------------------------------------
-	FOutputDevice interface.
------------------------------------------------------------------------------*/
-
-void UNetConnection::WriteBinary( const void* Data, int Length, EName MsgType )
+void UNetConnection::Serialize( const TCHAR* Data, EName MsgType )
 {
-	guard(UNetConnection::WriteBinary);
+	guard(UNetConnection::Serialize);
 
-	if(Channels[0] && Channels[0]->State==UCHAN_Open )
-		((FControlChannel*)Channels[0])->WriteBinary( Data, Length, MsgType );
+	// Send data to the control channel.
+	if( Channels[0] && !Channels[0]->Closing )
+		((UControlChannel*)Channels[0])->Serialize( Data, MsgType );
 
 	unguard;
 }
-
-/*-----------------------------------------------------------------------------
-	Bandwidth limiting.
------------------------------------------------------------------------------*/
-
-//
-// This should be overridden in subclasses.
-//
-UBOOL UNetConnection::IsNetReady()
+INT UNetConnection::IsNetReady( UBOOL Saturate )
 {
 	guard(UNetConnection::IsReady);
-	return QueuedBytes <= 0;
+
+	// Return whether we can send more data without saturation the connection.
+	if( Saturate )
+		QueuedBytes = -Out.GetNumBytes();
+	return QueuedBytes+Out.GetNumBytes() <= 0;
+
 	unguard;
 }
+void UNetConnection::ReadInput( FLOAT DeltaSeconds )
+{}
+IMPLEMENT_CLASS(UNetConnection);
 
 /*-----------------------------------------------------------------------------
 	Packet reception.
 -----------------------------------------------------------------------------*/
 
 //
+// Packet was negatively acknowledged.
+//
+void UNetConnection::ReceivedNak( INT NakPacketId )
+{
+	guard(UNetConnection::ReceivedNak);
+
+	// Make note of the nak.
+	for( INT i=OpenChannels.Num()-1; i>=0; i-- )
+	{
+		UChannel* Channel = OpenChannels(i);
+		Channel->ReceivedNak( NakPacketId );
+		if( Channel->OpenPacketId==NakPacketId )
+			Channel->ReceivedAcks(); //warning: May destroy Channel.
+	}
+	unguard;
+}
+
+//
 // Handle a packet we just received.
 //
-void UNetConnection::ReceivedPacket( BYTE* Data, INT Size )
+void UNetConnection::ReceivedPacket( FBitReader& Reader )
 {
 	guard(UNetConnection::ReceivedPacket);
 	AssertValid();
 
-	// Disassemble and dispatch all bunches in the packet.
-	while( Size > 0 )
+	// Handle PacketId.
+	if( Reader.IsError() )
 	{
-		// Get pointers.
-		FBunchHeader* BunchHeader = (FBunchHeader*)Data;
-		FBunch*       Bunch       = (FBunch*)Data;
-		BYTE*         BunchData   = &Data[sizeof(FBunch)];
+		appErrorfSlow( TEXT("Packet too small") );
+		return;
+	}
+
+	// Update receive time to avoid timeout.
+	LastReceiveTime = Driver->Time;
+
+	// Check packet ordering.
+	INT PacketId = MakeRelative(Reader.ReadInt(MAX_PACKETID),InPacketId,MAX_PACKETID);
+	if( PacketId > InPacketId )
+	{
+		InLossAcc += PacketId - InPacketId - 1;
+		InPacketId = PacketId;
+	}
+	else InOrdAcc++;
+	//debugf(TEXT("RcvdPacket: %i %i"),(INT)(appSeconds()*1000)%1000,PacketId);
+
+	// Acknowledge the packet.
+	SendAck( PacketId );
+
+	// Disassemble and dispatch all bunches in the packet.
+	while( !Reader.AtEnd() && State!=USOCK_Closed )
+	{
+		// Parse the bunch.
+		INT StartPos = Reader.GetPosBits();
+		UBOOL IsAck = Reader.ReadBit();
+		if( Reader.IsError() )
+		{
+			appErrorfSlow( TEXT("Bunch missing ack flag") );
+			return;
+		}
 
 		// Process the bunch.
-		if( Size < sizeof(FBunchHeader) )
+		if( IsAck )
 		{
-			// Too small to be anything valid.
-			debugfSlow( NAME_DevNetTraffic, "Connection received unknown bunch (%i/%i)", Size, sizeof(FBunch) );
-			return;
-		}
-		else if( BunchHeader->ChIndex & CHF_Ack )
-		{
-			// This is an acknowledgement or negative acknowledgement.
-			INT ChannelIndex  = Bunch->ChIndex & CHF_Mask;
-			Data             += sizeof(FBunchHeader);
-			Size             -= sizeof(FBunchHeader);
+			// This is an acknowledgement.
+			INT AckPacketId = MakeRelative(Reader.ReadInt(MAX_PACKETID),OutAckPacketId,MAX_PACKETID);
+			if( Reader.IsError() )
+			{
+				appErrorfSlow( TEXT("Bunch missing ack") );
+				return;
+			}
+
+			// Resend any old reliable packets that the receiver hasn't acknowledged.
+			guard(ReceivedVirtualNak);
+			if( AckPacketId>OutAckPacketId )
+			{
+				for( INT NakPacketId=OutAckPacketId+1; NakPacketId<AckPacketId; NakPacketId++,OutLossAcc++ )
+				{
+					debugfSlow( NAME_DevNetTraffic, TEXT("   Received virtual nak %i (%.1f)"), NakPacketId, (Reader.GetPosBits()-StartPos)/8.0 );
+					ReceivedNak( NakPacketId );
+				}
+				OutAckPacketId = AckPacketId;
+			}
+			else if( AckPacketId<OutAckPacketId )
+			{
+				//warning: Double-ack logic makes this unmeasurable.
+				//OutOrdAcc++;
+			}
+			unguard;
+
+			// Update lag.
+			INT Index = AckPacketId & (ARRAY_COUNT(OutLagPacketId)-1);
+			if( OutLagPacketId[Index]==AckPacketId )
+			{
+//				if (AvgLag + AvgLag*0.25 > Driver->Time-OutLagTime[Index])
+//				{
+					LagAcc += Driver->Time - OutLagTime[Index] - (FrameTime/2);
+					LagCount++;
+//				}
+			}
 
 			// Forward the ack to the channel.
-			debugfSlow( NAME_DevNetTraffic, "   Received ack %i: %i!", ChannelIndex, BunchHeader->Sequence );
-			if( Channels[ChannelIndex] )
+			guard(ReceivedAck);
+			debugfSlow( NAME_DevNetTraffic, TEXT("   Received ack %i (%.1f)"), AckPacketId, (Reader.GetPosBits()-StartPos)/8.0 );
+			for( INT i=OpenChannels.Num()-1; i>=0; i-- )
 			{
-				if( Bunch->ChIndex & CHF_AckNak )
-					Channels[ChannelIndex]->ReceivedNak( BunchHeader->Sequence );
-				else
-					Channels[ChannelIndex]->ReceivedAck( BunchHeader->Sequence );
+				UChannel* Channel = OpenChannels(i);
+				for( FOutBunch* Out=Channel->OutRec; Out; Out=Out->Next )
+				{
+					if( Out->PacketId==AckPacketId )
+					{
+						Out->ReceivedAck = 1;
+						if( Out->bOpen )
+							Channel->OpenAcked = 1;
+					}
+				}
+				if( Channel->OpenPacketId==AckPacketId ) // Necessary for unreliable "bNetTemporary" channels.
+					Channel->OpenAcked = 1;
+				Channel->ReceivedAcks(); //warning: May destroy Channel.
 			}
-			else debugfSlow( NAME_DevNetTraffic, "Received ack on closed channel %i", ChannelIndex );
-		}
-		else if( Size < sizeof(FBunch) )
-		{
-			// Too small to be a valid data bunch.
-			debugfSlow( NAME_DevNetTraffic, "Connection received unknown bunch (%i/%i)", Size, sizeof(FBunch) );
-			return;
-		}
-		else if( Bunch->GetTotalSize() > Size )
-		{
-			// Bunch claims it's larger than the enclosing packet.
-			debugfSlow( NAME_DevNetTraffic, "Connection bunch overrun (%i/%i)", Bunch->GetTotalSize(), Size );
-			return;
+			unguard;
 		}
 		else
 		{
-			// This is a valid data bunch.
-			Data += Bunch->GetTotalSize();
-			Size -= Bunch->GetTotalSize();
-			INT ChIndex = Bunch->ChIndex & CHF_Mask;
-			if( Channels[ChIndex] )
+			// Parse the incoming data.
+			FInBunch Bunch( this );
+			guard(BunchHeader);
+			INT StartPos       = Reader.GetPosBits();
+			BYTE bControl      = Reader.ReadBit();
+			Bunch.PacketId     = PacketId;
+			Bunch.bOpen        = bControl ? Reader.ReadBit() : 0;
+			Bunch.bClose       = bControl ? Reader.ReadBit() : 0;
+			Bunch.bReliable    = Reader.ReadBit();
+			Bunch.ChIndex      = Reader.ReadInt( MAX_CHANNELS );
+			Bunch.ChSequence   = Bunch.bReliable ? MakeRelative(Reader.ReadInt(MAX_CHSEQUENCE),InReliable[Bunch.ChIndex],MAX_CHSEQUENCE) : 0;
+			Bunch.ChType       = (Bunch.bReliable||Bunch.bOpen) ? Reader.ReadInt(CHTYPE_MAX) : CHTYPE_None;
+			INT BunchDataBits  = Reader.ReadInt( UNetConnection::MaxPacket*8 );
+			INT HeaderPos      = Reader.GetPosBits();
+			if( Reader.IsError() )
 			{
-				// Verify channel type.
-				debugfSlow( NAME_DevNetTraffic, "   Bunch %i.%i: ChType %i, Size %i -> %i", ChIndex, Bunch->Sequence, Bunch->_ChType, Bunch->GetTotalSize(), Bunch->DataSize );
+				appErrorfSlow( TEXT("Bunch header overflowed") );
+				return;
 			}
-			else if( Bunch->ChIndex & CHF_Close )
+			Bunch.SetData( Reader, BunchDataBits );
+			if( Reader.IsError() )
 			{
-				// If sender is resending his close-request on a channel that's already closed, just re-ack it.
-				debugfSlow( NAME_DevNetTraffic, "   Close %i: Size %i", ChIndex, Bunch->_ChType, Bunch->GetTotalSize() );
-				if( Bunch->Sequence == LastInRetired[Bunch->ChIndex&CHF_Mask] )
-					SendAck( Bunch->ChIndex&CHF_Mask, Bunch->Sequence );
-				else
-					debugfSlow( NAME_DevNetTraffic, "Got close request on unknown channel %i/%i", Bunch->Sequence, LastInRetired[Bunch->ChIndex&CHF_Mask] );
+				// Bunch claims it's larger than the enclosing packet.
+				appErrorfSlow( TEXT("Bunch data overflowed (%i %i+%i/%i)"), StartPos, HeaderPos, BunchDataBits, Reader.GetNumBits() );
+				return;
+			}
+			if( Bunch.bReliable )
+				debugfSlow( NAME_DevNetTraffic, TEXT("   Reliable Bunch, Channel %i Sequence %i: Size %.1f+%.1f"), Bunch.ChIndex, Bunch.ChSequence, (HeaderPos-StartPos)/8.0, (Reader.GetPosBits()-HeaderPos)/8.0 );
+			else
+				debugfSlow( NAME_DevNetTraffic, TEXT("   Unreliable Bunch, Channel %i: Size %.1f+%.1f"), Bunch.ChIndex, (HeaderPos-StartPos)/8.0, (Reader.GetPosBits()-HeaderPos)/8.0 );
+			unguard;
+
+			// Can't handle other channels until control channel exists.
+			if( !Channels[Bunch.ChIndex] && !Channels[0] && (Bunch.ChIndex!=0 || Bunch.ChType!=CHTYPE_Control) )
+			{
+				appErrorfSlow( NAME_DevNetTraffic, TEXT("Received bunch before connected") );
+				return;
+			}
+
+			// Receiving data.
+			guard(BunchData);
+			UChannel* Channel = Channels[Bunch.ChIndex];
+
+			// Ignore if reliable packet has already been processed.
+			if( Bunch.bReliable && Bunch.ChSequence<=InReliable[Bunch.ChIndex] )
+			{
+				debugfSlow( NAME_DevNetTraffic, TEXT("      Received outdated bunch (Current Sequence %i)"), InReliable[Bunch.ChIndex] );
 				continue;
 			}
-			else
-			{
-				if( !GIsKnownChannelType(Bunch->_ChType) )
-				{
-					debugfSlow( NAME_DevNetTraffic, "Connection unknown bunch type (%i)", Bunch->_ChType );
-					continue;
-				}
-				debugfSlow( NAME_DevNetTraffic, "   Bunch Create %i: ChType %i, Size %i -> %i", ChIndex, Bunch->_ChType, Bunch->GetTotalSize(), Bunch->DataSize );
-				if( Channels[0] || (ChIndex==0 && Bunch->_ChType==CHTYPE_Control) )
-				{
-					// Create new channel.
-					FChannel* Channel = CreateChannel( (EChannelType)Bunch->_ChType, 0, ChIndex );
 
-					// Notify the server of the new channel.
-					if( !Driver->Notify->NotifyAcceptingChannel( Channel ) )
-					{
-						// Channel refused, so close it, flush it, and delete it.
-						Channel->SendClose();
-						FlushNet();
-						delete Channel;
-						if( ChIndex==0 )
-						{
-							debugfSlow( NAME_DevNetTraffic, "Channel 0 create failed" );
-							delete this;
-							return;
-						}
-						continue;
-					}
-				}
-				else
+			// If unreliable but not one-shot open+close "bNetTemporary" packet, discard it.
+			if( !Bunch.bReliable && (!Bunch.bOpen || !Bunch.bClose) && (!Channel || Channel->OpenPacketId==INDEX_NONE) )
+			{
+				debugfSlow( NAME_DevNetTraffic, TEXT("      Received unreliable bunch before open (Current Sequence %i)"), InReliable[Bunch.ChIndex] );
+				continue;
+			}
+
+			// Create channel if necessary.
+			if( !Channel )
+			{
+				guard(CreateNewChannel);
+
+				// Validate channel type.
+				if( !UChannel::IsKnownChannelType(Bunch.ChType) )
 				{
-					debugfSlow( NAME_DevNetTraffic, "Received bunch channel %i before connected", ChIndex );
-					continue;
+					// Unknown type.
+					appErrorfSlow( TEXT("Connection unknown channel type (%i)"), Bunch.ChType );
+					return;
 				}
+
+				// Reliable (either open or later), so create new channel.
+				debugfSlow( NAME_DevNetTraffic, TEXT("      Bunch Create %i: ChType %i"), Bunch.ChIndex, Bunch.ChType );
+				Channel = CreateChannel( (EChannelType)Bunch.ChType, 0, Bunch.ChIndex );
+
+				// Notify the server of the new channel.
+				if( !Driver->Notify->NotifyAcceptingChannel( Channel ) )
+				{
+					// Channel refused, so close it, flush it, and delete it.
+					guard(NotifyAcceptingRefused);
+					FOutBunch CloseBunch( Channel, 1 );
+					check(!CloseBunch.IsError());
+					check(CloseBunch.bClose);
+					CloseBunch.bReliable = 1;
+					Channel->SendBunch( &CloseBunch, 0 );
+					FlushNet();
+					delete Channel;
+					if( Bunch.ChIndex==0 )
+					{
+						debugfSlow( NAME_DevNetTraffic, TEXT("Channel 0 create failed") );
+						State = USOCK_Closed;
+					}
+					continue;
+					unguard;
+				}
+				unguard;
+			}
+			if( Bunch.bOpen )
+			{
+				Channel->OpenAcked = 1;
+				Channel->OpenPacketId = PacketId;
 			}
 
 			// Dispatch the raw, unsequenced bunch to the channel.
-			FInBunch LocalBunch( this, Bunch, BunchData );
-			Channels[ChIndex]->ReceivedRawBunch( LocalBunch, 1 );
+			guard(DispatchDataToChannel);
+			Channel->ReceivedRawBunch( Bunch ); //warning: May destroy channel.
+			InBunAcc++;
+			unguard;
+
+			unguard;
 		}
 	}
 	unguard;
 }
 
 /*-----------------------------------------------------------------------------
-	Special packet sending.
+	All raw sending functions.
 -----------------------------------------------------------------------------*/
 
 //
-// Send an acknowledgement.
+// Called before sending anything.
 //
-void UNetConnection::SendAck( _WORD ChIndex, _WORD Sequence )
+void UNetConnection::PreSend( INT SizeBits )
 {
-	guard(UNetConnection::SendAck);
+	guard(UNetConnection::PreSend);
 
-	// Send the ack.
-	FBunchHeader Ack( ChIndex | CHF_Ack, Sequence );
-
-	// Flush the current packet if there's no room.
-	if( OutNum + (INT)sizeof(Ack) > MaxPacket )
+	// Flush if not enough space.
+	if( Out.GetNumBits() + SizeBits + MAX_PACKET_TRAILER_BITS > MaxPacket*8 )
 		FlushNet();
 
-	// Append onto the outgoing packet.
-	appMemcpy( &OutData[OutNum], &Ack, sizeof(Ack) );
-	OutNum += sizeof(Ack);
+	// If start of packet, send packet id.
+	if( Out.GetNumBits()==0 )
+	{
+		Out.WriteInt( OutPacketId, MAX_PACKETID );
+		check(Out.GetNumBits()<=MAX_PACKET_HEADER_BITS);
+	}
+
+	// Make sure there's enough space now.
+	if( Out.GetNumBits() + SizeBits + MAX_PACKET_TRAILER_BITS > MaxPacket*8 )
+		appErrorf( TEXT("PreSend overflowed: %i+%i>%i"), Out.GetNumBits(), SizeBits, MaxPacket*8 );
 
 	unguard;
 }
 
 //
-// Send a negative acknowledgement.
+// Called after sending anything.
 //
-void UNetConnection::SendNak( _WORD ChIndex, _WORD Sequence )
+void UNetConnection::PostSend()
 {
-	guard(UNetConnection::SendNak);
+	guard(UNetConnection::PostSend);
 
-	// Send the nak.
-	FBunchHeader Nak( ChIndex | CHF_Ack | CHF_AckNak, Sequence );
-
-	// Flush the current packet if there's no room.
-	if( OutNum + (INT)sizeof(Nak) > MaxPacket )
+	// If absolutely filled now, flush so that MaxSend() doesn't return zero unnecessarily.
+	check(Out.GetNumBits()<=MaxPacket*8);
+	if( Out.GetNumBits()==MaxPacket*8 )
 		FlushNet();
 
-	// Append onto the outgoing packet.
-	appMemcpy( &OutData[OutNum], &Nak, sizeof(Nak) );
-	OutNum += sizeof(Nak);
+	unguard;
+}
 
+//
+// Resend any pending acks.
+//
+void UNetConnection::PurgeAcks()
+{
+	guard(UNetConnection::PurgeAcks);
+	for( INT i=0; i<ResendAcks.Num(); i++ )
+		SendAck( ResendAcks(i), 0 );
+	ResendAcks.Empty(32);
+	unguard;
+}
+
+//
+// Send an acknowledgement.
+//
+void UNetConnection::SendAck( INT AckPacketId, UBOOL FirstTime )
+{
+	guard(UNetConnection::SendAck);
+	if( !InternalAck )
+	{
+		if( FirstTime )
+		{
+			PurgeAcks();
+			QueuedAcks.AddItem(AckPacketId);
+		}
+		PreSend( appCeilLogTwo(MAX_PACKETID)+1 );
+		Out.WriteBit( 1 );
+		Out.WriteInt( AckPacketId, MAX_PACKETID );
+		AllowMerge = 0;
+		PostSend();
+	}
+	unguard;
+}
+
+//
+// Send a raw bunch.
+//
+INT UNetConnection::SendRawBunch( FOutBunch& Bunch, UBOOL InAllowMerge )
+{
+	guard(UNetConnection::SendRawBunch);
+	check(!Bunch.ReceivedAck);
+	check(!Bunch.IsError());
+	OutBunAcc++;
+	TimeSensitive = 1;
+
+	// Build header.
+	FBitWriter Header( MAX_BUNCH_HEADER_BITS );
+	Header.WriteBit( 0 );
+	Header.WriteBit( Bunch.bOpen || Bunch.bClose );
+	if( Bunch.bOpen || Bunch.bClose )
+	{
+		Header.WriteBit( Bunch.bOpen );
+		Header.WriteBit( Bunch.bClose );
+	}
+	Header.WriteBit( Bunch.bReliable );
+	Header.WriteInt( Bunch.ChIndex, MAX_CHANNELS );
+	if( Bunch.bReliable )
+		Header.WriteInt( Bunch.ChSequence, MAX_CHSEQUENCE );
+	if( Bunch.bReliable || Bunch.bOpen )
+		Header.WriteInt( Bunch.ChType, CHTYPE_MAX );
+	Header.WriteInt( Bunch.GetNumBits(), UNetConnection::MaxPacket*8 );
+	check(!Header.IsError());
+
+	// If this data doesn't fit in the current packet, flush it.
+	PreSend( Header.GetNumBits() + Bunch.GetNumBits() );
+
+	// Remember start position.
+	AllowMerge      = InAllowMerge;
+	Bunch.PacketId  = OutPacketId;
+	Bunch.Time      = Driver->Time;
+
+	// Remember start position, and write data.
+	LastStart = FBitWriterMark( Out );
+	Out.SerializeBits( Header.GetData(), Header.GetNumBits() );
+	Out.SerializeBits( Bunch .GetData(), Bunch .GetNumBits() );
+
+	// Finished.
+	PostSend();
+
+	return Bunch.PacketId;
 	unguard;
 }
 
@@ -617,19 +674,19 @@ void UNetConnection::SendNak( _WORD ChIndex, _WORD Sequence )
 //
 // Create a channel.
 //
-FChannel* UNetConnection::CreateChannel( EChannelType ChType, UBOOL bOpenedLocally, _WORD ChIndex )
+UChannel* UNetConnection::CreateChannel( EChannelType ChType, UBOOL bOpenedLocally, INT ChIndex )
 {
 	guard(UNetConnection::CreateChannel);
-	check(GIsKnownChannelType(ChType));
+	check(UChannel::IsKnownChannelType(ChType));
 	AssertValid();
-	
+
 	// If no channel index was specified, find the first available.
-	if( ChIndex == MAXWORD )
+	if( ChIndex==INDEX_NONE )
 	{
 		for( ChIndex=0; ChIndex<MAX_CHANNELS; ChIndex++ )
 			if( !Channels[ChIndex] )
 				break;
-		if( ChIndex == MAX_CHANNELS )
+		if( ChIndex==MAX_CHANNELS )
 			return NULL;
 	}
 
@@ -638,10 +695,13 @@ FChannel* UNetConnection::CreateChannel( EChannelType ChType, UBOOL bOpenedLocal
 	check(Channels[ChIndex]==NULL);
 
 	// Create channel.
-	Channels[ChIndex] = GChannelConstructors[ChType]( this, ChIndex, bOpenedLocally );
+	UChannel* Channel = ConstructObject<UChannel>( UChannel::ChannelClasses[ChType] );
+	Channel->Init( this, ChIndex, bOpenedLocally );
+	Channels[ChIndex] = Channel;
+	OpenChannels.AddItem(Channel);
 	//debugf( "Created channel %i of type %i", ChIndex, ChType);
 
-	return Channels[ChIndex];
+	return Channel;
 	unguard;
 }
 
@@ -658,12 +718,110 @@ void UNetConnection::Tick()
 	guard(UNetConnection::Tick);
 	AssertValid();
 
+	// Lag simulation.
+#if DO_ENABLE_NET_TEST
+	if( PktLag )
+	{
+		for( INT i=0; i < Delayed.Num(); i++ )
+		{
+			if( appSeconds() > Delayed(i).SendTime )
+			{
+				LowLevelSend( (char*)&Delayed(i).Data(0), Delayed(i).Data.Num() );
+				Delayed.Remove( i );
+				i--;
+			}
+		}
+	}
+#endif
+
+	// Get frame time.
+	DOUBLE CurrentTime = appSeconds();
+	FrameTime = CurrentTime - LastTime;
+	LastTime = CurrentTime;
+	CumulativeTime += FrameTime;
+	CountedFrames++;
+	if (CumulativeTime > 1.0)
+	{
+		AverageFrameTime = CumulativeTime / CountedFrames;
+		CumulativeTime = 0;
+		CountedFrames = 0;
+	}
+
+	// Pretend everything was acked, for 100% reliable connections or demo recording.
+	if( InternalAck )
+	{
+		LastReceiveTime = Driver->Time;
+		for( INT i=OpenChannels.Num()-1; i>=0; i-- )
+		{
+			UChannel* It = OpenChannels(i);
+			for( FOutBunch* Out=It->OutRec; Out; Out=Out->Next )
+				Out->ReceivedAck = 1;
+			It->OpenAcked = 1;
+			It->ReceivedAcks();
+		}
+	}
+
+	// Update stats.
+	if( Driver->Time-StatUpdateTime>StatPeriod )
+	{
+		// Update stats.
+		guard(UpdateStats);
+		FLOAT RealTime	= Driver->Time - StatUpdateTime;
+		InRate			= InByteAcc  / RealTime;
+		OutRate			= OutByteAcc / RealTime;
+		InPackets		= InPktAcc   / RealTime;
+		OutPackets		= OutPktAcc  / RealTime;
+		InBunches		= InBunAcc   / RealTime;
+		OutBunches		= OutBunAcc  / RealTime;
+		InOrder         = InOrdAcc   / RealTime;
+		OutOrder        = OutOrdAcc  / RealTime;
+		OutLoss         = 100.0 * OutLossAcc / Max(OutPackets,1.f);
+		InLoss          = 100.0 * InLossAcc  / Max(InPackets+InLossAcc,1.f);
+		if( LagCount )
+			AvgLag = LagAcc/LagCount;
+		BestLag = AvgLag;
+
+		// See if we're experiencing high packet loss.
+		if( OutLoss>20 || InLoss>20 )
+			HighLossCount++;
+		else
+			HighLossCount=0;
+
+		if( Actor )
+		{
+			FLOAT PktLoss = ::Max(InLoss, OutLoss) * 0.01;
+			FLOAT ModifiedLag = BestLag + 1.2 * PktLoss;
+			Actor->bBadConnectionAlert = !InternalAck && ((ModifiedLag>0.8 || CurrentNetSpeed * (1 - PktLoss)<2000) && ActorChannels.FindRef(Actor)) || InPackets < 2;
+		}
+
+		// Init counters.
+		LagAcc			= 0;
+		BestLagAcc		= 9999;
+		InByteAcc		= 0;
+		OutByteAcc		= 0;
+		InPktAcc		= 0;
+		OutPktAcc		= 0;
+		InBunAcc		= 0;
+		OutBunAcc		= 0;
+		InLossAcc       = 0;
+		OutLossAcc      = 0;
+		InOrdAcc        = 0;
+		OutOrdAcc       = 0;
+		LagCount        = 0;
+		StatUpdateTime	= Driver->Time;
+		unguard;
+	}
+
+	// Compute time passed since last update.
+	FLOAT DeltaTime     = Driver->Time - LastTickTime;
+	LastTickTime        = Driver->Time;
+
 	// Update queued byte count.
-	FLOAT AllowedLatency = -ByteLimit/20.0;
-	QueuedBytes -= (Driver->Time - LastTickTime) * ByteLimit;
-	if( QueuedBytes < AllowedLatency )
-		QueuedBytes = AllowedLatency;
-	LastTickTime = Driver->Time;
+	FLOAT DeltaBytes = CurrentNetSpeed * DeltaTime;
+	QueuedBytes     -= (INT) DeltaBytes;
+	FLOAT AllowedLag = 2.0 * DeltaBytes;
+	if( QueuedBytes < -AllowedLag )
+		QueuedBytes = (INT) -AllowedLag;
 
 	// Handle timeouts.
 	FLOAT Timeout = (State==USOCK_Pending || !Actor) ? Driver->InitialConnectTimeout : Driver->ConnectionTimeout;
@@ -671,49 +829,64 @@ void UNetConnection::Tick()
 	{
 		// Timeout.
 		if( State != USOCK_Closed )
-			debugf( NAME_DevNet, "Connection timed out afer %f seconds (%f)", Timeout, Driver->Time - LastReceiveTime );
+			debugf( NAME_DevNet, TEXT("Connection timed out after %f seconds (%f)"), Timeout, Driver->Time - LastReceiveTime );
 		State = USOCK_Closed;
 	}
 	else
 	{
 		// Tick the channels.
-		for( FChannelIterator It(this); It; ++It )
-			It->Tick();
+		for( INT i=OpenChannels.Num()-1; i>=0; i-- )
+			OpenChannels(i)->Tick();
 
 		// If channel 0 has closed, mark the conection as closed.
-		if( Channels[0]==NULL && (OutReliable[0]!=SEQ_None || LastInRetired[0]!=SEQ_None) )
+		if( Channels[0]==NULL && (OutReliable[0]!=0 || InReliable[0]!=0) )
 			State = USOCK_Closed;
 	}
 
 	// Flush.
-	FlushNet();
+	PurgeAcks();
+	if( TimeSensitive || Driver->Time-LastSendTime>Driver->KeepAliveTime )
+		FlushNet();
 
 	unguard;
 }
 
-/*-----------------------------------------------------------------------------
-	Actor channel.
------------------------------------------------------------------------------*/
+/*---------------------------------------------------------------------------------------
+	Client Player Connection.
+---------------------------------------------------------------------------------------*/
 
-//
-// Return the FActorChannel corresponding to a specified actor, or NULL
-// if no such channel is open.
-//
-FActorChannel* UNetConnection::GetActorChannel( AActor* Actor )
+void UNetConnection::HandleClientPlayer( APlayerPawn *Pawn )
 {
-	guardSlow(UNetConnection::GetActorChannel);
-	//!!optimize with hash.
-	for( FTypedChannelIterator<FActorChannel> It(this); It; ++It )
-		if( It->State==UCHAN_Open && It->Actor==Actor )
-			return *It;
-	return NULL;
-	unguardSlow;
+	guard(UNetConnection::HandleClientPlayer);
+
+	// Hook up the Viewport to the new player actor.
+	UViewport* Viewport = NULL;
+	check(Pawn->GetLevel()->Engine->Client);
+	check(Pawn->GetLevel()->Engine->Client->Viewports.Num());
+	Viewport = Pawn->GetLevel()->Engine->Client->Viewports(0);
+	Viewport->Actor->Player = NULL;
+	Viewport->CurrentNetSpeed = CurrentNetSpeed;
+
+	// Init the new playerpawn.
+	guard(InitialPlayerPawn);
+	Pawn->Role        = ROLE_AutonomousProxy;
+	Pawn->ShowFlags   = SHOW_Backdrop | SHOW_Actors | SHOW_PlayerCtrl | SHOW_RealTime;
+	Pawn->RendMap	  = REN_DynLight;
+	Pawn->SetPlayer( Viewport );
+	Pawn->GetLevel()->Engine->Client->Viewports(0)->Input->ResetInput();
+	Pawn->Level->LevelAction = LEVACT_None;
+	unguard;
+
+	// Mark this connection as open.
+	check(State==USOCK_Pending);
+	State = USOCK_Open;
+	Actor = Pawn;
+	unguard;
 }
 
 /*---------------------------------------------------------------------------------------
 	File transfer.
 ---------------------------------------------------------------------------------------*/
-
 //
 // Initiate downloading a file to the cache directory.
 // The transfer will eventually succeed or fail, and the
@@ -722,11 +895,11 @@ FActorChannel* UNetConnection::GetActorChannel( AActor* Actor )
 void UNetConnection::ReceiveFile( INT PackageIndex )
 {
 	guard(UNetConnection::ReceiveFile);
-	check(Driver->Map.IsValidIndex(PackageIndex));
-	FPackageInfo& Info = Driver->Map( PackageIndex );
+	check(PackageMap->List.IsValidIndex(PackageIndex));
+	FPackageInfo& Info = PackageMap->List( PackageIndex );
 
 	// Create channel.
-	FFileChannel* Ch = (FFileChannel *)CreateChannel( CHTYPE_File, 1 );
+	UFileChannel* Ch = (UFileChannel *)CreateChannel( CHTYPE_File, 1 );
 	if( !Ch )
 	{
 		Driver->Notify->NotifyReceivedFile( this, PackageIndex, LocalizeError("ChAllocate") );
@@ -735,26 +908,17 @@ void UNetConnection::ReceiveFile( INT PackageIndex )
 
 	// Set channel properties.
 	Ch->PackageIndex = PackageIndex;
-	appStrcpy( Ch->PrettyName, Driver->Map(PackageIndex).Parent->GetName() );
+	appStrcpy( Ch->PrettyName, PackageMap->List(PackageIndex).Parent->GetName() );
 
 	// Send file request.
-	FOutBunch Bunch( Ch );
+	FOutBunch Bunch( Ch, 0 );
 	Bunch << Info.Guid;
-	Bunch.Header.ChIndex |= CHF_Reliable;
-	Ch->SendBunch( Bunch, 0 );
+	Bunch.bReliable = 1;
+	check(!Bunch.IsError());
+	Ch->SendBunch( &Bunch, 0 );
 
 	unguard;
 }
-
-/*---------------------------------------------------------------------------------------
-	UNetConnection UPlayer interface.
----------------------------------------------------------------------------------------*/
-
-//
-// Read input from this network player.
-//
-void UNetConnection::ReadInput( APlayerPawn* Pawn, FLOAT DeltaSeconds )
-{}
 
 /*-----------------------------------------------------------------------------
 	The End.

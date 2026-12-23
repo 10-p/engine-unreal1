@@ -1,7 +1,7 @@
 /*=============================================================================
-	WebRTCLan.h: the IpDrv-facing interface of the synthetic LAN.
+	WebRTCLan.h — the IpDrv-facing face of the synthetic LAN.
 
-	Free of IpDrv types (no AUdpLink, no sockaddr): IpDrv calls into
+	Deliberately free of IpDrv types (no AUdpLink, no sockaddr): IpDrv calls into
 	WebRTCDrv, never the reverse, so there is no module cycle. The link is
 	identified by an opaque id — AUdpLink passes its own `this`.
 
@@ -11,17 +11,17 @@
 #ifndef WEBRTCLAN_H
 #define WEBRTCLAN_H
 
-/** A UdpLink bound a port. Binding the beacon port is what starts Unreal 1's passive discovery. */
+/** A UdpLink bound a port. Binding the beacon port starts the passive (ClientBeaconReceiver) discovery. */
 void WebRTCLan_Bind( const void* LinkId, INT Port );
 
 /** A UdpLink went away — drop its pending replies. */
 void WebRTCLan_Unbind( const void* LinkId );
 
 /**
- * A UdpLink is sending. Returns 1 if the synthetic LAN handled it, in which case the caller must
- * not attempt a real sendto (there is no UDP in a browser, and a failed send only logs a red herring).
+ * A UdpLink is sending. Returns TRUE if the synthetic LAN handled it, in which case the caller must
+ * NOT attempt a real sendto (there is no UDP in a browser, and a failed send only logs a red herring).
  */
-UBOOL WebRTCLan_Send( const void* LinkId, DWORD DestAddr, INT DestPort, const char* Text );
+UBOOL WebRTCLan_Send( const void* LinkId, DWORD DestAddr, INT DestPort, const TCHAR* Text );
 
 /**
  * Pop one synthetic packet for this link, to be delivered through the stock eventReceivedText path.
@@ -30,12 +30,12 @@ UBOOL WebRTCLan_Send( const void* LinkId, DWORD DestAddr, INT DestPort, const ch
 UBOOL WebRTCLan_NextReply( const void* LinkId, DWORD* OutAddr, INT* OutPort, FString& OutText );
 
 /** The synthetic dotted address that stands for `Room` (stable for the session). */
-FString WebRTCLan_HostForRoom( const char* Room );
+FString WebRTCLan_HostForRoom( const TCHAR* Room );
 
 /** Reverse: the room a synthetic address means, or "" if the host is not one of ours. */
-FString WebRTCLan_RoomForHost( const char* Host );
+FString WebRTCLan_RoomForHost( const TCHAR* Host );
 
 /** Told by the net driver when we are hosting, so our own room is not advertised back to us. */
-void WebRTCLan_SetLocalRoom( const char* Room );
+void WebRTCLan_SetLocalRoom( const TCHAR* Room );
 
 #endif // WEBRTCLAN_H

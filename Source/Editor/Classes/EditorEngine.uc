@@ -2,10 +2,10 @@
 // EditorEngine: The UnrealEd subsystem.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class EditorEngine expands Engine
-	intrinsic
-	transient
-	config;
+class EditorEngine extends Engine
+	native
+	noexport
+	transient;
 
 #exec Texture Import File=Textures\B_MenuDn.pcx Mips=Off
 #exec Texture Import File=Textures\B_MenuUp.pcx Mips=Off
@@ -40,9 +40,7 @@ var const texture LiteOn, LiteOff;
 var const texture Bad, Bkgnd, BkgndHi;
 
 // Toggles.
-var const bool bShow2DGrid;
-var const bool bShow3DGrid;
-var const bool bBootstrapping;
+var const bool bFastRebuild, bBootstrapping;
 
 // Other variables.
 var const config int AutoSaveIndex;
@@ -53,7 +51,7 @@ var const vector AddLocation;
 var const plane AddPlane;
 
 // Misc.
-var const dynamicarray Tools;
+var const array<Object> Tools;
 var const class BrowseClass;
 
 // Grid.
@@ -72,8 +70,8 @@ var(Advanced) config float FovAngleDegrees;
 var(Advanced) config bool GodMode;
 var(Advanced) config bool AutoSave;
 var(Advanced) config byte AutosaveTimeMinutes;
-var(Advanced) config string[240] GameCommandLine;
-var(Advanced) config string[96] EditPackages[32];
+var(Advanced) config string GameCommandLine;
+var(Advanced) config array<string> EditPackages;
 
 // Color preferences.
 var(Colors) config color
@@ -118,4 +116,5 @@ defaultproperties
      Bad=Bad
      Bkgnd=Bkgnd
      BkgndHi=BkgndHi
+	 GridSize=(X=16,Y=16,Z=16)
 }

@@ -2,9 +2,10 @@
 // Texture: An Unreal texture map.
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Texture expands Bitmap
+class Texture extends Bitmap
 	safereplace
-	intrinsic;
+	native
+	noexport;
 
 // Subtextures.
 var(Texture) texture BumpMap;		// Bump map to illuminate this texture with.
@@ -25,7 +26,7 @@ var() sound HitSound;				// Sound when the texture is hit with a projectile.
 
 // Surface flags. !!out of date
 var          bool bInvisible;
-var          bool bMasked;
+var(Surface) editconst bool bMasked;
 var(Surface) bool bTransparent;
 var          bool bNotSolid;
 var(Surface) bool bEnvironment;
@@ -52,12 +53,21 @@ var          bool bPortal;
 var          const bool bMirrored, bX2, bX3;
 var          const bool bX4, bX5, bX6, bX7;
 
-// Texture flags. !!out of date
-var const bool bNoTile;     // Texture doesn't tile.
-var const bool bBumpMap;    // Is a bump map.
-var const bool bBlur;       // Blur it.
-var const bool bRealtime;   // Texture changes in realtime.
-var const bool bParametric; // Texture data need not be stored.
+// Texture flags.
+var(Quality) private  bool bHighColorQuality;   // High color quality hint.
+var(Quality) private  bool bHighTextureQuality; // High color quality hint.
+var private           bool bRealtime;           // Texture changes in realtime.
+var private           bool bParametric;         // Texture data need not be stored.
+var private transient bool bRealtimeChanged;    // Changed since last render.
+var private           bool bHasComp;			// Whether a compressed version exists.
+
+// Level of detail set.
+var(Quality) enum ELODSet
+{
+	LODSET_None,   // No level of detail mipmap tossing.
+	LODSET_World,  // World level-of-detail set.
+	LODSET_Skin,   // Skin level-of-detail set.
+} LODSet;
 
 // Animation.
 var(Animation) texture AnimNext;
@@ -67,7 +77,9 @@ var transient  byte    PrimeCurrent;
 var(Animation) float   MinFrameRate, MaxFrameRate;
 var transient  float   Accumulator;
 
-var transient const dynamicarray Mips;
+// Mipmaps.
+var private native const array<int> Mips, CompMips;
+var const ETextureFormat CompFormat;
 
 defaultproperties
 {
@@ -76,4 +88,5 @@ defaultproperties
 	Specular=1
 	DrawScale=1
 	Friction=1
+	LODSet=LODSET_World
 }

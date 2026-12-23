@@ -2,8 +2,8 @@
 // Teleports actors either between different teleporters within a level
 // or to matching teleporters on other levels, or to general Internet URLs.
 //=============================================================================
-class Teleporter expands NavigationPoint
-	intrinsic;
+class Teleporter extends NavigationPoint
+	native;
 
 #exec Texture Import File=Textures\Teleport.pcx Name=S_Teleport Mips=Off Flags=2
 
@@ -20,7 +20,7 @@ class Teleporter expands NavigationPoint
 // Unreal://Server.domain.com/LevelName/TeleporterName
 //     Teleports to a different server on the net.
 //
-var() string[64] URL;
+var() string URL;
 
 //-----------------------------------------------------------------------------
 // Product the user must have installed in order to enter the teleporter.
@@ -45,8 +45,18 @@ var() vector  TargetVelocity;   // If bChangesVelocity, set target's velocity to
 var Actor TriggerActor;		//used to tell AI how to trigger me
 var Actor TriggerActor2;
 
+var float LastFired;
+
 //-----------------------------------------------------------------------------
 // Teleporter destination functions.
+
+replication
+{
+	reliable if( Role==ROLE_Authority )
+		bEnabled, URL;
+	reliable if ( bNetInitial && (Role == ROLE_Authority) )
+		bChangesVelocity, bChangesYaw, bReversesX, bReversesY, bReversesZ, TargetVelocity; 
+}
 
 function PostBeginPlay()
 {
@@ -80,7 +90,7 @@ function FindTriggerActor()
 }
 
 // Accept an actor that has teleported in.
-function bool Accept( actor Incoming )
+simulated function bool Accept( actor Incoming, Actor Source )
 {
 	local rotator newRot, oldRot;
 	local int oldYaw;
@@ -96,27 +106,42 @@ function bool Accept( actor Incoming )
 	{
 		oldRot = Incoming.Rotation;
 		newRot.Yaw = Rotation.Yaw;
+		if ( Source != None )
+			newRot.Yaw += (32768 + Incoming.Rotation.Yaw - Source.Rotation.Yaw);
 	}
 
 	if ( Pawn(Incoming) != None )
 	{
 		//tell enemies about teleport
-		P = Level.PawnList;
-		While ( P != None )
+		if ( Role == ROLE_Authority )
 		{
-			if (P.Enemy == Incoming)
-				P.LastSeenPos = Incoming.Location; 
-			P = P.nextPawn;
+			P = Level.PawnList;
+			While ( P != None )
+			{
+				if (P.Enemy == Incoming)
+					P.LastSeenPos = Incoming.Location; 
+				P = P.nextPawn;
+			}
 		}
 		Pawn(Incoming).SetLocation(Location);
-		Pawn(Incoming).ClientSetRotation(newRot);
+		if ( (Role == ROLE_Authority) 
+			|| (Level.TimeSeconds - LastFired > 0.5) )
+		{
+			Pawn(Incoming).SetRotation(newRot);
+			Pawn(Incoming).ViewRotation = newRot;
+			LastFired = Level.TimeSeconds;
+		}
 		Pawn(Incoming).MoveTimer = -1.0;
 		Pawn(Incoming).MoveTarget = self;
+		PlayTeleportEffect( Incoming, false);
 	}
 	else
 	{
 		if ( !Incoming.SetLocation(Location) )
+		{
+			Enable('Touch');
 			return false;
+		}
 		if ( bChangesYaw )
 			Incoming.SetRotation(newRot);
 	}
@@ -145,10 +170,10 @@ function bool Accept( actor Incoming )
 	}	
 
 	// Play teleport-in effect.
-	PlayTeleportEffect(Incoming, true);
+
 	return true;
 }
-
+	
 function PlayTeleportEffect(actor Incoming, bool bOut)
 {
 	if ( Incoming.IsA('Pawn') )
@@ -173,7 +198,7 @@ function Trigger( actor Other, pawn EventInstigator )
 }
 
 // Teleporter was touched by an actor.
-function Touch( actor Other )
+simulated function Touch( actor Other )
 {
 	local Teleporter Dest;
 	local int i;
@@ -187,12 +212,13 @@ function Touch( actor Other )
 		if( (InStr( URL, "/" ) >= 0) || (InStr( URL, "#" ) >= 0) )
 		{
 			// Teleport to a level on the net.
-			if( PlayerPawn(Other) != None )
+			if( (Role == ROLE_Authority) && (PlayerPawn(Other) != None) )
 				Level.Game.SendPlayer(PlayerPawn(Other), URL);
 		}
 		else
 		{
 			// Teleport to a random teleporter in this local level, if more than one pick random.
+
 			foreach AllActors( class 'Teleporter', Dest )
 				if( string(Dest.tag)~=URL && Dest!=Self )
 					i++;
@@ -205,12 +231,13 @@ function Touch( actor Other )
 				// Teleport the actor into the other teleporter.
 				if ( Other.IsA('Pawn') )
 					PlayTeleportEffect( Pawn(Other), false);
-				Dest.Accept( Other );
+				Dest.Accept( Other, self );
 				if( (Event != '') && (Other.IsA('Pawn')) )
 					foreach AllActors( class 'Actor', A, Event )
 						A.Trigger( Other, Other.Instigator );
 			}
-			else Pawn(Other).ClientMessage( "Teleport destination not found!" );
+			else if ( Role == ROLE_Authority )
+				Pawn(Other).ClientMessage( "Teleport destination for "$self$" not found!" );
 		}
 	}
 }
@@ -222,11 +249,17 @@ It gives that path an opportunity to modify the result based on any special cons
 function Actor SpecialHandling(Pawn Other)
 {
 	local int i;
-	if ( bEnabled )
+	local vector Dist2D;
+	if ( bEnabled && (Other.RouteCache[1] != None)
+		&& Other.RouteCache[1].IsA('Teleporter') && (string(Other.RouteCache[1].tag)~=URL) )
 	{
-		for (i=0;i<4;i++)
-			if (Touching[i] == Other)
-				Touch(Other); 
+		if ( Abs(Location.Z - Other.Location.Z) < CollisionHeight + Other.CollisionHeight )
+		{
+			Dist2D = Location - Other.Location;
+			Dist2D.Z = 0;
+			if ( VSize(Dist2D) < CollisionRadius + Other.CollisionRadius )
+				Touch(Other);
+		}	
 		return self;
 	}
 
@@ -247,6 +280,8 @@ function Actor SpecialHandling(Pawn Other)
 
 defaultproperties
 {
+	 RemoteRole=ROLE_SimulatedProxy
+	 bChangesYaw=true
      bEnabled=True
      bDirectional=True
      SoundVolume=128

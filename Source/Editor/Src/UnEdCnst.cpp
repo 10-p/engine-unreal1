@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEdCnst.cpp: Editor movement contraints.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #include "EditorPrivate.h"
@@ -9,17 +9,6 @@
 	Functions.
 ------------------------------------------------------------------------------*/
 
-FEditorConstraints::FEditorConstraints()
-{
-	guard(FEditorConstraints::FEditorConstraints);
-	GridEnabled		= 0;
-	RotGridEnabled	= 0;
-	SnapVertices	= 1;
-	GridSize		= FVector(0,0,0);
-	RotGridSize		= FRotator(0,0,0);
-	SnapDistance	= 0.0;
-	unguard;
-}
 void FEditorConstraints::Snap( FVector& Point, FVector GridBase )
 {
 	guard(FEditorConstraints::Snap);

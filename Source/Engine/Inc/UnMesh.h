@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnMesh.h: Unreal mesh objects.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -11,24 +11,21 @@
 -----------------------------------------------------------------------------*/
 
 // Packed mesh vertex point for skinned meshes.
+#define GET_MESHVERT_DWORD(mv) (*(DWORD*)&(mv))
 struct FMeshVert
 {
 	// Variables.
-	union
-	{
 #if __INTEL_BYTE_ORDER__
-		struct {INT X:11; INT Y:11; INT Z:10;};
+	INT X:11; INT Y:11; INT Z:10;
 #else
-		struct {INT Z:10; INT Y:11; INT X:11;};
+	INT Z:10; INT Y:11; INT X:11;
 #endif
-		struct {DWORD D;};
-	};
 
 	// Constructor.
 	FMeshVert()
 	{}
 	FMeshVert( const FVector& In )
-	: X(In.X), Y(In.Y), Z(In.Z)
+	: X((INT)In.X), Y((INT)In.Y), Z((INT)In.Z)
 	{}
 
 	// Functions.
@@ -38,9 +35,9 @@ struct FMeshVert
 	}
 
 	// Serializer.
-	friend FArchive &operator<<( FArchive& Ar, FMeshVert& V )
+	friend FArchive& operator<<( FArchive& Ar, FMeshVert& V )
 	{
-		return Ar << V.D;
+		return Ar << GET_MESHVERT_DWORD(V);
 	}
 };
 
@@ -73,6 +70,80 @@ struct FMeshTri
 		Ar << T.Tex[0] << T.Tex[1] << T.Tex[2];
 		Ar << T.PolyFlags << T.TextureIndex;
 		return Ar;
+	}
+};
+
+/*-----------------------------------------------------------------------------
+	LOD Mesh structs.
+-----------------------------------------------------------------------------*/
+
+// Compact structure to send processing info to mesh digestion at import time.
+struct ULODProcessInfo
+{
+	UBOOL LevelOfDetail;
+	UBOOL NoUVData;
+	UBOOL OldAnimFormat;
+	INT   SampleFrame;
+	INT   MinVerts;
+	INT   Style;
+};
+
+// LOD-style Textured vertex struct. references one vertex, and 
+// contains texture U,V information. 4 bytes.
+// One triangular polygon in a mesh, which references three vertices,
+// and various drawing/texturing information. 
+struct FMeshWedge
+{
+	_WORD		iVertex;		// Vertex index.
+	FMeshUV		TexUV;			// Texture UV coordinates. ( 2 bytes)
+	friend FArchive &operator<<( FArchive& Ar, FMeshWedge& T )
+	{
+		Ar << T.iVertex << T.TexUV;
+		return Ar;
+	}
+
+	FMeshWedge& operator=( const FMeshWedge& Other )
+	{
+		// Superfast copy by considering it as a DWORD.
+		*(DWORD*)this = *(DWORD*)&Other;
+		return *this;
+	}	
+};
+
+
+// LOD-style triangular polygon in a mesh, which references three textured vertices.  8 bytes.
+struct FMeshFace
+{
+	_WORD		iWedge[3];		// Textured Vertex indices.
+	_WORD		MaterialIndex;	// Source Material (= texture plus unique flags) index.
+
+	friend FArchive &operator<<( FArchive& Ar, FMeshFace& F )
+	{
+		Ar << F.iWedge[0] << F.iWedge[1] << F.iWedge[2];
+		Ar << F.MaterialIndex;
+		return Ar;
+	}
+
+	FMeshFace& operator=( const FMeshFace& Other )
+	{
+		guardSlow(FMeshFace::operator=);
+		this->iWedge[0] = Other.iWedge[0];
+		this->iWedge[1] = Other.iWedge[1];
+		this->iWedge[2] = Other.iWedge[2];
+		this->MaterialIndex = Other.MaterialIndex;
+		return *this;
+		unguardSlow;
+	}	
+};
+
+// LOD-style mesh material.
+struct FMeshMaterial
+{
+	DWORD		PolyFlags;		// Surface flags.
+	INT			TextureIndex;	// Source texture index.
+	friend FArchive &operator<<( FArchive& Ar, FMeshMaterial& M )
+	{
+		return Ar << M.PolyFlags << M.TextureIndex;
 	}
 };
 
@@ -136,17 +207,18 @@ struct FMeshVertConnect
 //
 class ENGINE_API UMesh : public UPrimitive
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UMesh,UPrimitive,0)
+	DECLARE_CLASS(UMesh,UPrimitive,0)
 
 	// Objects.
-	TArray<FMeshVert>		Verts;
-	TArray<FMeshTri>		Tris;
-	TArray<FMeshAnimSeq>	AnimSeqs;
-	TArray<FMeshVertConnect>Connects;
-	TArray<FBox>			BoundingBoxes;
-	TArray<FSphere>			BoundingSpheres;
-	TArray<INT>				VertLinks;
-	TArray<UTexture*>		Textures;
+	TLazyArray<FMeshVert>			Verts;
+	TLazyArray<FMeshTri>			Tris;
+	TArray<FMeshAnimSeq>			AnimSeqs;
+	TLazyArray<FMeshVertConnect>	Connects;
+	TArray<FBox>					BoundingBoxes;
+	TArray<FSphere>					BoundingSpheres;//!!currently broken
+	TLazyArray<INT>					VertLinks;
+	TArray<UTexture*>				Textures;
+	TArray<FLOAT>					TextureLOD;
 
 	// Counts.
 	INT						FrameVerts;
@@ -170,8 +242,8 @@ class ENGINE_API UMesh : public UPrimitive
 	void Serialize( FArchive& Ar );
 
 	// UPrimitive interface.
-	FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const;
-	FSphere GetRenderBoundingSphere( const AActor* Owner, UBOOL Exact ) const;
+	FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact );
+	FSphere GetRenderBoundingSphere( const AActor* Owner, UBOOL Exact );
 	UBOOL LineCheck
 	(
 		FCheckResult&	Result,
@@ -183,31 +255,33 @@ class ENGINE_API UMesh : public UPrimitive
 	);
 
 	// UMesh interface.
-	UMesh( int NumPolys, int NumVerts, int NumFrames );
-	const FMeshAnimSeq* GetAnimSeq( FName SeqName ) const
+	UMesh( INT NumPolys, INT NumVerts, INT NumFrames );
+	virtual const FMeshAnimSeq* GetAnimSeq( FName SeqName ) const
 	{
 		guardSlow(UMesh::GetAnimSeq);
-		for( int i=0; i<AnimSeqs.Num(); i++ )
+		for( INT i=0; i<AnimSeqs.Num(); i++ )
 			if( SeqName == AnimSeqs(i).Name )
 				return &AnimSeqs(i);
 		return NULL;
 		unguardSlow;
 	}
-	FMeshAnimSeq* GetAnimSeq( FName SeqName )
+	virtual FMeshAnimSeq* GetAnimSeq( FName SeqName )
 	{
 		guardSlow(UMesh::GetAnimSeq);
-		for( int i=0; i<AnimSeqs.Num(); i++ )
+		for( INT i=0; i<AnimSeqs.Num(); i++ )
 			if( SeqName == AnimSeqs(i).Name )
 				return &AnimSeqs(i);
 		return NULL;
 		unguardSlow;
 	}
-	void GetFrame( FVector* Verts, INT Size, FCoords Coords, AActor* Owner );
+	virtual void GetFrame( FVector* Verts, INT Size, FCoords Coords, AActor* Owner );
 	void AMD3DGetFrame( FVector* Verts, INT Size, FCoords Coords, AActor* Owner );
-	UTexture* GetTexture( INT Count, AActor* Owner )
+	virtual UTexture* GetTexture( INT Count, AActor* Owner )
 	{
 		guardSlow(UMesh::GetTexture);
-		if( Count!=0 && Textures(Count) )
+		if( Owner && Owner->GetSkin( Count ) )
+			return Owner->GetSkin( Count );
+		else if( Count!=0 && Textures(Count) )
 			return Textures(Count);
 		else if( Owner && Owner->Skin )
 			return Owner->Skin;
@@ -215,6 +289,63 @@ class ENGINE_API UMesh : public UPrimitive
 			return Textures(Count);
 		unguardSlow;
 	}
+	virtual void SetScale( FVector NewScale );
+};
+
+/*-----------------------------------------------------------------------------
+	ULodMesh.
+-----------------------------------------------------------------------------*/
+
+/*-----------------------------------------------------------------------------
+	ULodMesh.
+-----------------------------------------------------------------------------*/
+
+//
+// A LodMesh, completely describing a 3D object (creature, weapon, etc) and
+// its animation sequences.  Does not reference textures.
+//
+class ENGINE_API ULodMesh : public UMesh
+{
+	DECLARE_CLASS(ULodMesh,UMesh,0)
+
+	// LOD-specific objects.
+	// Make lazy arrays where useful.
+	TArray<_WORD>			CollapsePointThus;  // Lod-collapse single-linked list for points.
+	TArray<_WORD>           FaceLevel;          // Minimum lod-level indicator for each face.
+	TArray<FMeshFace>       Faces;              // Faces 
+	TArray<_WORD>			CollapseWedgeThus;  // Lod-collapse single-linked list for the wedges.
+	TArray<FMeshWedge>		Wedges;             // 'Hoppe-style' textured vertices.
+	TArray<FMeshMaterial>   Materials;          // Materials
+	TArray<FMeshFace>       SpecialFaces;       // Invisible special-coordinate faces.
+
+	// Misc Internal.
+	INT    ModelVerts;     // Number of 'visible' vertices.
+	INT	   SpecialVerts;   // Number of 'invisible' (special attachment) vertices.
+
+	// Max of x/y/z mesh scale for LOD gauging (works on top of drawscale).
+	FLOAT  MeshScaleMax;
+
+	// Script-settable LOD controlling parameters.
+	FLOAT  LODStrength;    // Scales the (not necessarily linear) falloff of vertices with distance.
+	INT    LODMinVerts;    // Minimum number of vertices with which to draw a model.
+	FLOAT  LODMorph;       // >0.0 = allow morphing ; 0.0-1.0 = range of vertices to morph.
+	FLOAT  LODZDisplace;   // Z displacement for LOD distance-dependency tweaking.
+	FLOAT  LODHysteresis;  // Controls LOD-level change delay and morphing.
+
+	// Remapping of animation vertices.
+	TArray<_WORD> RemapAnimVerts;
+	INT    OldFrameVerts;  // Possibly different old per-frame vertex count.
+	
+	//  UObject interface.
+	ULodMesh(){};
+	void Serialize( FArchive& Ar );
+
+	//  UMesh interface.
+	void SetScale( FVector NewScale );
+	ULodMesh( INT NumPolys, INT NumVerts, INT NumFrames );
+	
+	// GetFrame for LOD.
+	void GetFrame( FVector* Verts, INT Size, FCoords Coords, AActor* Owner, INT& LODRequest );
 };
 
 /*----------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLevAct.cpp: Level actor functions
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney
@@ -8,6 +8,9 @@ Revision history:
 
 #include "EnginePrivate.h"
 #include "UnNet.h"
+
+// Forward declaration
+QSORT_RETURN CDECL CompareHits( const FCheckResult* A, const FCheckResult* B );
 
 /*-----------------------------------------------------------------------------
 	Level actor management.
@@ -25,7 +28,6 @@ AActor* ULevel::SpawnActor
 	FVector			Location,
 	FRotator		Rotation,
 	AActor*			Template,
-	UBOOL			bIsPlayer,
 	UBOOL			bNoCollisionFail,
 	UBOOL			bRemoteOwned
 )
@@ -35,22 +37,22 @@ AActor* ULevel::SpawnActor
 	// Make sure this class is spawnable.
 	if( !Class )
 	{
-		debugf( NAME_Warning, "SpawnActor failed because no class was specified" );
+		debugf( NAME_Warning, TEXT("SpawnActor failed because no class was specified") );
 		return NULL;
 	}
 	if( Class->ClassFlags & CLASS_Abstract )
 	{
-		debugf( NAME_Warning, "SpawnActor failed because class %s is abstract", Class->GetName() );
+		debugf( NAME_Warning, TEXT("SpawnActor failed because class %s is abstract"), Class->GetName() );
 		return NULL;
 	}
-	else if( !Class->IsChildOf(AActor::StaticClass) )
+	else if( !Class->IsChildOf(AActor::StaticClass()) )
 	{
-		debugf( NAME_Warning, "SpawnActor failed because %s is not an actor class", Class->GetName() );
+		debugf( NAME_Warning, TEXT("SpawnActor failed because %s is not an actor class"), Class->GetName() );
 		return NULL;
 	}
 	else if( !GIsEditor && (Class->GetDefaultActor()->bStatic || Class->GetDefaultActor()->bNoDelete) )
 	{
-		debugf( NAME_Warning, "SpawnActor failed because class %s has bStatic or bNoDelete", Class->GetName() );
+		debugf( NAME_Warning, TEXT("SpawnActor failed because class %s has bStatic or bNoDelete"), Class->GetName() );
 		return NULL;		
 	}
 
@@ -60,19 +62,13 @@ AActor* ULevel::SpawnActor
 	check(Template!=NULL);
 
 	// Make sure actor will fit at desired location, and adjust location if necessary.
-	if( (Template->bCollideWorld || Template->bCollideWhenPlacing) && !bNoCollisionFail )
-	{
+	if( (Template->bCollideWorld || (Template->bCollideWhenPlacing && (GetLevelInfo()->NetMode != NM_Client))) && !bNoCollisionFail )
 		if( !FindSpot( Template->GetCylinderExtent(), Location, 0, 1 ) )
-		{
-			//debugf( "SpawnActor %s failed because FindSpot didn't fit", Class->GetName() );
 			return NULL;
-		}
-	}
 
 	// Add at end of list.
-	INT iActor = Add();
-	ModifyItem( iActor );
-    AActor* Actor = Actors(iActor) = (AActor*)GObj.ConstructObject( Class, GetParent(), InName, 0, Template );
+	INT iActor = Actors.Add();
+    AActor* Actor = Actors(iActor) = (AActor*)StaticConstructObject( Class, GetOuter(), InName, 0, Template );
 	Actor->SetFlags( RF_Transactional );
 
 	// Set base actor properties.
@@ -81,8 +77,6 @@ AActor* ULevel::SpawnActor
 	Actor->Level	= GetLevelInfo();
 	Actor->bTicked  = !Ticked;
 	Actor->XLevel	= this;
-	if( Class->IsChildOf(APawn::StaticClass) )
-		((APawn*)Actor)->bIsPlayer = bIsPlayer;
 
 	// Set network role.
 	check(Actor->Role==ROLE_Authority);
@@ -102,7 +96,7 @@ AActor* ULevel::SpawnActor
 
 	// Init the actor's zone.
 	Actor->Region = FPointRegion(GetLevelInfo());
-	if( Actor->IsA(APawn::StaticClass) )
+	if( Actor->IsA(APawn::StaticClass()) )
 		((APawn*)Actor)->FootRegion = ((APawn*)Actor)->HeadRegion = FPointRegion(GetLevelInfo());
 
 	// Set owner.
@@ -138,16 +132,29 @@ AActor* ULevel::SpawnActor
 
 	// Find Base
 	if( !Actor->Base && Actor->bCollideWorld
-		 && (Actor->IsA(ADecoration::StaticClass) || Actor->IsA(AInventory::StaticClass) || Actor->IsA(APawn::StaticClass)) 
+		 && (Actor->IsA(ADecoration::StaticClass()) || Actor->IsA(AInventory::StaticClass()) || Actor->IsA(APawn::StaticClass())) 
 		 && ((Actor->Physics == PHYS_None) || (Actor->Physics == PHYS_Rotating)) )
 		Actor->FindBase();
 
 	// Success: Return the actor.
 	if( InTick )
-		NewlySpawned = new(GDynMem)FActorLink(Actor,NewlySpawned);
+		NewlySpawned = new(GEngineMem)FActorLink(Actor,NewlySpawned);
+
+	static UBOOL InsideNotification = 0;
+	if( !InsideNotification )
+	{
+		InsideNotification = 1;
+		// Spawn notification
+		for( ASpawnNotify* N = GetLevelInfo()->SpawnNotify; N; N = N->Next )
+		{
+			if( N->ActorClass && Actor->IsA(N->ActorClass) )
+				Actor = N->eventSpawnNotification( Actor );
+		}
+		InsideNotification = 0;
+	}
 
 	return Actor;
-	unguardf(( "(%s)", Class->GetName() ));
+	unguardf(( TEXT("(%s)"), Class->GetName() ));
 }
 
 //
@@ -157,7 +164,7 @@ ABrush* ULevel::SpawnBrush()
 {
 	guard(ULevel::SpawnBrush);
 
-	ABrush* Result = (ABrush*)SpawnActor( ABrush::StaticClass );
+	ABrush* Result = (ABrush*)SpawnActor( ABrush::StaticClass() );
 	check(Result);
 
 	return Result;
@@ -184,7 +191,7 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 	guard(ULevel::DestroyActor);
 	check(ThisActor);
 	check(ThisActor->IsValid());
-	//debugf( NAME_Log, "Destroy %s", ThisActor->GetClassName() );
+	//debugf( NAME_Log, "Destroy %s", ThisActor->GetClass()->GetName() );
 
 	// In-game deletion rules.
 	guard(DestroyRules);
@@ -194,28 +201,40 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 		if( ThisActor->bStatic || ThisActor->bNoDelete )
 			return 0;
 
-		// Can't kill if wrong role.
-		if( ThisActor->Role!=ROLE_Authority && !bNetForce )
-			return 0;
-
 		// If already on list to be deleted, pretend the call was successful.
 		if( ThisActor->bDeleteMe )
 			return 1;
+
+		// Can't kill if wrong role.
+		if( ThisActor->Role!=ROLE_Authority && !bNetForce && !ThisActor->bNetTemporary )
+			return 0;
+
+		// Don't destroy player actors.
+		APlayerPawn* P = Cast<APlayerPawn>( ThisActor );
+		if( P )
+		{
+			UNetConnection* C = Cast<UNetConnection>(P->Player);
+			if( C && C->Channels[0] && C->State!=USOCK_Closed )
+			{
+				C->Channels[0]->Close();
+				return 0;
+			}
+		}
 	}
 	unguard;
 
 	// Get index.
 	INT iActor = GetActorIndex( ThisActor );
 	guard(ModifyActor);
-	ModifyItem( iActor );
+	Actors.ModifyItem( iActor );
 	ThisActor->Modify();
 	unguard;
 
 	// Send EndState notification.
 	guard(EndState);
-	if( ThisActor->GetMainFrame() && ThisActor->GetMainFrame()->StateNode && ThisActor->IsProbing(NAME_EndState) )
+	if( ThisActor->GetStateFrame() && ThisActor->GetStateFrame()->StateNode && ThisActor->IsProbing(NAME_EndState) )
 	{
-		ThisActor->EndState();
+		ThisActor->eventEndState();
 		if( ThisActor->bDeleteMe )
 			return 1;
 	}
@@ -230,7 +249,7 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 			return 1;
 	}
 	if( ThisActor->StandingCount > 0 )
-		for( INT i=0; i<Num(); i++ )
+		for( INT i=0; i<Actors.Num(); i++ )
 			if( Actors(i) && Actors(i)->Base == ThisActor ) 
 				Actors(i)->SetBase( NULL );
 	unguard;
@@ -254,7 +273,7 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 
 	// Clean up all owned and touching actors.
 	guard(CleanupStandardRefs);
-	for( INT iActor=0; iActor<Num(); iActor++ )
+	for( INT iActor=0; iActor<Actors.Num(); iActor++ )
 	{
 		AActor* Other = Actors(iActor);
 		if( Other )
@@ -292,21 +311,12 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 	unguard;
 
 	// Notify net players that this guy has been destroyed.
-	guard(NotifyNetPlayers);
 	if( NetDriver )
-	{
-		for( INT i=0; i<NetDriver->Connections.Num(); i++ )
-		{
-			UNetConnection* Connection = NetDriver->Connections(i);
-			FActorChannel*  Channel    = Connection->GetActorChannel( ThisActor );
-			if( Channel )
-			{
-				check(Channel->OpenedLocally);
-				Channel->Close();
-			}
-		}
-	}
-	unguard;
+		NetDriver->NotifyActorDestroyed( ThisActor );
+
+	// If demo recording, notify the demo.
+	if( DemoRecDriver && !DemoRecDriver->ServerConnection )
+		DemoRecDriver->NotifyActorDestroyed( ThisActor );
 
 	// Remove the actor from the actor list.
 	guard(Unlist);
@@ -339,7 +349,7 @@ UBOOL ULevel::DestroyActor( AActor* ThisActor, UBOOL bNetForce )
 
 	// Return success.
 	return 1;
-	unguardf(( "(%s)", ThisActor->GetFullName() ));
+	unguardf(( TEXT("(%s)"), ThisActor->GetFullName() ));
 }
 
 //
@@ -349,18 +359,18 @@ void ULevel::CompactActors()
 {
 	guard(ULevel::CompactActors);
 	INT c = iFirstDynamicActor;
-	for( INT i=iFirstDynamicActor; i<Num(); i++ )
+	for( INT i=iFirstDynamicActor; i<Actors.Num(); i++ )
 	{
 		if( Actors(i) )
 		{
 			if( !Actors(i)->bDeleteMe )
 				Actors(c++) = Actors(i);
 			else
-				debugf( "Undeleted %s", Actors(i)->GetFullName() );
+				debugf( TEXT("Undeleted %s"), Actors(i)->GetFullName() );
 		}
 	}
-	if( c != Num() )
-		Remove( c, Num()-c );
+	if( c != Actors.Num() )
+		Actors.Remove( c, Actors.Num()-c );
 	unguard;
 }
 
@@ -392,13 +402,13 @@ void ULevel::CleanupDestroyed( UBOOL bForce )
 
 	// Remove all references to actors tagged for deletion.
 	guard(CleanupRefs);
-	for( INT iActor=0; iActor<Num(); iActor++ )
+	for( INT iActor=0; iActor<Actors.Num(); iActor++ )
 	{
 		AActor* Actor = Actors(iActor);
 		if( Actor )
 		{
 			// Would be nice to say if(!Actor->bStatic), but we can't count on it.
-			//!!checkSlow(!Actor->bDeleteMe);
+			checkSlow(!Actor->bDeleteMe);
 			Actor->GetClass()->CleanupDestroyed( (BYTE*)Actor );
 		}
 	}
@@ -442,7 +452,7 @@ void ULevel::SpawnViewActor( UViewport* Viewport )
 
 	// Find an existing camera actor.
 	guard(FindExisting);
-	for( INT iActor=0; iActor<Num(); iActor++ )
+	for( INT iActor=0; iActor<Actors.Num(); iActor++ )
 	{
 		ACamera* TestActor = Cast<ACamera>( Actors(iActor) );
 		if( TestActor && !TestActor->Player && (Viewport->GetFName()==TestActor->Tag) ) 
@@ -457,7 +467,7 @@ void ULevel::SpawnViewActor( UViewport* Viewport )
     if( !Viewport->Actor )
 	{
 		// None found, spawn a new one and set default position.
-		Viewport->Actor = (ACamera*)SpawnActor( ACamera::StaticClass, NAME_None, NULL, NULL, FVector(-500,-300,+300), FRotator(0,0,0), NULL, 1, 1 );
+		Viewport->Actor = (ACamera*)SpawnActor( ACamera::StaticClass(), NAME_None, NULL, NULL, FVector(-500,-300,+300), FRotator(0,0,0), NULL, 1 );
 		check(Viewport->Actor);
 		Viewport->Actor->Tag = Viewport->GetFName();
 	}
@@ -468,8 +478,9 @@ void ULevel::SpawnViewActor( UViewport* Viewport )
 	Viewport->Actor->SetFlags( RF_NotForClient | RF_NotForServer );
 	Viewport->Actor->ClearFlags( RF_Transactional );
 	Viewport->Actor->Player		= Viewport;
-	Viewport->Actor->ShowFlags	= SHOW_Frame | SHOW_MovingBrushes | SHOW_Actors | SHOW_Brush | SHOW_Menu;
+	Viewport->Actor->ShowFlags	= SHOW_Frame | SHOW_MovingBrushes | SHOW_Actors | SHOW_Brush;
 	Viewport->Actor->RendMap    = REN_DynLight;
+	Viewport->Actor->bAdmin     = 1;
 	unguard;
 
 	// Set the zone.
@@ -483,139 +494,132 @@ void ULevel::SpawnViewActor( UViewport* Viewport )
 //
 struct FAcceptInfo
 {
-	AActor* Actor;
-	FString Name;
+	AActor*			Actor;
+	FString			Name;
 	TArray<FString> Parms;
-	FAcceptInfo( AActor* InActor, const char* InName )
+	FAcceptInfo( AActor* InActor, const TCHAR* InName )
 	: Actor( InActor ), Name( InName ), Parms()
 	{}
 };
-APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const FURL& URL, FString Items, char* Error256 )
+APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const FURL& URL, FString& Error )
 {
 	guard(ULevel::SpawnPlayActor);
-	check(Error256);
-	Error256[0]=0;
+	Error=TEXT("");
+
+	// Get package map.
+	UPackageMap*    PackageMap = NULL;
+	UNetConnection* Conn       = Cast<UNetConnection>( Player );
+	if( Conn )
+		PackageMap = Conn->PackageMap;
 
 	// Get PlayerClass.
 	UClass* PlayerClass=NULL;
-	const char* Str = URL.GetOption( "CLASS=", NULL );
+	const TCHAR* Str = URL.GetOption( TEXT("CLASS="), NULL );
 	if( Str )
-		PlayerClass = LoadClass<APlayerPawn>( NULL, Str, NULL, LOAD_NoWarn | LOAD_KeepImports, GetSandbox() );
+		PlayerClass = StaticLoadClass( APlayerPawn::StaticClass(), NULL, Str, NULL, LOAD_NoWarn, PackageMap );
 	if( !PlayerClass )
-		PlayerClass = LoadClass<APlayerPawn>( NULL, "ini:DefaultPlayer.Class", NULL, LOAD_NoFail | LOAD_KeepImports, GetSandbox() );
+		PlayerClass = StaticLoadClass( APlayerPawn::StaticClass(), NULL, TEXT("usr:DefaultPlayer.Class"), NULL, LOAD_NoWarn, PackageMap );
+	if( !PlayerClass )
+		PlayerClass = StaticLoadClass( APlayerPawn::StaticClass(), NULL, TEXT("ini:URL.Class"), NULL, LOAD_NoWarn, PackageMap );
+	if( !PlayerClass )
+		appErrorf( TEXT("%s"), LocalizeError("LoadPlayerClass") );
 
 	// Make the option string.
-	char Options[1024]="";
-	INT i;
-	for( i=0; i<URL.Op.Num(); i++ )
+	TCHAR Options[1024]=TEXT("");
+	for( INT i=0; i<URL.Op.Num(); i++ )
 	{
-		appStrcat( Options, "?" );
+		appStrcat( Options, TEXT("?") );
 		appStrcat( Options, *URL.Op(i) );
 	}
 
 	// Tell UnrealScript to log in.
-	APlayerPawn* Actor = GetLevelInfo()->Game->eventLogin( *URL.Portal, Options, Error256, PlayerClass );
+	INT SavedActorCount = Actors.Num();//oldver: Login should say whether to accept inventory.
+	APlayerPawn* Actor = GetLevelInfo()->Game->eventLogin( *URL.Portal, Options, Error, PlayerClass );
 	if( !Actor )
-		return NULL;
-
-	// Apply the URL's Name to the pawn: `eventLogin` receives the full option string, but the packages'
-	// `GameInfo.Login` does not carry it onto `PlayerName` (what the Player Setup menu shows and other players
-	// see). Only when the script left the default, so a name the script chose (a network login, a rename
-	// through SetName/ChangeName) wins. `PlayerName` is a char[20] on the pawn, not an FString: bound the copy.
-	const char* WantName = URL.GetOption( "NAME=", NULL );
-	if( WantName && *WantName && appStricmp( Actor->PlayerName, *FURL::DefaultName )==0 )
 	{
-		appStrncpy( Actor->PlayerName, WantName, ARRAY_COUNT(Actor->PlayerName) );
-		debugf( NAME_Log, "[ufront/profile] login name '%s' applied to the pawn (v200 script leaves it '%s')",
-			Actor->PlayerName, *FURL::DefaultName );
+		debugf( NAME_Warning, TEXT("Login failed: %s"), *Error);
+		return NULL;
 	}
+	UBOOL AcceptInventory = (SavedActorCount!=Actors.Num());//oldver: Hack, accepts inventory iff actor was spawned.
 
 	// Possess the newly-spawned player.
 	Actor->SetPlayer( Player );
 	Actor->Role       = ROLE_Authority;
 	Actor->RemoteRole = RemoteRole;
-	Actor->ShowFlags  = SHOW_Backdrop | SHOW_Actors | SHOW_Menu | SHOW_PlayerCtrl | SHOW_RealTime;
+	Actor->ShowFlags  = SHOW_Backdrop | SHOW_Actors | SHOW_PlayerCtrl | SHOW_RealTime;
 	Actor->RendMap	  = REN_DynLight;
-	if( ParseParam(appCmdLine(),"alladmin") )
+	if( ParseParam(appCmdLine(),TEXT("alladmin")) || !NetDriver )
 		Actor->bAdmin = 1;
 	Actor->eventTravelPreAccept();
 
 	// Any saved items?
-	const char* PlayerName = URL.GetOption( "NAME=", *FURL::DefaultName );
-	if( PlayerName )
+	Str = NULL;
+	if( AcceptInventory )
 	{
-		for( INT i=0; i<TravelNames.Num(); i++ )
+		const TCHAR* PlayerName = URL.GetOption( TEXT("NAME="), *FURL::DefaultName );
+		if( PlayerName )
 		{
-			if( appStricmp(*TravelNames(i),PlayerName)==0 )
-			{
-				Items = TravelItems(i);
-				TravelNames.Remove(i);
-				TravelItems.Remove(i);
-				break;
-			}
+			FString* FoundItems = TravelInfo.Find( PlayerName );
+			if( FoundItems )
+				Str = **FoundItems;
+		}
+		if( !Str && GetLevelInfo()->NetMode==NM_Standalone )
+		{
+			TMap<FString,FString>::TIterator It(TravelInfo);
+			if( It )
+				Str = *It.Value();
 		}
 	}
-	// A name match overwrites the caller's Items, so a player listed with an empty entry arrives with nothing
-	// even though its viewport had items exported. Log both sides: "matched, 0 bytes" and "no match, kept N
-	// bytes" are different faults.
-	debugf
-	(
-		NAME_DevNet,
-		"[ufront/travel] arrive '%s': %i bytes of travel info (%i player(s) still listed)",
-		PlayerName ? PlayerName : "?",
-		Items.Length(),
-		TravelNames.Num()
-	);
 
 	// Handle inventory items.
-	Str = *Items;
-	char ClassName[256], ActorName[256];
+	TCHAR ClassName[256], ActorName[256];
 	TArray<FAcceptInfo> Accepted;
-	while( Parse(Str,"CLASS=",ClassName,ARRAY_COUNT(ClassName)) && Parse(Str,"NAME=",ActorName,ARRAY_COUNT(ActorName)) )
+	while( Str && Parse(Str,TEXT("CLASS="),ClassName,ARRAY_COUNT(ClassName)) && Parse(Str,TEXT("NAME="),ActorName,ARRAY_COUNT(ActorName)) )
 	{
 		// Load class.
+		debugf( TEXT("Incoming travelling actor of class %s"), ClassName );//!!xyzzy
 		FAcceptInfo* Accept=NULL;
 		AActor* Spawned=NULL;
-		UClass* Class=LoadClass<AActor>( NULL, ClassName, NULL, LOAD_NoWarn|LOAD_KeepImports|LOAD_AllowDll, GetSandbox() );
+		UClass* Class=StaticLoadClass( AActor::StaticClass(), NULL, ClassName, NULL, LOAD_NoWarn|LOAD_AllowDll, PackageMap );
 		if( !Class )
 		{
-			debugf( NAME_Log, "SpawnPlayActor: Cannot accept travelling class '%s'", ClassName );
+			debugf( NAME_Log, TEXT("SpawnPlayActor: Cannot accept travelling class '%s'"), ClassName );
 		}
-		else if( Class->IsChildOf(APlayerPawn::StaticClass) )
+		else if( Class->IsChildOf(APlayerPawn::StaticClass()) )
 		{
 			Accept = new(Accepted)FAcceptInfo(Actor,ActorName);
 		}
-		else if( (Spawned=SpawnActor( Class, NAME_None, Actor, NULL, Actor->Location, Actor->Rotation, NULL, 0, 1 ))==NULL )
+		else if( (Spawned=SpawnActor( Class, NAME_None, Actor, NULL, Actor->Location, Actor->Rotation, NULL, 1 ))==NULL )
 		{
-			debugf( NAME_Log, "SpawnPlayActor: Failed to spawn travelling class '%s'", ClassName );
+			debugf( NAME_Log, TEXT("SpawnPlayActor: Failed to spawn travelling class '%s'"), ClassName );
 		}
 		else
 		{
-			if( GUfrontLog )
-				debugf( NAME_Log, "SpawnPlayActor: Spawned travelling actor %s (%s)", ActorName, ClassName );
+			debugf( NAME_Log, TEXT("SpawnPlayActor: Spawned travelling actor") );
 			Accept = new(Accepted)FAcceptInfo(Spawned,ActorName);
 		}
 
 		// Save properties.
-		char Buffer[256];
+		TCHAR Buffer[256];
 		ParseLine(&Str,Buffer,ARRAY_COUNT(Buffer),1);
 		ParseLine(&Str,Buffer,ARRAY_COUNT(Buffer),1);
-		while( ParseLine(&Str,Buffer,ARRAY_COUNT(Buffer),1) && appStrcmp(Buffer,"}")!=0 )
+		while( ParseLine(&Str,Buffer,ARRAY_COUNT(Buffer),1) && appStrcmp(Buffer,TEXT("}"))!=0 )
 			if( Accept )
 				new(Accept->Parms)FString(Buffer);
 	}
 
 	// Import properties.
+	INT i;
 	for( i=0; i<Accepted.Num(); i++ )
 	{
 		// Parse all properties.
 		for( INT j=0; j<Accepted(i).Parms.Num(); j++ )
 		{
-			const char* Ptr = *Accepted(i).Parms(j);
+			const TCHAR* Ptr = *Accepted(i).Parms(j);
 			while( *Ptr==' ' )
 				Ptr++;
-			char VarName[256], *VarEnd=VarName;
-			while( appIsAlnum(*Ptr) )
+			TCHAR VarName[256], *VarEnd=VarName;
+			while( appIsAlnum(*Ptr) || *Ptr=='_' )
 				*VarEnd++ = *Ptr++;
 			*VarEnd=0;
 			INT Element=0;
@@ -637,9 +641,9 @@ APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const
 				&&	Element<It->ArrayDim )
 				{
 					// Import the property.
-					BYTE* Data = (BYTE*)Accepted(i).Actor + It->Offset + Element*It->ArrayDim;
+					BYTE* Data = (BYTE*)Accepted(i).Actor + It->Offset + Element*It->ElementSize;
 					UObjectProperty* Ref = Cast<UObjectProperty>( *It );
-					if( Ref && Ref->PropertyClass->IsChildOf(AActor::StaticClass) )
+					if( Ref && Ref->PropertyClass->IsChildOf(AActor::StaticClass()) )
 					{
 						for( INT k=0; k<Accepted.Num(); k++ )
 						{
@@ -663,14 +667,7 @@ APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const
 	for( i=Accepted.Num()-1; i>=0; i-- )
 		Accepted(i).Actor->eventTravelPostAccept();
 	Actor->eventTravelPostAccept();
-
-	// Remember travelling items for restarting level.
-	Actor->CarryInfo = NULL;
-	if( Items != "" )
-	{
-		Actor->CarryInfo = new(GetParent())UTextBuffer;
-		Actor->CarryInfo->Text = Items;
-	}
+	GetLevelInfo()->Game->eventPostLogin( Actor );
 
 	return Actor;
 	unguard;
@@ -712,9 +709,8 @@ UBOOL ULevel::FindSpot
 		return 1;
 	FVector Adjusted = Location;
 	FLOAT TraceLen = Extent.Size() + 2.0;
-	int i;
 
-	for (i=-1;i<2;i+=2)
+	for (int i=-1;i<2;i+=2)
 	{
 		AdjustSpot(Adjusted, Adjusted + FVector(i * Extent.X,0,0), Extent.X, Hit); 
 		AdjustSpot(Adjusted, Adjusted + FVector(0,i * Extent.Y,0), Extent.Y, Hit); 
@@ -726,6 +722,7 @@ UBOOL ULevel::FindSpot
 		return 1;
 	}
 
+	INT i;
 	for (i=-1;i<2;i+=2)
 		for (int j=-1;j<2;j+=2)
 			for (int k=-1;k<2;k+=2)
@@ -768,7 +765,7 @@ UBOOL ULevel::FarMoveActor( AActor* Actor, FVector DestLocation,  UBOOL test, UB
 
 	FVector newLocation = DestLocation;
 	int result = 1;
-	if (!bNoCheck && Actor->bCollideWorld || Actor->bCollideWhenPlacing) 
+	if (!bNoCheck && (Actor->bCollideWorld || (Actor->bCollideWhenPlacing && (GetLevelInfo()->NetMode != NM_Client))) ) 
 		result = FindSpot( Actor->GetCylinderExtent(), newLocation, 0, 0 );
 
 	if (result && !test && !bNoCheck)
@@ -779,7 +776,7 @@ UBOOL ULevel::FarMoveActor( AActor* Actor, FVector DestLocation,  UBOOL test, UB
 		if( !test )
 		{
 			if( Actor->StandingCount > 0 )
-				for( INT i=0; i<Num(); i++ )
+				for( INT i=0; i<Actors.Num(); i++ )
 					if( Actors(i) && Actors(i)->Base == Actor ) 
 						Actors(i)->SetBase( NULL );
 			Actor->bJustTeleported = true;
@@ -882,7 +879,7 @@ UBOOL ULevel::MoveActor
 	// Set up.
 	Hit = FCheckResult(1.0);
 	NumMoves++;
-	uclock(MoveCycles);
+	clock(MoveCycles);
 	FMemMark Mark(GMem);
 	FLOAT DeltaSize;
 	FVector DeltaDir;
@@ -899,7 +896,6 @@ UBOOL ULevel::MoveActor
 	FLOAT TestAdjust	   = 2.0;
 	FVector TestDelta      = Delta + TestAdjust * DeltaDir;
 	INT     MaybeTouched   = 0;
-	INT     NumHits        = 0;
 	FCheckResult* FirstHit = NULL;
 
 	// Perform movement collision checking if needed for this actor.
@@ -923,7 +919,7 @@ UBOOL ULevel::MoveActor
 			for( FCheckResult* Test=FirstHit; Test; Test=Test->GetNext() )
 			{
 				if
-				(	(!bIgnorePawns || Test->Actor->bStatic || (!Test->Actor->IsA(APawn::StaticClass) && !Test->Actor->IsA(ADecoration::StaticClass)))
+				(	(!bIgnorePawns || Test->Actor->bStatic || (!Test->Actor->IsA(APawn::StaticClass()) && !Test->Actor->IsA(ADecoration::StaticClass())))
 				&&	(!bIgnoreBases || !Actor->IsBasedOn(Test->Actor))
 				&&	(!Test->Actor->IsBasedOn(Actor)               ) )
 				{
@@ -959,7 +955,7 @@ UBOOL ULevel::MoveActor
 	// Move the based actors (before encroachment checking).
 	if( Actor->StandingCount && !bTest )
 	{
-		for( int i=0; i<Num(); i++ )
+		for( int i=0; i<Actors.Num(); i++ )
 		{
 			AActor* Other = Actors(i);
 			if( Other && Other->Base==Actor )
@@ -978,16 +974,16 @@ UBOOL ULevel::MoveActor
 				MoveActor( Other, FinalDelta + RotMotion, Other->Rotation + DeltaRot, Hit, 0, 0, 1 );
 
 				// Update pawn view.
-				if( Other->IsA(APawn::StaticClass) )
+				if( Other->IsA(APawn::StaticClass()) )
 					((APawn*)Other)->ViewRotation += DeltaRot;
 			}
 		}
 	}
 
 	// Abort if encroachment declined.
-	if( !bTest && !bNoFail && !Actor->IsA(APawn::StaticClass) && CheckEncroachment( Actor, Actor->Location + FinalDelta, NewRotation, 0 ) )
+	if( !bTest && !bNoFail && !Actor->IsA(APawn::StaticClass()) && CheckEncroachment( Actor, Actor->Location + FinalDelta, NewRotation, 0 ) )
 	{
-		uunclock(MoveCycles);
+		unclock(MoveCycles);
 		return 0;
 	}
 
@@ -1030,7 +1026,7 @@ UBOOL ULevel::MoveActor
 	Mark.Pop();
 
 	// Return whether we moved at all.
-	uunclock(MoveCycles);
+	unclock(MoveCycles);
 	return Hit.Time>0.0;
 	unguard;
 }
@@ -1061,8 +1057,7 @@ UBOOL ULevel::CheckEncroachment
 	// Query the mover about what he wants to do with the actors he is encroaching.
 	FMemMark Mark(GMem);
 	FCheckResult* FirstHit = Hash ? Hash->ActorEncroachmentCheck( GMem, Actor, TestLocation, TestRotation, 0 ) : NULL;	
-	FCheckResult* Test;
-	for( Test = FirstHit; Test!=NULL; Test=Test->GetNext() )
+	for( FCheckResult* Test = FirstHit; Test!=NULL; Test=Test->GetNext() )
 	{
 		int noProcess = 0;
 		if
@@ -1112,6 +1107,7 @@ UBOOL ULevel::CheckEncroachment
 	}
 
 	// Notify the encroached actors but not the level.
+	FCheckResult* Test;
 	for( Test = FirstHit; Test; Test=Test->GetNext() )
 		if
 		(	Test->Actor!=Actor
@@ -1183,7 +1179,7 @@ FCheckResult* ULevel::MultiPointCheck( FMemStack& Mem, FVector Location, FVector
 	if( Level )
 	{
 		FCheckResult TestHit(1.0);
-		if( Level->XLevel->Model->PointCheck( TestHit, NULL, Location, Extent, 0 )==0 )
+		if( Level->GetLevel()->Model->PointCheck( TestHit, NULL, Location, Extent, 0 )==0 )
 		{
 			// Hit.
 			TestHit.GetNext() = Result;
@@ -1234,22 +1230,22 @@ UBOOL ULevel::SingleLineCheck
 	{
 		if( !SourceActor || !SourceActor->IsOwnedBy( Check->Actor ) )
 		{
-			if( Check->Actor->IsA(ALevelInfo::StaticClass) )
+			if( Check->Actor->IsA(ALevelInfo::StaticClass()) )
 			{
 				if( TraceFlags & TRACE_Level )
 					break;
 			}
-			else if( Check->Actor->IsA(APawn::StaticClass) )
+			else if( Check->Actor->IsA(APawn::StaticClass()) )
 			{
 				if( TraceFlags & TRACE_Pawns )
 					break;
 			}
-			else if( Check->Actor->IsA(AMover::StaticClass) )
+			else if( Check->Actor->IsA(AMover::StaticClass()) )
 			{
 				if( TraceFlags & TRACE_Movers )
 					break;
 			}
-			else if( Check->Actor->IsA(AZoneInfo::StaticClass) )
+			else if( Check->Actor->IsA(AZoneInfo::StaticClass()) )
 			{
 				if( TraceFlags & TRACE_ZoneChanges )
 					break;
@@ -1308,14 +1304,14 @@ FCheckResult* ULevel::MultiLineCheck
 	INT bHitWorld = 0;
 
 	guard(CheckWithLevel);
-	if( LevelInfo && LevelInfo->XLevel->Model->LineCheck( Hits[NumHits], NULL, End, Start, Extent, ExtraNodeFlags )==0 )
+	if( LevelInfo && LevelInfo->GetLevel()->Model->LineCheck( Hits[NumHits], NULL, End, Start, Extent, ExtraNodeFlags )==0 )
 	{
 		bHitWorld = 1;
 		Hits[NumHits].Actor = LevelInfo;
 		FLOAT Dist = (Hits[NumHits].Location - Start).Size();
-		Dilation = ::Min(1.f, Hits[NumHits].Time * (Dist + 5)/Dist);
+		Dilation = ::Min(1.f, Hits[NumHits].Time * (Dist + 5)/(Dist+0.0001f));
 		End = Start + (End - Start) * Dilation;
-		if( Hits[NumHits].Time < 0.01 )
+		if( (Hits[NumHits].Time < 0.01) && (Dist < 30) )
 			bOnlyCheckForMovers = 1;
 		NumHits++;
 	}
@@ -1327,9 +1323,9 @@ FCheckResult* ULevel::MultiLineCheck
 	{
 		for( FCheckResult* Link=Hash->ActorLineCheck( Mem, End, Start, Extent, ExtraNodeFlags ); Link && NumHits<ARRAY_COUNT(Hits); Link=Link->GetNext() )
 		{
-			if ( !bOnlyCheckForMovers || Link->Actor->IsA(AMover::StaticClass) )
+			if ( !bOnlyCheckForMovers || Link->Actor->IsA(AMover::StaticClass()) )
 			{
-				if ( bHitWorld && Link->Actor->IsA(AMover::StaticClass) 
+				if ( bHitWorld && Link->Actor->IsA(AMover::StaticClass()) 
 					&& (Link->Normal == Hits[0].Normal)
 					&& ((Link->Location - Hits[0].Location).SizeSquared() < 4) ) // make sure it wins compared to world
 				{
@@ -1351,9 +1347,9 @@ FCheckResult* ULevel::MultiLineCheck
 	FCheckResult* Result = NULL;
 	if( NumHits )
 	{
-		appSort( Hits, NumHits );
+		appQsort( Hits, NumHits, sizeof(Hits[0]), (QSORT_COMPARE)CompareHits );
 		Result = new(Mem,NumHits)FCheckResult;
-		for( int i=0; i<NumHits; i++ )
+		for( INT i=0; i<NumHits; i++ )
 		{
 			Result[i]      = Hits[i];
 			Result[i].Next = (i+1<NumHits) ? &Result[i+1] : NULL;
@@ -1387,7 +1383,7 @@ void ULevel::SetActorZone( AActor* Actor, UBOOL bTest, UBOOL bForceRefresh )
 	}
 
 	// See if this is a pawn.
-	APawn* Pawn = Actor->IsA(APawn::StaticClass) ? (APawn*)Actor : NULL;
+	APawn* Pawn = Actor->IsA(APawn::StaticClass()) ? (APawn*)Actor : NULL;
 
 	// If refreshing, init the actor's current zone.
 	if( bForceRefresh )
@@ -1399,7 +1395,7 @@ void ULevel::SetActorZone( AActor* Actor, UBOOL bTest, UBOOL bForceRefresh )
 	}
 
 	// Find zone based on actor's location and see if it has changed.
-	FPointRegion NewRegion = Model->PointRegion( Num() ? GetLevelInfo() : (ALevelInfo*)Actor, Actor->Location );
+	FPointRegion NewRegion = Model->PointRegion( Actors.Num() ? GetLevelInfo() : (ALevelInfo*)Actor, Actor->Location );
 	if( NewRegion.Zone!=Actor->Region.Zone )
 	{
 		// Notify old zone info of player leaving.
@@ -1415,7 +1411,7 @@ void ULevel::SetActorZone( AActor* Actor, UBOOL bTest, UBOOL bForceRefresh )
 		}
 	}
 	else Actor->Region = NewRegion;
-	debug(Actor->Region.Zone!=NULL);
+	checkSlow(Actor->Region.Zone!=NULL);
 
 	if( Pawn )
 	{
@@ -1430,6 +1426,10 @@ void ULevel::SetActorZone( AActor* Actor, UBOOL bTest, UBOOL bForceRefresh )
 		if( NewHeadRegion.Zone!=Pawn->HeadRegion.Zone && !bTest )
 			Pawn->eventHeadZoneChange(NewHeadRegion.Zone);
 		Pawn->HeadRegion = NewHeadRegion;
+
+		// update player replication info
+		if ( (GetLevelInfo()->NetMode != NM_Client) && Pawn->PlayerReplicationInfo )
+			Pawn->PlayerReplicationInfo->PlayerZone = Pawn->Region.Zone;
 	}
 	unguard;
 }

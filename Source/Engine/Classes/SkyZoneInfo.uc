@@ -1,9 +1,10 @@
 //=============================================================================
 // SkyZoneInfo.
 //=============================================================================
-class SkyZoneInfo expands ZoneInfo
-	intrinsic;
+class SkyZoneInfo extends ZoneInfo
+	native;
 
 defaultproperties
 {
+	RemoteRole=ROLE_SimulatedProxy
 }

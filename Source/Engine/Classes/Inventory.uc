@@ -2,10 +2,10 @@
 // The inventory class, the parent class of all objects which can be
 // picked up and carried by actors.
 //=============================================================================
-class Inventory expands Actor
+class Inventory extends Actor
 	abstract
-	localized
-	intrinsic;
+	native
+	nativereplication;
 
 #exec Texture Import File=Textures\Inventry.pcx Name=S_Inventory Mips=Off Flags=2
 
@@ -19,6 +19,7 @@ var() bool	 	  bDisplayableInv;	  // Item displayed in HUD.
 var	travel bool   bActive;			  // Whether item is currently activated.
 var	  bool		  bSleepTouch;		  // Set when item is touched when leaving sleep state.
 var	  bool		  bHeldItem;		  // Set once an item has left pickup state.
+var	  bool	  bTossedOut;			  // true if weapon was tossed out (so players can't cheat w/ weaponstay)
 
 //-----------------------------------------------------------------------------
 // Ambient glow related info.
@@ -30,7 +31,9 @@ var(Display) bool bAmbientGlow;		  // Whether to glow or not.
 
 var() bool		bInstantRespawn;	  // Can be tagged so this item respawns instantly.
 var() bool		bRotatingPickup;	  // Rotates when in pickup state.
-var() localized string[64]  PickupMessage; // Human readable description when picked up.
+var() localized string PickupMessage; // Human readable description when picked up.
+var() localized string ItemName;      // Human readable name of item
+var() localized string ItemArticle;   // Human readable article (e.g. "a", "an")
 var() float     RespawnTime;          // Respawn after this time, 0 for instant.
 var name 		PlayerLastTouched;    // Player who last touched this item.
 
@@ -74,6 +77,20 @@ var() float		  MaxDesireability;	  // Maximum desireability this item will ever 
 var	  InventorySpot MyMarker;
 
 //-----------------------------------------------------------------------------
+// 3rd person muzzleflash
+
+var bool bSteadyFlash3rd;
+var bool bFirstFrame;
+var(MuzzleFlash) bool bMuzzleFlashParticles;
+var(MuzzleFlash) bool bToggleSteadyFlash;
+var bool	bSteadyToggle;
+var byte FlashCount, OldFlashCount;
+var(MuzzleFlash) ERenderStyle MuzzleFlashStyle;
+var(MuzzleFlash) mesh MuzzleFlashMesh;
+var(MuzzleFlash) float MuzzleFlashScale;
+var(MuzzleFlash) texture MuzzleFlashTexture;
+
+//-----------------------------------------------------------------------------
 // Sound assignments.
 
 var() sound PickupSound, ActivateSound, DeActivateSound, RespawnSound;
@@ -82,16 +99,58 @@ var() sound PickupSound, ActivateSound, DeActivateSound, RespawnSound;
 // HUD graphics.
 
 var() texture Icon;
-var() localized String[32] M_Activated;
-var() localized String[32] M_Selected;
-var() localized String[32] M_Deactivated;
+var() localized String M_Activated;
+var() localized String M_Selected;
+var() localized String M_Deactivated;
+
+//-----------------------------------------------------------------------------
+// Messaging
+
+var() class<LocalMessage> PickupMessageClass;
+var() class<LocalMessage> ItemMessageClass;
 
 // Network replication.
 replication
 {
 	// Things the server should send to the client.
 	reliable if( Role==ROLE_Authority && bNetOwner )
-		bIsAnArmor, Charge, bActivatable, bActive, PlayerViewOffset;
+		bIsAnArmor, Charge, bActivatable, bActive, PlayerViewOffset, PlayerViewMesh, PlayerViewScale;
+	unreliable if( Role==ROLE_Authority )
+		FlashCount, bSteadyFlash3rd, ThirdPersonMesh, ThirdPersonScale;
+}
+
+function PostBeginPlay()
+{
+	if ( ItemName == "" )
+		ItemName = GetItemName(string(Class));
+
+	Super.PostBeginPlay();
+}
+
+// Draw first person view of inventory
+simulated event RenderOverlays( canvas Canvas )
+{
+	if ( Owner == None )
+		return;
+	if ( (Level.NetMode == NM_Client) && (!Owner.IsA('PlayerPawn') || (PlayerPawn(Owner).Player == None)) )
+		return;
+	SetLocation( Owner.Location + CalcDrawOffset() );
+	SetRotation( Pawn(Owner).ViewRotation );
+	Canvas.DrawActor(self, false);
+}
+
+function String GetHumanName()
+{
+	return ItemArticle@ItemName;
+}
+
+// overridable function to ask the inventory object to draw its StatusIcon
+simulated function DrawStatusIconAt( canvas Canvas, int X, int Y, optional float Scale )
+{
+	if( Scale == 0.0 )
+		Scale = 1.0;
+	Canvas.SetPos( X, Y );
+	Canvas.DrawIcon( StatusIcon, Scale );
 }
 
 //=============================================================================
@@ -101,19 +160,31 @@ event float BotDesireability( pawn Bot )
 {
 	local Inventory AlreadyHas;
 	local float desire;
+	local bool bChecked;
+
+	desire = MaxDesireability;
+
+	if ( RespawnTime < 10 )
+	{
+		bChecked = true;
+		AlreadyHas = Bot.FindInventoryType(class); 
+		if ( (AlreadyHas != None) 
+			&& (AlreadyHas.Charge >= Charge) )
+				return -1;
+	}
 
 	if( bIsAnArmor )
 	{
-		desire = MaxDesireability;
-		AlreadyHas = Bot.FindInventoryType(class); 
+		if ( !bChecked )
+			AlreadyHas = Bot.FindInventoryType(class); 
 		if ( AlreadyHas != None )
-			desire *= 0.4;
+			desire *= (1 - AlreadyHas.Charge * AlreadyHas.ArmorAbsorption * 0.00003);
 		
 		desire *= (Charge * 0.005);
 		desire *= (ArmorAbsorption * 0.01);
 		return desire;
 	}
-	else return MaxDesireability;
+	else return desire;
 }
 
 function Weapon RecommendWeapon( out float rating, out int bUseAltMode )
@@ -157,33 +228,24 @@ function Destroyed()
 }
 
 //
-// Setup first-person view.
-//
-simulated event InvCalcView()
-{
-	if (Pawn(Owner) == None) Return;
-
-	SetLocation( Owner.Location + CalcDrawOffset() );
-	SetRotation( Pawn(Owner).ViewRotation );
-}
-
-//
 // Compute offset for drawing.
 //
 simulated final function vector CalcDrawOffset()
 {
 	local vector DrawOffset, WeaponBob;
+	local Pawn PawnOwner;
 
-	DrawOffset = ((0.01 * PlayerViewOffset) >> Pawn(Owner).ViewRotation);
+	PawnOwner = Pawn(Owner);
+	DrawOffset = ((0.9/PawnOwner.FOVAngle * PlayerViewOffset) >> PawnOwner.ViewRotation);
 
 	if ( (Level.NetMode == NM_DedicatedServer) 
 		|| ((Level.NetMode == NM_ListenServer) && (Owner.RemoteRole == ROLE_AutonomousProxy)) )
-		DrawOffset += (Pawn(Owner).BaseEyeHeight * vect(0,0,1));
+		DrawOffset += (PawnOwner.BaseEyeHeight * vect(0,0,1));
 	else
 	{	
-		DrawOffset += (Pawn(Owner).EyeHeight * vect(0,0,1));
-		WeaponBob = BobDamping * Pawn(Owner).WalkBob;
-		WeaponBob.Z = (0.45 + 0.55 * BobDamping) * Pawn(Owner).WalkBob.Z;
+		DrawOffset += (PawnOwner.EyeHeight * vect(0,0,1));
+		WeaponBob = BobDamping * PawnOwner.WalkBob;
+		WeaponBob.Z = (0.45 + 0.55 * BobDamping) * PawnOwner.WalkBob.Z;
 		DrawOffset += WeaponBob;
 	}
 	return DrawOffset;
@@ -200,7 +262,8 @@ function BecomePickup()
 	DrawScale     = PickupViewScale;
 	bOnlyOwnerSee = false;
 	bHidden       = false;
-	NetPriority   = 1;
+	bCarriedItem  = false;
+	NetPriority   = 1.4;
 	SetCollision( true, false, false );
 }
 
@@ -209,12 +272,13 @@ function BecomePickup()
 //
 function BecomeItem()
 {
-	RemoteRole    = ROLE_DumbProxy;
+	RemoteRole    = ROLE_SimulatedProxy;
 	Mesh          = PlayerViewMesh;
 	DrawScale     = PlayerViewScale;
-	bOnlyOwnerSee = false;
+	bOnlyOwnerSee = true;
 	bHidden       = true;
-	NetPriority   = 2;
+	bCarriedItem  = true;
+	NetPriority   = 1.4;
 	SetCollision( false, false, false );
 	SetPhysics(PHYS_None);
 	SetTimer(0.0,False);
@@ -240,7 +304,7 @@ function inventory SpawnCopy( pawn Other )
 	local inventory Copy;
 	if( Level.Game.ShouldRespawn(self) )
 	{
-		Copy = spawn(Class,Other);
+		Copy = spawn(Class,Other,,,rot(0,0,0));
 		Copy.Tag           = Tag;
 		Copy.Event         = Event;
 		GotoState('Sleeping');
@@ -273,7 +337,13 @@ function Activate()
 {
 	if( bActivatable )
 	{
-		Pawn(Owner).ClientMessage(class$M_Activated);	
+		if (Level.Game.LocalLog != None)
+			Level.Game.LocalLog.LogItemActivate(Self, Pawn(Owner));
+		if (Level.Game.WorldLog != None)
+			Level.Game.WorldLog.LogItemActivate(Self, Pawn(Owner));
+
+		if ( M_Activated != "" )
+			Pawn(Owner).ClientMessage(ItemName$M_Activated);	
 		GoToState('Activated');
 	}
 }
@@ -300,7 +370,8 @@ function Inventory SelectNext()
 {
 	if ( bActivatable ) 
 	{
-		Pawn(Owner).ClientMessage(class$M_Selected);
+		if ( M_Selected != "" )
+			Pawn(Owner).ClientMessage(ItemName$M_Selected);
 		return self;
 	}
 	if ( Inventory != None )
@@ -320,9 +391,16 @@ function DropFrom(vector StartLocation)
 	SetPhysics(PHYS_Falling);
 	RemoteRole = ROLE_DumbProxy;
 	BecomePickup();
+	NetPriority = 2.5;
 	bCollideWorld = true;
-	Pawn(Owner).DeleteInventory(self);
+	if ( Pawn(Owner) != None )
+		Pawn(Owner).DeleteInventory(self);
+	Inventory = None;
 	GotoState('PickUp', 'Dropped');
+}
+
+function DropInventory()
+{
 }
 
 //=============================================================================
@@ -330,7 +408,7 @@ function DropFrom(vector StartLocation)
 
 // For future use.
 function float InventoryCapsFloat( name Property, pawn Other, actor Test );
-function string[255] InventoryCapsString( name Property, pawn Other, actor Test );
+function string InventoryCapsString( name Property, pawn Other, actor Test );
 
 //=============================================================================
 // Firing/using.
@@ -425,7 +503,8 @@ function int ArmorAbsorbDamage(int Damage, name DamageType, vector HitLocation)
 {
 	local int ArmorDamage;
 
-	ArmorImpactEffect(HitLocation);
+	if ( DamageType != 'Drowned' )
+		ArmorImpactEffect(HitLocation);
 	if( (DamageType!='None') && ((ProtectionType1==DamageType) || (ProtectionType2==DamageType)) )
 		return 0;
 	
@@ -471,6 +550,22 @@ function OwnerJumped()
 		Inventory.OwnerJumped();
 }
 
+//
+// Used to inform inventory when owner weapon changes.
+//
+function ChangedWeapon()
+{
+	if( Inventory != None )
+		Inventory.ChangedWeapon();
+}
+
+// used to ask inventory if it needs to affect its owners display properties
+function SetOwnerDisplay()
+{
+	if( Inventory != None )
+		Inventory.SetOwnerDisplay();
+}
+
 //=============================================================================
 // Pickup state: this inventory item is sitting on the ground.
 
@@ -500,7 +595,7 @@ auto state Pickup
 	{
 		local Actor A;
 
-		if( Pawn(Other)!=None && Pawn(Other).bIsPlayer && (Pawn(Other).Health > 0) && Level.Game.PickupQuery(Pawn(Other), self) )
+		if( Other.bIsPawn && Pawn(Other).bIsPlayer && (Pawn(Other).Health > 0) && Level.Game.PickupQuery(Pawn(Other), self) )
 		{
 			if( Event != '' )
 				foreach AllActors( class 'Actor', A, Event )
@@ -516,12 +611,24 @@ auto state Pickup
 		// If touched by a player pawn, let him pick this up.
 		if( ValidTouch(Other) )
 		{
+			if (Level.Game.LocalLog != None)
+				Level.Game.LocalLog.LogPickup(Self, Pawn(Other));
+			if (Level.Game.WorldLog != None)
+				Level.Game.WorldLog.LogPickup(Self, Pawn(Other));
 			SpawnCopy(Pawn(Other));
-			Pawn(Other).ClientMessage(PickupMessage);
+			if ( PickupMessageClass == None )
+				Pawn(Other).ClientMessage(PickupMessage, 'Pickup');
+			else
+				Pawn(Other).ReceiveLocalizedMessage( PickupMessageClass, 0, None, None, Self.Class );
 			PlaySound (PickupSound);		
 			if ( Level.Game.Difficulty > 1 )
-				Other.MakeNoise(0.1 * Level.Game.Difficulty);		
+				Other.MakeNoise(0.1 * Level.Game.Difficulty);
+			if ( Pawn(Other).MoveTarget == self )
+				Pawn(Other).MoveTimer = -1.0;		
 		}
+		else if ( bTossedOut && (Other.Class == Class)
+				&& Inventory(Other).bTossedOut )
+				Destroy();
 	}
 
 	// Landed on ground.
@@ -531,11 +638,7 @@ auto state Pickup
 		newRot = Rotation;
 		newRot.pitch = 0;
 		SetRotation(newRot);
-		if ( bRotatingPickup )
-			SetPhysics(PHYS_Rotating);
-		else
-			SetPhysics(PHYS_None);
-		RemoteRole = ROLE_SimulatedProxy;
+		SetTimer(2.0, false);
 	}
 
 	// Make sure no pawn already touching (while touch was disabled in sleep).
@@ -551,8 +654,27 @@ auto state Pickup
 
 	function Timer()
 	{
+		if ( RemoteRole != ROLE_SimulatedProxy )
+		{
+			NetPriority = 1.4;
+			RemoteRole = ROLE_SimulatedProxy;
+			if ( bHeldItem )
+			{
+				if ( bTossedOut )
+					SetTimer(15.0, false);
+				else
+					SetTimer(40.0, false);
+			}
+			return;
+		}
+
 		if ( bHeldItem )
-			Destroy();
+		{
+			if (  (FRand() < 0.1) || !PlayerCanSeeMe() )
+				Destroy();
+			else
+				SetTimer(3.0, true);
+		}
 	}
 
 	function BeginState()
@@ -560,7 +682,9 @@ auto state Pickup
 		BecomePickup();
 		bCollideWorld = true;
 		if ( bHeldItem )
-			SetTimer(45, false);
+			SetTimer(30, false);
+		else if ( Level.bStartup )
+			bAlwaysRelevant = true;
 	}
 
 	function EndState()
@@ -589,15 +713,22 @@ state Activated
 	function BeginState()
 	{
 		bActive = true;
+		if ( Pawn(Owner).bIsPlayer && (ProtectionType1 != '') )
+			Pawn(Owner).ReducedDamageType = ProtectionType1;
 	}
+
 	function EndState()
 	{
 		bActive = false;
+		if ( (Pawn(Owner) != None)
+			&& Pawn(Owner).bIsPlayer && (ProtectionType1 != '') )
+			Pawn(Owner).ReducedDamageType = '';
 	}
+
 	function Activate()
 	{
-		if ( Pawn(Owner) != None )
-			Pawn(Owner).ClientMessage(class$M_Deactivated);	
+		if ( (Pawn(Owner) != None) && (M_Deactivated != "") )
+			Pawn(Owner).ClientMessage(ItemName$M_Deactivated);	
 		GoToState('DeActivated');	
 	}
 }
@@ -626,8 +757,7 @@ State Sleeping
 Begin:
 	Sleep( ReSpawnTime );
 	PlaySound( RespawnSound );	
-	Level.Game.PlaySpawnEffect(self);
-	Sleep( 0.3 );
+	Sleep( Level.Game.PlaySpawnEffect(self) );
 	GoToState( 'Pickup' );
 }
 
@@ -646,19 +776,23 @@ State Idle2
 
 defaultproperties
 {
+	 ItemArticle="a"
+	 bToggleSteadyFlash=true
+	 bFirstFrame=true
      bAmbientGlow=True
      bRotatingPickup=True
-     PickupMessage="Snagged an item"
+     PickupMessage="Snagged an item."
      PlayerViewScale=1.000000
      BobDamping=0.960000
      PickupViewScale=1.000000
      ThirdPersonScale=1.000000
      MaxDesireability=0.005000
-     M_Activated=" activated"
-     M_Selected=" selected"
-     M_Deactivated=" deactivated"
+     M_Activated=" activated."
+     M_Selected=" selected."
+     M_Deactivated=" deactivated."
      bIsItemGoal=True
      bTravel=True
+	 bFirstFrame=True
      DrawType=DT_Mesh
      Texture=Texture'Engine.S_Inventory'
      AmbientGlow=255
@@ -669,4 +803,5 @@ defaultproperties
      RotationRate=(Yaw=5000)
      DesiredRotation=(Yaw=30000)
      RemoteRole=ROLE_SimulatedProxy
+	 NetPriority=1.4
 }

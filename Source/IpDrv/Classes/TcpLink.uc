@@ -1,107 +1,90 @@
 //=============================================================================
 // TcpLink: An Internet TCP/IP connection.
 //=============================================================================
-class TcpLink expands Info
-	intrinsic
+class TcpLink extends InternetLink
+	native
 	transient;
 
 //-----------------------------------------------------------------------------
 // Variables.
 
-var const string[80] URL;
-var const byte  IP[4];
-var const int   Port;
-var float       KeepaliveSeconds;
-var const float KeepaliveCounter;
-var float       TimeoutSeconds;
-var const float TimeoutCounter;
-var const byte  TcpInternal[64];
-
-var const int 	MainSocket;			// Socket
-var const int   ConnectSocket;		// Socket
-var const bool  bSocketInitialized;
-var const bool  bSocketBound;
-var const bool  bWSAInitialized;
-
-var const enum ETcpLinkState
+// LinkState is only valid for TcpLink at this time.
+var enum ELinkState
 {
-	TCP_Closed,		// Connection is closed.
-	TCP_Resolving,	// Resolving a URL.
-	TCP_Connecting,	// Connecting.
-	TCP_Listening,	// Listening for connection.
-	TCP_Open,		// Open and connected.
+	STATE_Initialized,		// Sockets is initialized
+	STATE_Ready,			// Port bound, ready for activity
+	STATE_Listening,		// Listening for connections
+	STATE_Connecting,		// Attempting to connect
+	STATE_Connected,		// Open and connected
+	STATE_ListenClosePending,// Socket in process of closing
+	STATE_ConnectClosePending,// Socket in process of closing
+	STATE_ListenClosing,	// Socket in process of closing
+	STATE_ConnectClosing	// Socket in process of closing
 } LinkState;
 
-var enum ETcpMode
-{
-	TMOD_Binary,	// Raw binary data.
-	TMOD_Text,      // Raw text.
-	TMOD_Line,      // Cr-Lf delineated lines of text.
-} LinkMode;
+var IpAddr	  RemoteAddr;	// Contains address of peer connected to from a Listen()
+
+// If AcceptClass is not None, an actor of class AcceptClass will be spawned when an
+// incoming connecting is accepted, leaving the listener open to accept more connections.
+// Accepted() is called only in the child class.  You can use the LostChild() and GainedChild()
+// events to track your children.
+var class<TcpLink> AcceptClass;
+var const Array<byte> SendFIFO; // send fifo
+//-----------------------------------------------------------------------------
+// natives.
+
+// BindPort: Binds a free port or optional port specified in argument one.
+native function int BindPort( optional int Port, optional bool bUseNextAvailable );
+
+// Listen: Listen for connections.  Can handle up to 5 simultaneous connections.
+// Returns false if failed to place socket in listen mode.
+native function bool Listen();
+
+// Open: Open a connection to a foreign host.
+native function bool Open( IpAddr Addr );
+
+// Close: Closes the current connection.   
+native function bool Close();
+
+// IsConnected: Returns true if connected.
+native function bool IsConnected();
+
+// SendText: Sends text string. 
+// Appends a cr/lf if LinkMode=MODE_Line.  Returns number of bytes sent.
+native function int SendText( coerce string Str );
+
+// SendBinary: Send data as a byte array.
+native function int SendBinary( int Count, byte B[255] );
+
+// ReadText: Reads text string.
+// Returns number of bytes read.  
+native function int ReadText( out string Str );
+
+// ReadBinary: Read data as a byte array.
+native function int ReadBinary( int Count, out byte B[255] );
 
 //-----------------------------------------------------------------------------
-// Internal functions.
+// Events.
 
-// Listen for an incoming connection.
-// Can only call when LinkState==TCP_Closed.
-// Returns true if listening successfully, false
-// if port is already in use.
-intrinsic function bool Listen( int InPort );
-
-// Try to connect to a remote host.
-// Can only call when  LinkState==TCP_Closed.
-intrinsic function bool Open( string[80] OpenURL, int InPort );
-
-// Close the connection.
-// On return, LinkState==TCP_Closed.
-intrinsic function Close();
-
-// Send text.
-// If LinkMode==TMOD_TextLines, sends a terminating cr/lf.
-// Otherwise, sends the text without termination.
-intrinsic function int SendText( coerce string[240] Str, int offset );
-
-intrinsic function int ReadText( out string[240] Str, int ReadLen );
-
-// Send raw binary data.
-intrinsic function int SendBinary( int Count, byte B[240] );
-
-// Extract.
-intrinsic function int ReadBinary( int Count, out byte B[240] );
-
-// Returns last error which occured with winsock
-intrinsic function int GetLastError();
-
-// Mangles the given integer by a function, for handshaking purposes
-intrinsic function int Encrypt( int Key );
-
-// Given a string containing an IP address or Domain name, returns 
-// the corresponding IP address (if successful)
-intrinsic function int GetIPByName( coerce string[240] Domain, out string[240] IpAddr );
-
-//-----------------------------------------------------------------------------
-// Event notifications.
-
-// Called when a Listen() is accepted.
+// Accepted: Called during STATE_Listening when a new connection is accepted.
 event Accepted();
 
-// Called when an Open() succeeds.
-event Connected();
+// Opened: Called when socket successfully connects.
+event Opened();
 
-// Called whenever the connection
-// state becomes TCP_Closed except when Close() is called.
+// Closed: Called when Close() completes or the connection is dropped.
 event Closed();
 
-// Called when data is received and LinkMode==TMOD_Binary.
-event ReceivedBinary( int Count );
+// ReceivedText: Called when data is received and connection mode is MODE_Text.
+event ReceivedText( string Text );
 
-// Called when text is received and LinkMode==TMOD_Text.
-event ReceivedText( string[240] S );
+// ReceivedLine: Called when data is received and connection mode is MODE_Line.
+event ReceivedLine( string Line );
 
-// Called when a line of text is received and LinkMode==TMOD_Lines.
-event ReceivedLine( string[240] S );
+// ReceivedBinary: Called when data is received and connection mode is MODE_Binary.
+event ReceivedBinary( int Count, byte B[255] );
 
 defaultproperties
 {
-	bAlwaysTick=true
+     bAlwaysTick=True
 }

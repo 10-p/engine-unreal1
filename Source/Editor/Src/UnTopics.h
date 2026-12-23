@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnTopics.h: Unreal information topics for Unreal/UnrealEd communication
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -17,14 +17,14 @@ class FTopicHandler
 {
 public:
 	// Name of topic handler, set by FTopicTable::Register.
-	char TopicName[NAME_SIZE];
+	TCHAR TopicName[NAME_SIZE];
 
 	// Next topic handler in linked list of global topic list.
 	FTopicHandler* Next;
 
 	// Public functions.
-	virtual void Set (ULevel *Level, const char *Item, const char *Data)=0;
-	virtual void Get (ULevel *Level, const char *Item, FOutputDevice &Out)=0;
+	virtual void Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )=0;
+	virtual void Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )=0;
 };
 
 /*-------------------------------------------------------------------------------
@@ -38,17 +38,17 @@ class EDITOR_API FGlobalTopicTable
 {
 public:
 	// Variables.
-	FTopicHandler *FirstHandler; // Linked list; last entry is NULL.
+	FTopicHandler* FirstHandler;
 
 	// Functions.
-	void	Register(const char *TopicName,FTopicHandler *Handler);
-	void	Init	();
-	void 	Exit	();
-	void	Get		(ULevel *Level, const char *Topic, const char *Item, FOutputDevice &Out);
-	void	Set		(ULevel *Level, const char *Topic, const char *Item, const char *Value);
+	void Register( const TCHAR* TopicName, FTopicHandler* Handler );
+	void Init();
+	void Exit();
+	void Get( ULevel* Level, const TCHAR* Topic, const TCHAR* Item, FOutputDevice& Ar );
+	void Set( ULevel* Level, const TCHAR* Topic, const TCHAR* Item, const TCHAR* Value );
 
 private:
-	FTopicHandler *Find (const char *TopicName);
+	FTopicHandler* Find( const TCHAR* TopicName );
 };
 
 /*-------------------------------------------------------------------------------
@@ -68,9 +68,9 @@ private:
 class HANDLERCLASS : public FTopicHandler \
 { \
 public: \
-	HANDLERCLASS( char *Name ) { GTopics.Register( Name, this ); } \
-	void Get (ULevel *Level, const char *Item, FOutputDevice &Out); \
-	void Set (ULevel *Level, const char *Item, const char *Value); \
+	HANDLERCLASS( TCHAR* Name ) { GTopics.Register( Name, this ); } \
+	void Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar ); \
+	void Set( ULevel* Level, const TCHAR* Item, const TCHAR* Value ); \
 } autoregister##HANDLERCLASS( NAME );
 
 /*-------------------------------------------------------------------------------

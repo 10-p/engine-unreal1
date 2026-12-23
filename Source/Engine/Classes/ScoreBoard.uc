@@ -1,20 +1,19 @@
 //=============================================================================
 // ScoreBoard
 //=============================================================================
-class ScoreBoard expands Actor;
+class ScoreBoard extends Info;
+
+var font RegFont;
+var HUD OwnerHUD;
 
 function ShowScores( canvas Canvas );
-function UpdateScores();
-function UpdateNext(string[20] CurrentName, int offset, PlayerPawn requester);
-function RefreshScores(string[20] NewName, float NewScore, byte newOffset, byte NewNum);
-function QuickRefreshScores(float NewScore, byte newOffset, byte NewNum);
+function ShowMiniScores( Canvas Canvas );
 
 function PreBeginPlay()
 {
-	// don't call parent prebeginplay
 }
 
 defaultproperties
 {
-	bHidden=true
+     bHidden=True
 }

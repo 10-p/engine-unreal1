@@ -1,8 +1,8 @@
 //=============================================================================
 // Player start location.
 //=============================================================================
-class PlayerStart expands NavigationPoint 
-	intrinsic;
+class PlayerStart extends NavigationPoint 
+	native;
 
 #exec Texture Import File=Textures\S_Player.pcx Name=S_Player Mips=Off Flags=2
 
@@ -12,15 +12,23 @@ class PlayerStart expands NavigationPoint
 var() byte TeamNumber;
 var() bool bSinglePlayerStart;
 var() bool bCoopStart;		
+var() bool bEnabled; 
 
+function Trigger( actor Other, pawn EventInstigator )
+{
+	bEnabled = !bEnabled;
+}
 
 function PlayTeleportEffect(actor Incoming, bool bOut)
 {
-	Level.Game.PlayTeleportEffect(Incoming, bOut, Level.Game.IsA('DeathMatchGame'));
+	if ( Level.Game.bDeathMatch && Incoming.IsA('PlayerPawn') )
+		PlayerPawn(Incoming).SetFOVAngle(135);
+	Level.Game.PlayTeleportEffect(Incoming, bOut, Level.Game.bDeathMatch );
 }
 
 defaultproperties
 {
+	 bEnabled=true
      bSinglePlayerStart=True
      bCoopStart=True
      bDirectional=True

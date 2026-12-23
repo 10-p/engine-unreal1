@@ -1,7 +1,6 @@
 /*=============================================================================
-
 	DrawSurf.cpp: World surface drawing functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -54,7 +53,7 @@
 
 #define INDICATOR    0		//  Perspective correction boundary test
 #define MIPINDICATOR 0		//  MIPmap switching indicators...
-#define ALPHAFOG     0		//  Alpha fogging
+#define ALPHAFOG     1		//  Alpha fogging
 
 //#pragma inline_depth(0)	//  DEBUGGING purposes only: prevent any functions from inline expansion. 
 
@@ -174,11 +173,13 @@ struct FTexSetup
 	// Filtered variant: keep U and V as plain 16.16, unpacked.
 	//
 	// The hybrid packing above folds both into Tex.DH ([U int | U frac | V int]) so one register
-	// addresses the texel, but it masks V's fractional bits away (Mask.DH is VSize-1): a sub-texel
-	// V dither added to Tex.DH is a no-op, and bilinear needs V's fraction and the V+1 neighbour.
+	// addresses the texel -- but it masks V's fractional bits away entirely (Mask.DH is VSize-1).
+	// Neither filtering mode can work in that domain: a sub-texel V dither added to Tex.DH is a
+	// no-op, and bilinear needs V's fraction and the V+1 neighbour. So the filtered passes get
+	// their own representation. The setup loop already has plain U and V at every call site.
 	//
 	// CoSetup is unused by the Pentium path (only the MMX walker sets it), so it carries the mip
-	// here: one filtered pass serves every (mip, UBits) combination instead of the 144
+	// here -- that lets one filtered pass serve every (mip, UBits) combination instead of the 144
 	// specialisations the point path generates for compile-time shifts.
 	//
 	void InitTexPentiumFiltered( INT InX, FMipSetup* Mip, DWORD U, DWORD V )
@@ -372,15 +373,15 @@ static BYTE         Shade[ LIGHTSHADES * 256 ];
 //
 // Fog maps for the portable (non-MMX) path.
 //
-// The MMX kernels interleave fog into Photon[] (light at [ebp+0], fog at [ebp+8], ebp += 16, which
-// is why Photon[] is sized *2). The C path keeps fog in its own array, so the non-fog case pays
-// nothing.
+// The MMX kernels carried fog interleaved into Photon[] (light at [ebp+0], fog at [ebp+8],
+// ebp += 16 -- which is why Photon[] is sized *2).  The C path keeps Photon[] as it was and puts
+// fog in its own array, so the non-fog case stays byte-identical and pays nothing.
 //
 // FogPhoton holds a fog *byte* per channel, 0..255, packed in the same byte lanes the light uses
-// (see the FMMX union: SB1,SG1,SR1). It is not reduced to the light's 7-bit range: attenuation is
-// (127 - fogbyte)/127, so the fog map's full scale is byte 127 and halving it would lose half the
-// resolution and double the apparent density.
-// It is colour-depth independent; FogShade[] converts it to display units and is rebuilt per depth
+// (see the FMMX union: SB1,SG1,SR1).  Deliberately not reduced to the light's 7-bit range: the
+// original's attenuation is (127 - fogbyte)/127, so the fog map's full scale is byte 127 and
+// halving it would throw away half the resolution and double the apparent density.
+// It is colour-depth independent -- FogShade[] converts to display units and is rebuilt per depth
 // alongside Shade[].
 static DWORD        FogPhoton[ MaximumXScreenSize ];
 static BYTE         FogShade[ 3 * 256 ];
@@ -397,7 +398,7 @@ static DWORD        FogModMaxR;                  // ... red again, in the modula
 #define FOG_R(X)  ((FogPhoton[X] >> 16) & 0xff )
 
 // Fog byte at which the surface is fully fogged (MMX14Bits 0x3F80 == 127<<7 vs a fog sample of
-// fogbyte<<7). Beyond this the light is extinguished.
+// fogbyte<<7). Beyond this the light is simply extinguished.
 #define FOGFULLSCALE 127
 
 
@@ -419,9 +420,9 @@ void USoftwareRenderDevice::InitMMXFlashes( FLOAT Brightness, INT ColorBytes, DW
 	
 	// Note: Blue and Red swapped to conform to MMX/32-bit mode color 'endian'.
 
-	DWORD FR = appRound( ( Scale * FlashScale.B ));
-	DWORD FG = appRound( ( Scale * FlashScale.G ));
-	DWORD FB = appRound( ( Scale * FlashScale.R ));
+	DWORD FR = appRound( ( Scale * FlashScale.Z ));
+	DWORD FG = appRound( ( Scale * FlashScale.Y ));
+	DWORD FB = appRound( ( Scale * FlashScale.X ));
 
 	MMXFlashCompress.R = Clamp( FR ,(DWORD)0x0, (DWORD)0x7FFF);
 	MMXFlashCompress.G = Clamp( FG ,(DWORD)0x0, (DWORD)0x7FFF);
@@ -431,17 +432,17 @@ void USoftwareRenderDevice::InitMMXFlashes( FLOAT Brightness, INT ColorBytes, DW
 	// FlashFog   = screen fogging: 0=none, 255=fullly saturated fog.
 
 	// 8-bit values -> 13-bit values.
-	MMXFlashOffset13.R = ((DWORD)FlashFog.B << 4);
-	MMXFlashOffset13.G = ((DWORD)FlashFog.G << 4);
-	MMXFlashOffset13.B = ((DWORD)FlashFog.R << 4);
+	MMXFlashOffset13.R = ((DWORD)FlashFog.Z << 4);
+	MMXFlashOffset13.G = ((DWORD)FlashFog.Y << 4);
+	MMXFlashOffset13.B = ((DWORD)FlashFog.X << 4);
 	MMXFlashOffset13.A = 0;
 
 	// Unlit light level.	Affected by flashcompress also.
 	FLOAT UnlitLight = (Brightness + 0.5f) * (FLOAT)(UNLITLEVEL << 7) / (FLOAT)(0x80);
 
-	UnlitMMXValue.R = Clamp( appRound(UnlitLight * FlashScale.R) ,0,0x7FFF);
-	UnlitMMXValue.G = Clamp( appRound(UnlitLight * FlashScale.G) ,0,0x7FFF);
-	UnlitMMXValue.B = Clamp( appRound(UnlitLight * FlashScale.B) ,0,0x7FFF);
+	UnlitMMXValue.R = Clamp( appRound(UnlitLight * FlashScale.X) ,0,0x7FFF);
+	UnlitMMXValue.G = Clamp( appRound(UnlitLight * FlashScale.Y) ,0,0x7FFF);
+	UnlitMMXValue.B = Clamp( appRound(UnlitLight * FlashScale.Z) ,0,0x7FFF);
 	UnlitMMXValue.A = 0;
 
 	unguardSlow;
@@ -479,20 +480,20 @@ void USoftwareRenderDevice::InitColorTables( FLOAT Brightness, INT ColorBytes, D
 	//
 	
 	// Not doubled for the 7-bit light index: LightPentium masks its result to 0x7f7f7f, so Shade[]'s
-	// light axis is 0..127 where the MMX multiply sees 0..255, and this path runs at half the MMX
-	// slope. Doubling Scale matches the MMX kernel but inherits its hard saturation.
+	// Light axis is 0..127 where the MMX path multiplies 0..255. Doubling would match the MMX kernel's
+	// hard saturation, which moves the picture away from the hardware renderers'.
 	FLOAT Scale = (0.50f + Brightness) * 8.0 / (128.0 * 128.0);
 
 	DWORD UnlitValue = Clamp( appRound( (FLOAT)UNLITLEVEL * (0.50f + Brightness) ),0,127);
 	UnlitPentiumValue = UnlitValue + (UnlitValue << 8) + (UnlitValue <<16) + (UnlitValue << 24);
 
-	int FogR  = appRound( FlashFog.R * (double)( 1<<20 ) );  // 1<<20  
-	int FogG  = appRound( FlashFog.G * (double)( 1<<20 ) );
-	int FogB  = appRound( FlashFog.B * (double)( 1<<20 ) );
+	int FogR  = appRound( FlashFog.X * (double)( 1<<20 ) );  // 1<<20  
+	int FogG  = appRound( FlashFog.Y * (double)( 1<<20 ) );
+	int FogB  = appRound( FlashFog.Z * (double)( 1<<20 ) );
 
-	int D_ScaleR = appRound( Scale * FlashScale.R * (double)(1 << 20));
-	int D_ScaleG = appRound( Scale * FlashScale.G * (double)(1 << 20));
-	int D_ScaleB = appRound( Scale * FlashScale.B * (double)(1 << 20));
+	int D_ScaleR = appRound( Scale * FlashScale.X * (double)(1 << 20));
+	int D_ScaleG = appRound( Scale * FlashScale.Y * (double)(1 << 20));
+	int D_ScaleB = appRound( Scale * FlashScale.Z * (double)(1 << 20));
 
 	int ScaleR = 0;
 	int ScaleG = 0;
@@ -543,21 +544,22 @@ void USoftwareRenderDevice::InitColorTables( FLOAT Brightness, INT ColorBytes, D
 	//
 	// Fog map contribution.
 	//
-	// Calibrated against the MMX kernels (SampleFogLight, MMX32FogRender8) with tools/asmport/oracle:
+	// Matches the original MMX kernel (SampleFogLight, MMX32FogRender8):
 	//
-	//   * the additive term is linear in the fog byte:  fogAdd = (fogbyte * FlashCompress) >> 13
-	//     (the fog sample is fogbyte<<7, pmulhw drops 16, psraw FinalShift drops 4 more).
+	//   * the additive term is LINEAR in the fog byte:  fogAdd = (fogbyte * FlashCompress) >> 13
+	//     (the fog sample is fogbyte<<7, pmulhw drops 16, psraw FinalShift drops 4 more)
+	//     reaching ~225 of 255 at full density -- not 255.
 	//   * full density is fog byte 127, not 255 (MMX14Bits is 0x3F80 == 127<<7 and the bilinear
 	//     sample is fogbyte<<7), which is why FogAttenuate divides by FOGFULLSCALE.
 	//
-	// FlashCompress is the same quantity Shade[] folds in as D_Scale*, so brightness and screen
-	// flash track automatically. The FlashFog bias is not included: Shade[] bakes it into every
-	// entry, and adding it again would tint the screen whenever a fog zone is in view.
+	// FlashCompress is the same quantity Shade[] already folds in as D_Scale*, so brightness and
+	// screen flash track automatically. The FlashFog bias is not included: Shade[] bakes it into
+	// every entry, and adding it again would tint the screen whenever a fog zone is in view.
 	//
 	DOUBLE FogScale = (0.50f + Brightness) * (DOUBLE)(0x3FFF) / (DOUBLE)(0x80);
-	INT FogCompressR = Clamp( appRound( FogScale * FlashScale.R ), 0, 0x7FFF );
-	INT FogCompressG = Clamp( appRound( FogScale * FlashScale.G ), 0, 0x7FFF );
-	INT FogCompressB = Clamp( appRound( FogScale * FlashScale.B ), 0, 0x7FFF );
+	INT FogCompressR = Clamp( appRound( FogScale * FlashScale.X ), 0, 0x7FFF );
+	INT FogCompressG = Clamp( appRound( FogScale * FlashScale.Y ), 0, 0x7FFF );
+	INT FogCompressB = Clamp( appRound( FogScale * FlashScale.Z ), 0, 0x7FFF );
 
 	INT RedFieldShift;
 	if( ColorBytes == 4 )
@@ -631,11 +633,10 @@ static void SetupOverSampling()
 	QWORD Tmp[4];
 	for (int ubits = 0; ubits < 12; ubits++)
 	{
-		int j, i;
-		for( i=0; i<4; i++ )
+		for( int j,i=0; i<4; i++ )
 			Tmp[i] = ((QWORD)KernelDV[i] << (32-4)) + ((QWORD)KernelDU[i] << (64-4-ubits));
 
-		for( i=0,j=3; i<4; j=i++ )
+		for( INT i=0,j=3; i<4; j=i++ )
 			LightOSTable[ubits][i] = Tmp[i] - Tmp[j];	
 	}
 	unguardSlow;
@@ -715,8 +716,8 @@ static inline void InitBilinearKernel(INT UBits, INT iMip)
 	// The four above are in the MMX coordinate domain, which the Pentium hybrid packing cannot
 	// express (it masks V's fraction away). In 16.16 texel units one texel is 1<<16, so a step of
 	// 1/16 texel is 1<<12; iMip scales it so the dither stays a constant fraction of a texel as
-	// mips change. Indexed (X&1) | ((Y&1)<<1) over {A0,A1,B0,B1}, matching the MMX kernels'
-	// `test esi,1` within a scanline and their A/B kernel choice between scanlines.
+	// mips change. Indexed (X&1) | ((Y&1)<<1) over {A0,A1,B0,B1}, matching the original's
+	// `test esi,1` within a scanline and its A/B kernel choice between them.
 	//
 	KnightU[0] = A_U << (12 + iMip);  KnightV[0] = A_V << (12 + iMip);
 	KnightU[1] = B_U << (12 + iMip);  KnightV[1] = B_V << (12 + iMip);
@@ -753,15 +754,14 @@ void USoftwareRenderDevice::InitDrawSurf()
 
 	// Divide table.
 	DivTable[0]=0.0;
-	INT i;
-	for(i=1; i<ARRAY_COUNT(DivTable); i++ )
+	for(INT i=1; i<ARRAY_COUNT(DivTable); i++ )
 		DivTable[i] = FixedMult/i;  // 65536/i.....
 
 	// Mipmap depth lookup table.
-	for( i=0; i<512; i++ )
+	for( INT i=0; i<512; i++ )
 		MipTbl[i] = &Mips[Clamp( i - 0x85, 0, (INT)ARRAY_COUNT(Mips)-1 )];
 
-	for (i = 0; i<16; i++)
+	for (INT i = 0; i<16; i++)
 	{ 
 		DWORD Factor;
 		if (i<2) Factor = 0.0; 
@@ -898,8 +898,8 @@ static inline DWORD LightPentium( FMMX Lit )
 			[	((D.DH                 ) >> (32-LightUBits))
 			+	((D.DH&LightMip.Mask.DL) << (   LightUBits)) ];
 
-	// The +0x010101 is a round-to-nearest bias on each tap pair, as in the assembly below
-	// (`lea eax,[eax+esp+0x010101]`).
+	// The +0x010101 is the round-to-nearest bias on each tap pair that the assembly below applies
+	// (`lea eax,[eax+esp+0x010101]`); with it the two paths are bit-identical.
 	return  ((((L1+0x010101)&0xfefefe)+((L2+0x010101)&0xfefefe))/4) & 0x7f7f7f;
 
 #else
@@ -1092,10 +1092,11 @@ static FTexSetup* LightPassPentium( FTexSetup* Setup )
 //
 // 4X oversampled fog pass.
 //
-// Same sampling as LightPentium with a different base pointer: FLightManager builds the fog map and
-// the light map from the same Index->UClamp/VClamp/Pan/UScale, so they share dimensions and pan and
-// one coordinate walk serves both. The MMX SampleFogLight likewise runs its bilinear block twice,
-// the second time with LightMip.FogData.
+// Identical sampling to LightPentium, only the base pointer differs.  That is not a coincidence:
+// FLightManager builds the fog map and the light map from the same Index->UClamp/VClamp/Pan/UScale
+// (UnLight.cpp SetupVolumetrics vs the LightMip setup below it), so they always share dimensions
+// and pan and one coordinate walk serves both.  The MMX kernel exploited the same fact -- its
+// SampleFogLight is literally the bilinear block run twice with LightMip.FogData swapped in.
 //
 static inline DWORD FogPentium( FMMX Lit )
 {
@@ -1124,7 +1125,7 @@ static inline DWORD FogPentium( FMMX Lit )
 
 	// Average the 4 taps per channel, keeping the full byte range. LightPentium masks its result
 	// down to 7 bits because Shade[]'s light axis is 0..127; fog has no such axis and its full
-	// scale is byte 127 (FOGFULLSCALE), so halving it here would double the apparent density.
+	// scale is byte 127 (see FOGFULLSCALE), so halving it here would double the apparent density.
 	DWORD B0 = (( T0      & 0xff) + ( T1      & 0xff) + ( T2      & 0xff) + ( T3      & 0xff)) >> 2;
 	DWORD G0 = (((T0>> 8) & 0xff) + ((T1>> 8) & 0xff) + ((T2>> 8) & 0xff) + ((T3>> 8) & 0xff)) >> 2;
 	DWORD R0 = (((T0>>16) & 0xff) + ((T1>>16) & 0xff) + ((T2>>16) & 0xff) + ((T3>>16) & 0xff)) >> 2;
@@ -1134,12 +1135,12 @@ static inline DWORD FogPentium( FMMX Lit )
 
 
 //
-// Fog is an alpha blend, not only an additive haze: like SampleFogLight, which multiplies the
-// light by (MMX14Bits - fog) before storing it, this attenuates the light, and the fog colour is
-// added separately. Without it bright surfaces would punch through dense fog.
+// Fog is an alpha blend, not just an additive haze: SampleFogLight multiplied the light by
+// (MMX14Bits - fog) before storing it and emitted the fog colour separately.  Skipping the
+// attenuation would leave bright surfaces punching through dense fog.
 //
 // MMX14Bits is 0x3F80 == 127<<7 and the bilinear fog sample is fogbyte<<7, so the factor is
-// (127 - fogbyte)/127: full density is fog byte 127.
+// (127 - fogbyte)/127: full density is fog byte 127, as in the original kernel.
 //
 static inline DWORD FogAttenuate( DWORD Light, DWORD Fog )
 {
@@ -1157,19 +1158,24 @@ static inline DWORD FogAttenuate( DWORD Light, DWORD Fog )
 //
 // Halve the sum of two fog samples without letting a channel carry into its neighbour.
 //
+// (A&B) + (((A^B)>>1) & 0x7f7f7f) is the exact carry-free byte average: the shared bits plus half the
+// differing bits. Masking before the add would be carry-safe but one short whenever both are odd
+// (vertical dark streaks). The light path above keeps the cheaper ((A+B)&0xfefefe)>>1 form because
+// LightPentium has already clamped its samples to 7 bits.
+//
 static inline DWORD FogAvg( DWORD A, DWORD B )
 {
-	return ((A & 0xfefefe) + (B & 0xfefefe)) >> 1;
+	return (A & B) + ((((A ^ B) & 0xfefefe) >> 1));
 }
 
 
 //
 // Lighting pass with volumetric fog.
 //
-// Structurally identical to LightPassPentium above (same walker, same 8- and 4-pixel subdivision,
-// same smearing), carrying fog alongside the light. Attenuation happens at sample time, before the
-// smear, as in the MMX path, which stores attenuated samples and lets the render kernel
-// interpolate between them.
+// Structurally identical to LightPassPentium above -- same walker, same 8- and 4-pixel
+// subdivision, same smearing -- carrying fog alongside the light.  Attenuation happens at sample
+// time (before the smear), matching the MMX path, which stored already-attenuated samples and let
+// the render kernel interpolate between them.
 //
 static FTexSetup* LightPassPentiumFog( FTexSetup* Setup )
 {
@@ -1197,9 +1203,9 @@ static FTexSetup* LightPassPentiumFog( FTexSetup* Setup )
 			Photon[X+2].DL = Photon[X+3].DL       = ((D12 +     RGB) & 0xfefefe) >> 1;
 			Photon[X+6].DL = Photon[X+7].DL       = ((D12 + NextRGB) & 0xfefefe) >> 1;
 
-			// Carry-safe halving: FogPhoton carries full 0..255 bytes, so the operands are masked
-			// before the add. The light lines above can use the cheaper form because LightPentium
-			// clamps them to 7 bits.
+			// Carry-safe halving: FogPhoton carries full 0..255 bytes, so the operands must be
+			// masked before the add. The light lines above can use the cheaper form only because
+			// LightPentium already clamped them to 7 bits.
 			DWORD F12                             = FogAvg( FogRGB, NextFog );
 			FogPhoton[X+4] = FogPhoton[X+5]       = F12;
 			FogPhoton[X+2] = FogPhoton[X+3]       = FogAvg( F12, FogRGB );
@@ -1210,7 +1216,7 @@ static FTexSetup* LightPassPentiumFog( FTexSetup* Setup )
 			X += 8;
 		}
 
-		if (Setup->X) // is this not the end of a span?
+		if (Setup->X) // is this NOT end of a span ?
 		{
 			if( X < NX )
 			{
@@ -1365,16 +1371,16 @@ static FTexSetup* LightPassPentiumFog( FTexSetup* Setup )
 	Filtered texture passes.
 -----------------------------------------------------------------------------*/
 //
-// Two modes, both writing the same Photon[X].DH the point pass does, so every merge pass and all
-// three colour depths work unchanged. Filtering is orthogonal to depth.
+// Two modes, both writing the same Photon[X].DH the point pass does -- so every merge pass and
+// all three colour depths keep working unchanged. Filtering is orthogonal to depth.
 //
-//   TEXTUREFILTER_DITHER   the MMX kernels' 2x2 knight's-move coordinate dither, which is UE1's
-//                          texture smoothing: it jitters the sample position per pixel on a 2x2
-//                          screen grid and fetches one texel, which costs an add and breaks up
-//                          magnified texels. Offsets and the (X&1)|((Y&1)<<1) selection are those
-//                          of MMX32Render8A/B.
-//   TEXTUREFILTER_BILINEAR bilinear: 4 taps and a blend, which the MMX kernels do not do at any
-//                          bit depth; it is what a magnified texture wants and is cheap in C.
+//   TEXTUREFILTER_DITHER   the original's 2x2 knight's-move coordinate dither. UE1's "texture
+//                          smoothing" was never bilinear filtering: it jitters the sample position
+//                          per pixel on a 2x2 screen grid and fetches one texel, which costs an
+//                          add and breaks up magnified texels for free. Offsets and the
+//                          (X&1)|((Y&1)<<1) selection are the originals (MMX32Render8A/B).
+//   TEXTUREFILTER_BILINEAR true bilinear: 4 taps and a blend. Not in the original at any bit
+//                          depth; it is what a magnified texture wants, and cheap enough in C.
 //
 
 //
@@ -1406,9 +1412,8 @@ static FTexSetup* TexturePassFiltered( FTexSetup* Setup )
 	// fall straight out without storing either.
 	const INT   Shift = 32 - Mip->LVShift;        // 16 + iMip: U/V >> Shift == integer texel
 	const INT   UBits = Mip->LVShift - Mip->HUShift;
-	// Derive the U wrap mask from UBits, not from Mip->USize: none of the three setup branches
-	// assigns FMipSetup::USize, so it stays zero and USize-1 would not wrap at all, reading past the
-	// texture. (LightMip.USize is a different struct and is assigned.)
+	// Derive the U wrap mask from UBits, not from Mip->USize: no setup branch assigns
+	// FMipSetup::USize (LightMip.USize, a different struct, is assigned).
 	const DWORD UMask = (1u << UBits) - 1;
 	const DWORD VMask = Mip->Mask.DH;             // VSize-1
 	BYTE* const Data  = Mip->Data.PtrBYTE;
@@ -2573,14 +2578,17 @@ static void MergeNone( INT Y, INT X, INT InnerX )
 	Blitting pass, volumetric fog variants.
 -----------------------------------------------------------------------------*/
 //
-// Fog twins of the merge passes above. Like the MMX render kernels, they add the per-pixel fog
-// colour to the final value for every blend mode, including modulated, where the add lands on the
-// modulation result rather than on the multiplier (as in MMX32FogModulatedRender8).
+// Fog twins of the merge passes above.  The MMX render kernels added the per-pixel fog colour to
+// the final value for *every* blend mode -- including modulated, where the add lands on the
+// modulation result rather than on the multiplier (MMX32FogModulatedRender8).  These reproduce
+// that.
 //
-// The multiplicative half of fog is already done: LightPassPentiumFog attenuates the light by
-// (127 - fog) before it reaches Photon[], so what is left here is the additive term and a clamp.
+// The multiplicative half of fog is already done by then: LightPassPentiumFog attenuated the light
+// by (127 - fog) before it ever reached Photon[].  So all that is left here is the additive term
+// and a clamp.
 //
-// The non-fog functions above stay separate, so a surface without a fog map pays nothing for fog.
+// The non-fog functions above are separate on purpose: fog costs nothing when a surface has no
+// fog map.
 //
 
 static inline DWORD FogAdd( DWORD V, DWORD F, DWORD Max )
@@ -21066,7 +21074,7 @@ inline void USoftwareRenderDevice::RenderSurfSpansMMX16(FRainbowPtr& DestPtr, FS
 void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet )
 //void USoftwareRenderDevice::DrawPolyV( FSceneFrame* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet )
 {
-	guardSlow(USoftwareRenderDevice::DrawComplexSurface);
+	guard(USoftwareRenderDevice::DrawComplexSurface);
 	FMemMark Mark(GMem);
 
 
@@ -21140,14 +21148,14 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 
 			TextureSmooth = ( (LowResTextureSmooth && (Frame->X<=400)) ||  (HighResTextureSmooth && (Frame->X>400)) );
 
-			// TextureSmooth is the on/off gate; BilinearFiltering only picks which of the two
-			// filtered modes to use, so there is no "filtering on, but point" setting.
+			// Smoothing stays the on/off gate it always was; BilinearFiltering only picks which of
+			// the two filtered modes to use, so there is no way to ask for "filtering on, but point".
 			TexFilterMode = TextureSmooth
 								? ( BilinearFiltering ? TEXTUREFILTER_BILINEAR : TEXTUREFILTER_DITHER )
 								: TEXTUREFILTER_POINT;
 
 			if
-			(	Viewport->Client->Brightness != SavedBrightness
+			(	Viewport->GetOuterUClient()->Brightness != SavedBrightness
 			||	Viewport->ColorBytes	     != SavedColorBytes
 			||	SavedScale				     != FlashScale		// Float compares....
 			||	SavedFog				     != FlashFog
@@ -21166,17 +21174,17 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 
 				if (GIsMMX)
 				{
-					InitMMXFlashes ( Viewport->Client->Brightness, Viewport->ColorBytes, Viewport->Caps);
+					InitMMXFlashes ( Viewport->GetOuterUClient()->Brightness, Viewport->ColorBytes, Viewport->Caps);
 				}
 				else
 				{
-					InitColorTables( Viewport->Client->Brightness, Viewport->ColorBytes, Viewport->Caps);
+					InitColorTables( Viewport->GetOuterUClient()->Brightness, Viewport->ColorBytes, Viewport->Caps);
 				}
 
 				SavedFog		= FlashFog;
 				SavedScale		= FlashScale;
 				SavedColorBytes = Viewport->ColorBytes;
-				SavedBrightness = Viewport->Client->Brightness;
+				SavedBrightness = Viewport->GetOuterUClient()->Brightness;
 				SavedCaps       = Viewport->Caps;
 				SavedRenderMode = RenderMode;
 			}
@@ -21265,13 +21273,13 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 			//
 			// Volumetric fog: swap in the fog twin of whatever the ladder above picked.
 			//
-			// Done as a post-pass rather than by threading a fog flag through that deeply nested
-			// selection: the mapping is in one place, and a surface with no fog map keeps the pass
-			// the ladder picked.
+			// Done as a post-pass rather than by threading a fog flag through that (already deeply
+			// nested) selection: the mapping is visible in one place, and a surface with no fog map
+			// provably takes the exact same path it always did.
 			//
-			// Fog needs a lightmap to ride on: LightPassPentiumFog fills FogPhoton[] and runs only
-			// when there is one. The MMX dispatcher has the same restriction (its unlit branch is
-			// tagged "todo: also unlit fogged cases").
+			// Fog needs a lightmap to ride on -- LightPassPentiumFog is what fills FogPhoton[], and
+			// it only runs when there is one.  The MMX dispatcher had the same restriction (its
+			// unlit branch is tagged "todo: also unlit fogged cases"), so this is not a regression.
 			//
 			if( Surface.FogMap && Surface.LightMap )
 			{
@@ -21321,7 +21329,7 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 		static DWORD LastTextureID = 0; 
 		
 		// Create an ID that uniquely specifies certain texture dimensions including number of mipmaps.
-		FMipmap* FirstMip = Surface.Texture->Mips[0];
+		FMipmapBase* FirstMip = Surface.Texture->Mips[0];
 		DWORD ThisTextureID = (FirstMip->UBits) + ((FirstMip->VBits)<<8) + ((Surface.Texture->NumMips)<<16);
 
 		// Number of mips not really an issue ? ie just don't 'mip' when such a texture
@@ -21345,7 +21353,7 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 				for( int i=0; i<ARRAY_COUNT(Mips); i++ )
 				{
 					INT iMip            = Min(i,Surface.Texture->NumMips-1);
-					FMipmap& Src		= *Surface.Texture->Mips[iMip];
+					FMipmapBase& Src	= *Surface.Texture->Mips[iMip];
 					Mips[i].Data		= Src.DataPtr;
 					Mips[i].TexURotate  = 32 - iMip + (FixedBits - 12) - Src.UBits;	// 16:16 -> 12:Vshift:fractional
 					Mips[i].TexVRotate  = 32 - iMip + (FixedBits - 12);				// TexU/V rotate the data to the LEFT.
@@ -21359,7 +21367,7 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 				for( int i=0; i<ARRAY_COUNT(Mips); i++ )
 				{					
 					INT iMip            = Min(i,Surface.Texture->NumMips-1);
-					FMipmap& Src		= *Surface.Texture->Mips[iMip];
+					FMipmapBase& Src	= *Surface.Texture->Mips[iMip];
 					Mips[i].Data		= Src.DataPtr;
 					Mips[i].Mask.DH		= Src.VSize-1;
 					Mips[i].RMask.DH	= ~Mips[i].Mask.DH;
@@ -21384,7 +21392,7 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 				for( int i=0; i<ARRAY_COUNT(Mips); i++ )
 				{
 					INT iMip            = Min(i,Surface.Texture->NumMips-1);
-					FMipmap& Src		= *Surface.Texture->Mips[iMip];
+					FMipmapBase& Src	= *Surface.Texture->Mips[iMip];
 					Mips[i].Data		= Src.DataPtr;
 				}
 			}
@@ -21443,8 +21451,7 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 			LightUF	= UScaleFixedMult * ( Surface.LightMap->Pan.X - Surface.Texture->Pan.X );
 			LightVF	= VScaleFixedMult * ( Surface.LightMap->Pan.Y - Surface.Texture->Pan.Y ); 
 
-			FMipmap& SrcMip			= *Surface.LightMap->Mips[0];
-			DWORD* LightMap			= (DWORD*)Surface.LightMap->Mips[0]->DataPtr;
+			FMipmapBase& SrcMip		= *Surface.LightMap->Mips[0];
 			LightMip.Data.PtrVOID	= SrcMip.DataPtr;		
 
 			// Initialize LIGHT Mip setup for MMX
@@ -21678,8 +21685,8 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 						INT XSize    = EndX-X;
 						NUMSIZE XF1  = X;
 
-						#if DO_SLOW_GUARD
-						if (XSize == 0) appErrorf("0-size span detected."); //#debug
+						#if DO_GUARD_SLOW
+						if (XSize == 0) appErrorf(TEXT("0-size span detected.")); //#debug
 						#endif
 
 						NUMSIZE TexZ  = Inc.XAxis.Z * XF1 - Inc.Origin.Z;
@@ -21972,8 +21979,8 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 						INT XSize    = EndX-X;
 						NUMSIZE XF1  = X;
 
-						#if DO_SLOW_GUARD
-						if (XSize == 0) appErrorf("0-size span detected."); //#debug
+						#if DO_GUARD_SLOW
+						if (XSize == 0) appErrorf(TEXT("0-size span detected.")); //#debug
 						#endif
 
 						NUMSIZE TexZ  = Inc.XAxis.Z * XF1 - Inc.Origin.Z;
@@ -22189,8 +22196,8 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 				
 				for( INT YR = TaskStartY;  YR < TaskEndY; YR++ )
 				{
-					// Scanline parity selects the A or B half of the knight kernel, as the MMX
-					// dispatcher does with `if (YR & 1) ...Render8A(); else ...Render8B();`.
+					// Scanline parity selects the A or B half of the knight kernel -- the MMX
+					// dispatcher did the same with `if (YR & 1) ...Render8A(); else ...Render8B();`.
 					KnightRow = (YR & 1) << 1;
 					for( FSpan* Span=Facet.Span->Index[YR-Facet.Span->StartY]; Span; Span=Span->Next )
 					{
@@ -22278,7 +22285,7 @@ void USoftwareRenderDevice::DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo&
 	}
 
 	Mark.Pop();
-	unguardSlow;
+	unguard;
 }
 
 /*-----------------------------------------------------------------------------

@@ -1,10 +1,11 @@
 // ===================================================================
-//  WaterTexture: Expands WaveTexture. Simple phongish water surface.
+//  WaterTexture: Simple phongish water surface.
 //  This is a built-in Unreal class and it shouldn't be modified.
 // ===================================================================
 
-class IceTexture expands FractalTexture
-    intrinsic;
+class IceTexture extends FractalTexture
+    native
+	noexport;
 
 
 // Ice movement definitions.

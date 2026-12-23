@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnCon.cpp: Implementation of UConsole class
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #include "EnginePrivate.h"
@@ -28,7 +28,7 @@ UConsole::UConsole()
 void UConsole::_Init( UViewport* InViewport )
 {
 	guard(UConsole::_Init);
-	check(sizeof(UConsole)==UConsole::StaticClass->GetPropertiesSize());
+	VERIFY_CLASS_SIZE(UConsole);
 
 	// Set properties.
 	Viewport		= InViewport;
@@ -39,10 +39,10 @@ void UConsole::_Init( UViewport* InViewport )
 	InitExecution();
 
 	// Start console log.
-	Logf(LocalizeGeneral("Engine","Core"));
-	Logf(LocalizeGeneral("Copyright","Core"));
-	Logf(" ");
-	Logf(" ");
+	Logf(LocalizeGeneral("Engine",TEXT("Core")));
+	Logf(LocalizeGeneral("Copyright",TEXT("Core")));
+	Logf(TEXT(" "));
+	Logf(TEXT(" "));
 
 	unguard;
 }
@@ -55,29 +55,47 @@ void UConsole::_Init( UViewport* InViewport )
 // Print a message on the playing screen.
 // Time = time to keep message going, or 0=until next message arrives, in 60ths sec
 //
-void UConsole::WriteBinary( const void* Data, INT Length, EName ThisType )
+void UConsole::Serialize( const TCHAR* Data, EName ThisType )
 {
-	guard(UConsole::WriteBinary);
-	eventMessage( (const char*)Data, ThisType );
+	guard(UConsole::Serialize);
+	eventMessage( 0, Data, 0, ThisType );
 	unguard;
 }
 
-void UConsole::execConsoleCommand( FFrame& Stack, BYTE*& Result )
+void UConsole::execConsoleCommand( FFrame& Stack, RESULT_DECL )
 {
-	guardSlow(UConsole::execLog);
+	guardSlow(UConsole::execConsoleCommand);
 
-	P_GET_STRING(S);
+	P_GET_STR(S);
 	P_FINISH;
 
-	*(DWORD*)Result = Viewport->Exec( S, this );
+	*(DWORD*)Result = Viewport->Exec( *S, *this );
 
 	unguardexecSlow;
 }
-AUTOREGISTER_INTRINSIC( UConsole, INDEX_NONE, execConsoleCommand );
+IMPLEMENT_FUNCTION( UConsole, INDEX_NONE, execConsoleCommand );
+
+void UConsole::execSaveTimeDemo( FFrame& Stack, RESULT_DECL )
+{
+	guard(UConsole::execSaveTimeDemo);
+	P_GET_STR(S);
+	P_FINISH;
+	appSaveStringToFile( S, TEXT("fps.txt"), GFileManager );
+	unguardexec;
+}
+IMPLEMENT_FUNCTION( UConsole, INDEX_NONE, execSaveTimeDemo );
 
 /*------------------------------------------------------------------------------
 	Rendering.
 ------------------------------------------------------------------------------*/
+
+UBOOL UConsole::GetDrawWorld()
+{
+	guard(UConsole::GetDrawWorld);
+
+	return !bNoDrawWorld;
+	unguard;
+}
 
 //
 // Called before rendering the world view.  Here, the
@@ -105,23 +123,24 @@ void UConsole::PreRender( FSceneNode* Frame )
 	if( ConsolePos > 0.0 )
 	{
 		// Show console.
-		ConsoleLines = Min(ConsolePos * (FLOAT)Frame->Y, (FLOAT)Frame->Y);
-		Frame->Y -= ConsoleLines;
+		ConsoleLines = (INT) Min(ConsolePos * (FLOAT)Frame->Y, (FLOAT)Frame->Y);
 	}
+
 	if( BorderSize>=2 )
 	{
 		// Encroach on screen area.
 		FLOAT Fraction = (FLOAT)(BorderSize-1) / (FLOAT)(MAX_BORDER-1);
 
 		BorderLines = (int)Min((FLOAT)Frame->Y * 0.25f * Fraction,(FLOAT)Frame->Y);
-		BorderLines = ::Max(0,BorderLines - ConsoleLines);
+		BorderLines = ::Max<INT>(0,BorderLines);
 		Frame->Y -= 2 * BorderLines;
 
 		BorderPixels = (int)Min((FLOAT)Frame->X * 0.25f * Fraction,(FLOAT)Frame->X) & ~3;
 		Frame->X -= 2 * BorderPixels;
 	}
+
 	Frame->XB += BorderPixels;
-	Frame->YB += ConsoleLines + BorderLines;
+	Frame->YB += BorderLines;
 	Frame->ComputeRenderSize();
 
 	unguard;
@@ -135,123 +154,11 @@ void UConsole::PreRender( FSceneNode* Frame )
 void UConsole::PostRender( FSceneNode* Frame )
 {
 	guard(UConsole::PostRender);
-	check(Viewport->Client->Engine->Client);
+	
 	*Frame = SavedFrame;
+	FrameX = Frame->X;
+	FrameY = Frame->Y;
 
-	// Big status message.
-	UFont* LargeFont = Viewport->Canvas->LargeFont;
-	char BigMessage[256]="";
-	if( Viewport->Actor->bShowMenu )
-		appStrcpy( BigMessage, "" );		
-	else if( Viewport->Actor->Level->LevelAction==LEVACT_Loading )
-		appStrcpy( BigMessage, LocalizeProgress("Loading") );
-	else if( Viewport->Actor->Level->LevelAction==LEVACT_Saving )
-		appStrcpy( BigMessage, LocalizeProgress("Saving") );
-	else if( Viewport->Actor->Level->LevelAction==LEVACT_Connecting )
-		appStrcpy( BigMessage, LocalizeProgress("Connecting") );
-	else if( Viewport->Actor->Level->Pauser[0] )
-	{
-		LargeFont = Viewport->Canvas->MedFont;
-		appSprintf( BigMessage, LocalizeProgress("Paused"), Viewport->Actor->Level->Pauser );
-	}
-	if( BigMessage[0] )
-	{
-		appStrupr( BigMessage );
-		INT XL, YL;
-		Viewport->Canvas->StrLen( LargeFont, XL, YL, BigMessage );
-		Viewport->Canvas->Printf( LargeFont, Frame->X/2-XL/2, Frame->Y/2-YL/2, "%s", BigMessage );
-	}
-
-	// If the console has changed since the previous frame, draw it.
-	INT YStart	   = BorderLines;
-	INT YEnd	   = Frame->Y - BorderLines;
-	if( ConsoleLines > 0 )
-		Viewport->Canvas->DrawPattern( ConBackground, 0.0, 0.0, Frame->X, ConsoleLines, 1.0, 0.0, ConsoleLines, NULL, 1.0, FPlane(0.7,0.7,0.7,0), FPlane(0,0,0,0), 0 );
-
-	// Draw border.
-	if( BorderLines>0 || BorderPixels>0 )
-	{
-		YStart += ConsoleLines;
-		FLOAT V = ConsoleLines/2;
-		if( BorderLines > 0 )
-		{
-			Viewport->Canvas->DrawPattern( Border, 0, 0, Frame->X, BorderLines, 1.0, 0.0, 0.0, NULL, 1.0, FPlane(1,1,1,0), FPlane(0,0,0,0), 0 );
-			Viewport->Canvas->DrawPattern( Border, 0, YEnd, Frame->X, BorderLines, 1.0, 0.0, 0.0, NULL, 1.0, FPlane(1,1,1,0), FPlane(0,0,0,0), 0 );
-		}
-		if( BorderPixels > 0 )
-		{
-			Viewport->Canvas->DrawPattern( Border, 0, YStart, BorderPixels, YEnd-YStart, 1.0, 0.0, 0.0, NULL, 1.0, FPlane(1,1,1,0), FPlane(0,0,0,0), 0 );
-			Viewport->Canvas->DrawPattern( Border, Frame->X-BorderPixels, YStart, BorderPixels, YEnd-YStart, 1.0, 0.0, 0.0, NULL, 1.0, FPlane(1,1,1,0), FPlane(0,0,0,0), 0 );
-		}
-	}
-
-	// Draw console text.
-	if( ConsoleLines )
-	{
-		// Console is visible; display console view.
-		INT Y = ConsoleLines-1;
-		appSprintf(MsgText[(TopLine + 1 + MAX_LINES) % MAX_LINES],"(> %s_",TypedStr);
-		for( INT i=Scrollback; i<(NumLines+1); i++ )
-		{
-			// Display all text in the buffer.
-			INT Line = (TopLine + MAX_LINES*2 - (i-1)) % MAX_LINES;
-
-			INT XL,YL;
-			Viewport->Canvas->WrappedStrLen( Viewport->Canvas->MedFont, XL, YL, Frame->X-8, MsgText[Line] );
-
-			// Half-space blank lines.
-			if( YL == 0 )
-				YL = 5;
-
-			Y -= YL;
-			if( (Y+YL)<0 )
-				break;
-			Viewport->Canvas->CurX = 4;
-			Viewport->Canvas->CurY = Y;
-			Viewport->Canvas->WrappedPrintf( Viewport->Canvas->MedFont, 0, "%s", MsgText[Line] );
-		}
-	}
-	else
-	{
-		// Console is hidden; display single-line view.
-		if( TextLines>0 && MsgType!=NAME_None && (!Viewport->Actor->bShowMenu || Viewport->Actor->bShowScores) )
-		{
-			int iLine=TopLine;
-			int i;
-			for( i=0; i<NumLines; i++ )
-			{
-				if( *MsgText[iLine] )
-					break;
-				iLine = (iLine-1+MAX_LINES)%MAX_LINES;
-			}
-			Viewport->Canvas->CurX = 4;
-			Viewport->Canvas->CurY = 2;
-			Viewport->Canvas->WrappedPrintf( Viewport->Canvas->MedFont, 1, "%s", MsgText[iLine] );
-			if ( TextLines > 1 )
-			{
-				iLine = (iLine-1+MAX_LINES)%MAX_LINES;
-				for ( int j=0; j<i; j++ )
-				{
-					if( *MsgText[iLine] )
-						break;
-					iLine = (iLine-1+MAX_LINES)%MAX_LINES;
-				}
-				Viewport->Canvas->CurY = 12;
-				Viewport->Canvas->WrappedPrintf( Viewport->Canvas->MedFont, 1, "%s", MsgText[iLine] );
-			}
-		}
-		if( GetMainFrame()->Node && GetMainFrame()->Node->GetFName()=="Typing" )
-		{
-			// Draw stuff being typed.
-			int XL,YL;
-			char S[256];
-			appSprintf( S, "(> %s_", TypedStr );
-			Viewport->Canvas->WrappedStrLen( Viewport->Canvas->MedFont, XL, YL, Frame->X-8, S );
-			Viewport->Canvas->CurX = 2;
-			Viewport->Canvas->CurY = Frame->Y - ConsoleLines - YL - 1;
-			Viewport->Canvas->WrappedPrintf( Viewport->Canvas->MedFont, 0, "%s", S );
-		}
-	}
 	unguard;
 }
 

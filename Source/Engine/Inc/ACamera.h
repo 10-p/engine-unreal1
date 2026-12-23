@@ -1,9 +1,10 @@
 /*=============================================================================
 	ACamera.h.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 	// Constructors.
+	ACamera() {}
 
 /*-----------------------------------------------------------------------------
 	The End.

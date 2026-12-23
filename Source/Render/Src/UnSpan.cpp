@@ -1,6 +1,6 @@
 /*=============================================================================
     UnSpan.cpp: Unreal span buffering functions
-    Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #include "RenderPrivate.h"
@@ -34,7 +34,7 @@
 // for the list; must call spanAllocLinear to allocate the proper amount of memory
 // for it.
 //
-void FSpanBuffer::AllocIndex( int AllocStartY, int AllocEndY, FMemStack* MemStack )
+void FSpanBuffer::AllocIndex( INT AllocStartY, INT AllocEndY, FMemStack* MemStack )
 {
     guard(FSpanBuffer::AllocIndex);
 
@@ -49,7 +49,7 @@ void FSpanBuffer::AllocIndex( int AllocStartY, int AllocEndY, FMemStack* MemStac
         Index = NULL;
 
 	Mark = FMemMark(*MemStack);
-    unguardf(("(%i-%i)", AllocStartY, AllocEndY));
+    unguardf((TEXT("(%i-%i)"), AllocStartY, AllocEndY));
 }
 
 //
@@ -65,8 +65,8 @@ void FSpanBuffer::AllocIndexForScreen( INT SXR, INT SYR, FMemStack* MemStack )
     StartY  = 0;
     EndY    = ValidLines = SYR;
 
-    Index       = New<FSpan*>(*Mem,SYR,4);
-    FSpan *List = New<FSpan>(*Mem,SYR,4);
+    Index       = New<FSpan*>(*Mem,SYR);
+    FSpan *List = New<FSpan>(*Mem,SYR);
     for( i=0; i<SYR; i++ )
     {
         Index[i]        = &List[i];
@@ -200,11 +200,11 @@ INT FSpanBuffer::CopyFromRasterUpdate( FSpanBuffer& Screen, INT RasterStartY, IN
     FRasterSpan *Line;
     FSpan       **ScreenIndex,*NewScreenSpan,*NewSpan,*ScreenSpan,**PrevScreenLink;
     FSpan       **TempIndex,**PrevLink;
-	int			i,OurStart,OurEnd,Accept=0;
+	INT			i,OurStart,OurEnd,Accept=0;
 
     if( StartY>RasterStartY || EndY<RasterEndY )
 	{
-		debugf( NAME_Warning, "Illegal span range <%i,%i> <%i,%i>", StartY, EndY, RasterStartY, RasterEndY );
+		debugf( NAME_Warning, TEXT("Illegal span range <%i,%i> <%i,%i>"), StartY, EndY, RasterStartY, RasterEndY );
 		return 0;
        //appErrorf( "Illegal span range <%i,%i> <%i,%i>", StartY, EndY, RasterStartY, RasterEndY );
 	}
@@ -322,10 +322,6 @@ INT FSpanBuffer::CopyFromRasterUpdate( FSpanBuffer& Screen, INT RasterStartY, IN
     for( i=OurEnd; i<EndY; i++ )
 		*(TempIndex++) = NULL;
 
-#if CHECK_ALL
-    AssertGoodEnough("CopyFromRasterUpdate - Output spanbuffer");
-    Screen.AssertValid("CopyFromRasterUpdate - Screen spanbuffer");
-#endif
     return Accept;
     unguard;
 }
@@ -384,7 +380,7 @@ INT FSpanBuffer::CopyFromRaster( FSpanBuffer& Screen, INT RasterStartY, INT Rast
 				goto NextLine;
         }
 
-        debug(ScreenSpan->End > Line->X[0]);
+        checkSlow(ScreenSpan->End > Line->X[0]);
 
         // See if this span straddles the raster's starting point.
         if( ScreenSpan->Start < Line->X[0] )
@@ -398,7 +394,7 @@ INT FSpanBuffer::CopyFromRaster( FSpanBuffer& Screen, INT RasterStartY, INT Rast
 				goto NextLine;
         }
 
-        debug(ScreenSpan->Start >= Line->X[0]);
+        checkSlow(ScreenSpan->Start >= Line->X[0]);
 
         // Process all spans that are entirely within the raster.
         while( ScreenSpan->End <= Line->X[1] )
@@ -412,7 +408,7 @@ INT FSpanBuffer::CopyFromRaster( FSpanBuffer& Screen, INT RasterStartY, INT Rast
 				goto NextLine;
         }
 
-        debug(ScreenSpan->End > Line->X[1]);
+        checkSlow(ScreenSpan->End > Line->X[1]);
 
         // If span overlaps raster's end point, process the partial chunk.
         if( ScreenSpan->Start < Line->X[1] )
@@ -428,9 +424,6 @@ INT FSpanBuffer::CopyFromRaster( FSpanBuffer& Screen, INT RasterStartY, INT Rast
     for( i=OurEnd; i<EndY; i++ )
 		*(TempIndex++) = NULL;
 
-#if CHECK_ALL
-    AssertGoodEnough("CopyFromRaster");
-#endif
     return Accept;
     unguard;
 }
@@ -477,9 +470,9 @@ void FSpanBuffer::MergeWith( const FSpanBuffer& Other )
         int NewNum    = NewEndY - NewStartY;
         FSpan **NewIndex = New<FSpan*>(*Mem,NewNum);
 
-        appMemset(&NewIndex[0                    ],0,    (StartY-NewStartY)*sizeof(FSpan *));
-        appMemcpy(&NewIndex[StartY-NewStartY     ],Index,(EndY     -StartY)*sizeof(FSpan *));
-        appMemset(&NewIndex[NewNum-(NewEndY-EndY)],0,    (NewEndY  -EndY  )*sizeof(FSpan *));
+        appMemzero(&NewIndex[0                    ],      (StartY-NewStartY)*sizeof(FSpan *));
+        appMemcpy (&NewIndex[StartY-NewStartY     ],Index,(EndY     -StartY)*sizeof(FSpan *));
+        appMemzero(&NewIndex[NewNum-(NewEndY-EndY)],      (NewEndY  -EndY  )*sizeof(FSpan *));
 
         StartY = NewStartY;
         EndY   = NewEndY;
@@ -563,10 +556,6 @@ void FSpanBuffer::MergeWith( const FSpanBuffer& Other )
         *PrevLink = ThisSpan;
     }
 
-#if CHECK_ALL
-    AssertGoodEnough("MergeWith");
-#endif
-
     unguard;
 }
 
@@ -605,7 +594,7 @@ void FSpanBuffer::CopyIndexFrom( const FSpanBuffer& Source, FMemStack* Mem )
 //
 // Make sure that a span buffer is completely empty.
 //
-void FSpanBuffer::AssertEmpty( char* Name )
+void FSpanBuffer::AssertEmpty( TCHAR* Name )
 {
     guard(FSpanBuffer::AssertEmpty);
     FSpan **TempIndex,*Span;
@@ -617,7 +606,7 @@ void FSpanBuffer::AssertEmpty( char* Name )
         Span = *(TempIndex++);
         while (Span!=NULL)
         {
-            appErrorf("%s not empty, line=%i<%i>%i, start=%i, end=%i",Name,StartY,i,EndY,Span->Start,Span->End);
+            appErrorf( TEXT("%s not empty, line=%i<%i>%i, start=%i, end=%i"), Name, StartY, i, EndY, Span->Start, Span->End );
             Span=Span->Next;
         }
     }
@@ -627,7 +616,7 @@ void FSpanBuffer::AssertEmpty( char* Name )
 //
 // Assure that a span buffer isn't empty.
 //
-void FSpanBuffer::AssertNotEmpty( char* Name )
+void FSpanBuffer::AssertNotEmpty( TCHAR* Name )
 {
     guard(FSpanBuffer::AssertNotEmpty);
     FSpan **TempIndex,*Span;
@@ -640,13 +629,13 @@ void FSpanBuffer::AssertNotEmpty( char* Name )
         while (Span!=NULL)
         {
             if( Span->Start>=Span->End )
-				appErrorf("%s contains %i-length span",Name,Span->End-Span->Start);
+				appErrorf( TEXT("%s contains %i-length span"), Name, Span->End-Span->Start );
             NotEmpty=1;
             Span=Span->Next;
         }
     }
     if( !NotEmpty )
-		appErrorf ("%s is empty",Name);
+		appErrorf( TEXT("%s is empty"), Name );
     unguard;
 }
 
@@ -657,7 +646,7 @@ void FSpanBuffer::AssertNotEmpty( char* Name )
 // - Make sure there are no overlapping spans
 // - Make sure all span pointers are valid (otherwise GPF's)
 //
-void FSpanBuffer::AssertValid( char* Name )
+void FSpanBuffer::AssertValid( TCHAR* Name )
 {
     guard(FSpanBuffer::AssertValid);
 
@@ -673,8 +662,8 @@ void FSpanBuffer::AssertValid( char* Name )
         {
             if ((i==StartY)||(i==(EndY-1)))
             {
-                if ((PrevEnd!=-1000) && (PrevEnd >= Span->Start)) appErrorf("%s contains %i-length overlap, line %i/%i",Name,PrevEnd-Span->Start,i-StartY,EndY-StartY);
-                if (Span->Start>=Span->End) appErrorf("%s contains %i-length span, line %i/%i",Name,Span->End-Span->Start,i-StartY,EndY-StartY);
+                if ((PrevEnd!=-1000) && (PrevEnd >= Span->Start)) appErrorf(TEXT("%s contains %i-length overlap, line %i/%i"),Name,PrevEnd-Span->Start,i-StartY,EndY-StartY);
+                if (Span->Start>=Span->End) appErrorf(TEXT("%s contains %i-length span, line %i/%i"),Name,Span->End-Span->Start,i-StartY,EndY-StartY);
                 PrevEnd = Span->End;
             }
             Span=Span->Next;
@@ -682,14 +671,14 @@ void FSpanBuffer::AssertValid( char* Name )
         }
     }
     if( c!=ValidLines )
-		appErrorf ("%s bad ValidLines: claimed=%i, correct=%i",Name,ValidLines,c);
+		appErrorf( TEXT("%s bad ValidLines: claimed=%i, correct=%i"), Name, ValidLines, c );
     unguard;
 }
 
 //
 // Like AssertValid, but 'ValidLines' checked for zero/nonzero only.
 //
-void FSpanBuffer::AssertGoodEnough( char* Name )
+void FSpanBuffer::AssertGoodEnough( TCHAR* Name )
 {
     guard(FSpanBuffer::AssertGoodEnough);
     FSpan **TempIndex,*Span;
@@ -704,8 +693,8 @@ void FSpanBuffer::AssertGoodEnough( char* Name )
         {
             if( (i==StartY)||(i==(EndY-1)) )
             {
-                if ((PrevEnd!=-1000) && (PrevEnd >= Span->Start)) appErrorf("%s contains %i-length overlap, line %i/%i",Name,PrevEnd-Span->Start,i-StartY,EndY-StartY);
-                if (Span->Start>=Span->End) appErrorf("%s contains %i-length span, line %i/%i",Name,Span->End-Span->Start,i-StartY,EndY-StartY);
+                if ((PrevEnd!=-1000) && (PrevEnd >= Span->Start)) appErrorf(TEXT("%s contains %i-length overlap, line %i/%i"),Name,PrevEnd-Span->Start,i-StartY,EndY-StartY);
+                if (Span->Start>=Span->End) appErrorf(TEXT("%s contains %i-length span, line %i/%i"),Name,Span->End-Span->Start,i-StartY,EndY-StartY);
                 PrevEnd = Span->End;
             }
             Span=Span->Next;
@@ -713,7 +702,7 @@ void FSpanBuffer::AssertGoodEnough( char* Name )
         }
     }
     if( (c==0) != (ValidLines==0) )
-		appErrorf ("%s bad ValidLines: claimed=%i, correct=%i",Name,ValidLines,c);
+		appErrorf( TEXT("%s bad ValidLines: claimed=%i, correct=%i"), Name, ValidLines, c );
     unguard;
 }
 

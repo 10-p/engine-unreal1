@@ -1,6 +1,6 @@
 /*=============================================================================
 	SoftDrv.cpp: Unreal software rendering driver.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #include "SoftDrvPrivate.h"
@@ -16,83 +16,84 @@ IMPLEMENT_CLASS(USoftwareRenderDevice);
 	Stubs.
 -----------------------------------------------------------------------------*/
 
-void USoftwareRenderDevice::InternalClassInitializer( UClass* Class )
+void USoftwareRenderDevice::StaticConstructor()
 {
-	guardSlow(USoftwareRenderDevice::InternalClassInitializer);
-	if( appStricmp( Class->GetName(), "SoftwareRenderDevice" )==0 )
-	{
-		new(Class,"HighResTextureSmooth",RF_Public)UBoolProperty (CPP_PROPERTY(HighResTextureSmooth), "Options", CPF_Config );
-		new(Class,"LowResTextureSmooth", RF_Public)UBoolProperty (CPP_PROPERTY(LowResTextureSmooth ), "Options", CPF_Config );
-		new(Class,"BilinearFiltering",   RF_Public)UBoolProperty (CPP_PROPERTY(BilinearFiltering   ), "Options", CPF_Config );
-		new(Class,"FastTranslucency",    RF_Public)UBoolProperty (CPP_PROPERTY(FastTranslucency    ), "Options", CPF_Config );
-		new(Class,"DetailBias",			 RF_Public)UFloatProperty(CPP_PROPERTY(DetailBias          ), "Options", CPF_Config );
-		//new(Class,"RAM32Mode",		 RF_Public)UBoolProperty (CPP_PROPERTY(RAM32Mode           ), "Options", CPF_Config );
-	}
-	unguardSlow;
+	guard(USoftwareRenderDevice::StaticConstructor);
+
+	new(GetClass(),TEXT("HighResTextureSmooth"),RF_Public)UBoolProperty (CPP_PROPERTY(HighResTextureSmooth), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("LowResTextureSmooth"), RF_Public)UBoolProperty (CPP_PROPERTY(LowResTextureSmooth ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("BilinearFiltering"),   RF_Public)UBoolProperty (CPP_PROPERTY(BilinearFiltering   ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("FastTranslucency"),    RF_Public)UBoolProperty (CPP_PROPERTY(FastTranslucency    ), TEXT("Options"), CPF_Config );
+	new(GetClass(),TEXT("DetailBias"),		    RF_Public)UFloatProperty(CPP_PROPERTY(DetailBias          ), TEXT("Options"), CPF_Config );
+
+	unguard;
 }
 
-
-UBOOL USoftwareRenderDevice::Init( UViewport* InViewport )
+UBOOL USoftwareRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
 {
-	guardSlow(USoftwareRenderDevice::Init);
+	guard(USoftwareRenderDevice::Init);
 
 	// Variables.
 	Viewport			= InViewport;
 	FrameLocksCounter	= 0;
-	SurfPalBuilds = 0;
+	SurfPalBuilds		= 0;
 	SetupFastSqrt();
-	
+
 	// Driver flags.
 	SpanBased			= 1;
-	FrameBuffered		= 1;
-	// Both the MMX kernels and the portable path (LightPassPentiumFog and the fog merge passes in
-	// DrawSurf.cpp) draw volumetric fog, so fog maps are supported on every target. URender builds
-	// fog maps only for a device that claims support.
+	FullscreenOnly		= 0;
+	// Fog maps on every path: the portable one has LightPassPentiumFog and the fog merge passes
+	// (DrawSurf.cpp). URender builds fog maps only when the device claims support.
 	SupportsFogMaps		= 1;
 	SupportsDistanceFog	= 0;
-
-	//InitPowerTables();
 	InitDrawSurf();
 
-	/*
-	// Log the initialization statistics:
-	INT ColorBits = Viewport->ColorBytes * 8;
-	if ((ColorBits == 16) && !(Viewport->Caps & CC_RGB565)) ColorBits--;
-	debugf("Software rendering initialized, Bit depth: %i  XSize %i YSize %i ",ColorBits,Viewport->SizeX,Viewport->SizeY);
-	*/
+	// Setup viewport.
+	return SetRes( NewX, NewY, NewColorBytes, Fullscreen );
 
-	return 1;
-	unguardSlow;
+	unguard;
+}
+
+UBOOL USoftwareRenderDevice::SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
+{
+	guard(USoftwareRenderDevice::SetRes);
+	if( NewColorBytes!=2 && NewColorBytes!=4 )
+		NewColorBytes = 4;
+	if( !GIsEditor )
+	{
+		NewX = Clamp(NewX,320,MaximumXScreenSize);
+		NewY = Clamp(NewY,200,MaximumYScreenSize);
+	}
+	return Viewport->ResizeViewport( Fullscreen ? (BLIT_Fullscreen|BLIT_DirectDraw) : BLIT_DibSection, Align(NewX,2), NewY, NewColorBytes );
+	unguard;
 }
 
 void USoftwareRenderDevice::Exit()
 {
-	guardSlow(USoftwareRenderDevice::Exit);
-
-
-	unguardSlow;
+	guard(USoftwareRenderDevice::Exit);
+	unguard;
 }
 
-void USoftwareRenderDevice::Flush()
+void USoftwareRenderDevice::Flush( UBOOL )
 {
-	guardSlow(USoftwareRenderDevice::Flush);
-	unguardSlow;
+	guard(USoftwareRenderDevice::Flush);
+	unguard;
 }
 
-UBOOL USoftwareRenderDevice::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL USoftwareRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	guardSlow(USoftwareRenderDevice::Exec);
+	guard(USoftwareRenderDevice::Exec);
 	return 0;
-	unguardSlow;
+	unguard;
 }
 
-// Lock - called at the start of every frame.
-
+//
+// Called at the start of every frame.
+//
 void USoftwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane ScreenClear, DWORD RenderLockFlags, BYTE* InHitData, INT* InHitSize )
 {
-	guardSlow(USoftwareRenderDevice::Lock);	
+	guard(USoftwareRenderDevice::Lock);	
 	check(Viewport);
-	check(Viewport->ScreenPointer);
 
 	FrameLocksCounter++; // Software frame counter. 
 
@@ -124,9 +125,9 @@ void USoftwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	if( Viewport->ColorBytes==2 && (Viewport->Caps & CC_RGB565) )
 	{
 		// various color scalers for DrawPolyC
-		GMaxColor.R = (31*8)/256.0f;
-		GMaxColor.G = (63*4)/256.0f;
-		GMaxColor.B = (31*8)/256.0f;
+		GMaxColor.X = (31*8)/256.0f;
+		GMaxColor.Y = (63*4)/256.0f;
+		GMaxColor.Z = (31*8)/256.0f;
 
 		// Clear the screen.
 		if( RenderLockFlags & LOCKR_ClearScreen )
@@ -137,9 +138,9 @@ void USoftwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	}
 	else if( Viewport->ColorBytes==2 )
 	{
-		GMaxColor.R = (31*8)/256.0f;
-		GMaxColor.G = (31*8)/256.0f;
-		GMaxColor.B = (31*8)/256.0f;
+		GMaxColor.X = (31*8)/256.0f;
+		GMaxColor.Y = (31*8)/256.0f;
+		GMaxColor.Z = (31*8)/256.0f;
 
 		// Clear the screen.
 		if( RenderLockFlags & LOCKR_ClearScreen )
@@ -150,9 +151,9 @@ void USoftwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	}
 	else  if( Viewport->ColorBytes==4 )
 	{
-		GMaxColor.R = 1.0f;
-		GMaxColor.G = 1.0f;
-		GMaxColor.B = 1.0f;
+		GMaxColor.X = 1.0f;
+		GMaxColor.Y = 1.0f;
+		GMaxColor.Z = 1.0f;
 
 		// Clear the screen.
 		if( RenderLockFlags & LOCKR_ClearScreen )
@@ -165,53 +166,57 @@ void USoftwareRenderDevice::Lock( FPlane InFlashScale, FPlane InFlashFog, FPlane
 	unguardSlow; //cleanings
 
 	// FlashScale 128.0 = no flash.
-	GMasterScale = ( 0.5 + Viewport->Client->Brightness ); // global brightness scaler
+	GMasterScale = ( 0.5 + Viewport->GetOuterUClient()->Brightness ); // global brightness scaler
 	FLOAT BrightScale = (1.0f/128.0f)*GMasterScale;
 	
 	// #debug scale by GMaxColor rather than clip by it...
-	GFloatFog.R =  MinPositiveFloat( InFlashFog.R , GMaxColor.R ); 
-	GFloatFog.G =  MinPositiveFloat( InFlashFog.G , GMaxColor.G ); 
-	GFloatFog.B =  MinPositiveFloat( InFlashFog.B , GMaxColor.B );
+	GFloatFog.X =  MinPositiveFloat( InFlashFog.X , GMaxColor.X ); 
+	GFloatFog.Y =  MinPositiveFloat( InFlashFog.Y , GMaxColor.Y ); 
+	GFloatFog.Z =  MinPositiveFloat( InFlashFog.Z , GMaxColor.Z );
 
-	GFloatScale.R = BrightScale * FlashScale.R; 
-	GFloatScale.G = BrightScale * FlashScale.G;
-	GFloatScale.B = BrightScale * FlashScale.B;
+	GFloatScale.X = BrightScale * FlashScale.X; 
+	GFloatScale.Y = BrightScale * FlashScale.Y;
+	GFloatScale.Z = BrightScale * FlashScale.Z;
 
 	// Ensure global light and fog factors will always combine without overflow, regardless
 	// of bit depth.
 
 	// GFloatRange is maximum color a light can have when only Global fog is taken into account.
-	GFloatRange.R = GMaxColor.R - GFloatFog.R;
-	GFloatRange.G = GMaxColor.G - GFloatFog.G;
-	GFloatRange.B = GMaxColor.B - GFloatFog.B;
+	GFloatRange.X = GMaxColor.X - GFloatFog.X;
+	GFloatRange.Y = GMaxColor.Y - GFloatFog.Y;
+	GFloatRange.Z = GMaxColor.Z - GFloatFog.Z;
 
-	unguardSlow;
+	unguard;
 }
 
-// Unlock - called at end of frame.
-
+//
+// Called at end of frame.
+//
 void USoftwareRenderDevice::Unlock( UBOOL Blit )
 {
-	guardSlow(USoftwareRenderDevice::Unlock);
+	guard(USoftwareRenderDevice::Unlock);
 
 	check(HitStack.Num()==0);
 	if( HitSize )
 		*HitSize = HitCount;
-	unguardSlow;
+
+	unguard;
 }
 
-
-void USoftwareRenderDevice::GetStats( char* Result )
+//
+// Get device's rendering stats.
+//
+void USoftwareRenderDevice::GetStats( TCHAR* Result )
 {
-	guardSlow(USoftwareRenderDevice::GetStats);
-	appSprintf( Result, "No stats available" );
-	unguardSlow;
+	guard(USoftwareRenderDevice::GetStats);
+	appSprintf( Result, TEXT("No stats available") );
+	unguard;
 }
 
-
-
+//
+// Square root tables.
+//
 FLOAT FastSqrtTbl[2 << FASTAPPROX_MAN_BITS];
-
 void SetupFastSqrt()
 {
 	// Setup square root tables.
@@ -226,9 +231,6 @@ void SetupFastSqrt()
 		FastSqrtTbl[ D + (1 << FASTAPPROX_MAN_BITS) ] =  (FLOAT) (Temp.F * 2.0);
 	}
 }
-
-
-
 
 /*-----------------------------------------------------------------------------
 	The end.

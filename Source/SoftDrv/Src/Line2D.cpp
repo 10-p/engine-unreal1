@@ -1,12 +1,17 @@
 /*=============================================================================
 	Line2D.cpp: 2D line and point drawing.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
 #include "SoftDrvPrivate.h"
+
+// Line1.h names each inclusion's labels LABEL1(X) followed by Normal or Dotted; pasting through a second
+// macro level expands LABEL1 first, as standard C++ requires.
+#define LINE_PASTE2(A,B) A##B
+#define LINE_PASTE(A,B) LINE_PASTE2(A,B)
 
 /*-----------------------------------------------------------------------------
 	Line drawing.
@@ -17,7 +22,7 @@
 //
 void USoftwareRenderDevice::Draw2DLine
 (
-	FSceneNode*	Frame,
+	FSceneNode*		Frame,
 	FPlane			InColor,
 	DWORD			LineFlags,
 	FVector			P1,
@@ -31,7 +36,7 @@ void USoftwareRenderDevice::Draw2DLine
 		// Get palette table.
 		FRainbowPtr ColorTab;
 		FCacheItem* Item;
-		QWORD CacheID    = MakeCacheID( CID_AALineTable, Color.HiColor565(), Viewport->ByteID(), NULL );
+		QWORD CacheID    = MakeCacheID( CID_DepthLineTable, Color.HiColor565(), Viewport->ByteID(), NULL );
 		ColorTab.PtrVOID = GCache.Get( CacheID, Item );
 		if( ColorTab.PtrVOID == NULL )
 		{
@@ -43,26 +48,23 @@ void USoftwareRenderDevice::Draw2DLine
 				FLOAT GFactor = appPow( i/256.0, GammaCorrection );
 				if( Viewport->ColorBytes==2 && (Viewport->Caps & CC_RGB565) )
 					ColorTab.PtrWORD[i]
-					=	( appFloor(256 * C.B * GFactor / 8.0f) << 0 )
-					+	( appFloor(256 * C.G * GFactor / 4.0f) << 5 )
-					+	( appFloor(256 * C.R * GFactor / 8.0f) << 11);
+					=	( appFloor(256 * C.Z * GFactor / 8.0f) << 0 )
+					+	( appFloor(256 * C.Y * GFactor / 4.0f) << 5 )
+					+	( appFloor(256 * C.X * GFactor / 8.0f) << 11);
 				else if( Viewport->ColorBytes==2 )
 					ColorTab.PtrWORD[i]
-					=	( appFloor(256 * C.B * GFactor / 8.0f) << 0 )
-					+	( appFloor(256 * C.G * GFactor / 8.0f) << 5 )
-					+	( appFloor(256 * C.R * GFactor / 8.0f) << 10);
+					=	( appFloor(256 * C.Z * GFactor / 8.0f) << 0 )
+					+	( appFloor(256 * C.Y * GFactor / 8.0f) << 5 )
+					+	( appFloor(256 * C.X * GFactor / 8.0f) << 10);
 				else if( Viewport->ColorBytes==4 )
 					ColorTab.PtrDWORD[i]
-					=	( appFloor(256 * C.B * GFactor) << 0 )
-					+	( appFloor(256 * C.G * GFactor) << 8 )
-					+	( appFloor(256 * C.R * GFactor) << 16);
-				else appErrorf( "Invalid ColorBytes" );
+					=	( appFloor(256 * C.Z * GFactor) << 0 )
+					+	( appFloor(256 * C.Y * GFactor) << 8 )
+					+	( appFloor(256 * C.X * GFactor) << 16);
+				else appErrorf( TEXT("Invalid ColorBytes") );
 			}
 		}
 
-		// Line.h/Line1.h contain some macro expansion shenanigans that only work properly in VC++.
-		// So no lines on GCC for now.
-#ifdef PLATFORM_MSVC
 		// Depth cued line drawer.
 		#define DEPTHSETUP(Arclen) FixDG = (FixG2-FixG1)/Arclen;
 		INT FixG1 = ::Clamp( appRound(P1.Z * 65536.0 * 10000.0), 100*65536, 255*65536 );
@@ -140,11 +142,6 @@ void USoftwareRenderDevice::Draw2DLine
 			#undef  SHIFT
 			#undef  DRAWPIXEL
 		}
-#else
-		// No line is drawn here, but the depth-cue table above is locked all the same; a cache item left
-		// locked stops the game at the next FMemCache::Tick (`rmode 1` draws every mesh with depth-cued lines).
-		Item->Unlock();
-#endif
 	}
 	unguard;
 }
@@ -158,13 +155,14 @@ void USoftwareRenderDevice::Draw2DLine
 //
 void USoftwareRenderDevice::Draw2DPoint
 (
-	FSceneNode*	Frame,
+	FSceneNode*		Frame,
 	FPlane			InColor,
 	DWORD			LineFlags,
 	FLOAT			FX1,
 	FLOAT			FY1,
 	FLOAT			FX2,
-	FLOAT			FY2
+	FLOAT			FY2,
+	FLOAT			Z
 )
 {
 	guard(URender::Draw2DPoint);

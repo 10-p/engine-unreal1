@@ -2,8 +2,7 @@
 // SpecialEvent: Receives trigger messages and does some "special event"
 // depending on the state.
 //=============================================================================
-class SpecialEvent expands Triggers
-	localized;
+class SpecialEvent extends Triggers;
 
 #exec Texture Import File=Textures\TrigSpcl.pcx Name=S_SpecialEvent Mips=Off Flags=2
 
@@ -12,9 +11,9 @@ class SpecialEvent expands Triggers
 
 var() int        Damage;         // For DamagePlayer state.
 var() name		 DamageType;
-var() localized string[64] DamageString;
+var() localized  string DamageString;
 var() sound      Sound;          // For PlaySoundEffect state.
-var() localized string[80] Message; // For all states.
+var() localized  string Message; // For all states.
 var() bool       bBroadcast;     // To broadcast the message to all players.
 var() bool       bPlayerViewRot; // Whether player can rotate the view while pathing.
 
@@ -25,7 +24,7 @@ function Trigger( actor Other, pawn EventInstigator )
 {
 	local pawn P;
 	if( bBroadcast )
-		BroadcastMessage(Message, true); // Broadcast message to all players.
+		BroadcastMessage(Message, true, 'CriticalEvent'); // Broadcast message to all players.
 	else if( EventInstigator!=None && len(Message)!=0 )
 	{
 		// Send message to instigator only.
@@ -84,14 +83,10 @@ state() PlayersPlaySoundEffect
 		local pawn P;
 
 		Global.Trigger( Self, EventInstigator );
-		P = Level.PawnList;
 
-		while ( P != None )
-		{
+		for ( P=Level.PawnList; P!=None; P=P.NextPawn )
 			if ( P.bIsPlayer && P.IsA('PlayerPawn') )
-				P.PlaySound( Sound, SLOT_None, 4, true, 4 );
-			P = P.nextPawn;
-		}
+				PlayerPawn(P).ClientPlaySound(Sound);
 	}
 }
 
@@ -113,7 +108,7 @@ state() PlayerPath
 	{
 		local InterpolationPoint i;
 		Global.Trigger( Self, EventInstigator );
-		if( EventInstigator!=None && EventInstigator.bIsPlayer )
+		if( EventInstigator!=None && EventInstigator.bIsPlayer && (Level.NetMode == NM_Standalone) )
 		{
 			foreach AllActors( class 'InterpolationPoint', i, Event )
 			{

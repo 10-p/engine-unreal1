@@ -1,5 +1,6 @@
 /*=============================================================================
-	UnCheats.cpp: the position cheats WHEREAMI and TELEPORT.
+	UnCheats.cpp: the position cheats WHEREAMI and TELEPORT (not Epic's; the names,
+	the format and the guard are shared by every engine of the frontend).
 
 	Console commands (the console, a key binding, the web's ue_exec_command):
 	  WHEREAMI                         the local player's position and view:
@@ -12,7 +13,8 @@
 	  TELEPORT <x> <y> <z> [<yaw> [<pitch>]]
 	                                   puts the local player's pawn there (WHEREAMI's output
 	                                   pasted back gives the same place and view); without yaw
-	                                   and pitch the view is kept.
+	                                   and pitch the view is kept. TELEPORT with no arguments is
+	                                   not ours (the game's own, where it has one).
 
 	The guard: allowed for the local player of a standalone game and of a listen server
 	(the host is the server); every network client and a dedicated server refuse:
@@ -21,19 +23,19 @@
 	must never be in a shipped ini. Every command that runs logs one "Cheat: ..." line.
 
 	Called first by UGameEngine::Exec: the web's ue_exec_command reaches the engine
-	only, and the typed console reaches it before the scripts (UViewport::Exec calls
-	Client->Engine->Exec ahead of the console's and the pawn's script exec functions).
+	only, never the viewport, and the typed console ends there too (UViewport::Exec ->
+	UPlayer::Exec -> Engine->Exec); no script of this game has a TELEPORT.
 =============================================================================*/
 
 #include "EnginePrivate.h"
 
-// "Cheat: " is part of the text, on NAME_Log (never suppressed). The console (Out) gets the short form, unless it
-// is the log itself.
-static void CheatLog( FOutputDevice* Out, const char* Text )
+// "Cheat: " is part of the text, on NAME_Log (never suppressed). The console (Ar) gets the short form,
+// unless it is the log itself.
+static void CheatLog( FOutputDevice& Ar, const TCHAR* Text )
 {
-	debugf( NAME_Log, "Cheat: %s", Text );
-	if( Out && Out != GSystem )
-		Out->Log( Text );
+	debugf( NAME_Log, TEXT("Cheat: %s"), Text );
+	if( &Ar != GLog )
+		Ar.Log( Text );
 }
 
 static APlayerPawn* FirstLocalPlayer( UEngine* Engine )
@@ -43,97 +45,93 @@ static APlayerPawn* FirstLocalPlayer( UEngine* Engine )
 	return NULL;
 }
 
-static void WhereAmI( APlayerPawn* P, char* Out )
+static FString WhereAmI( APlayerPawn* P )
 {
 	INT Pitch = P->ViewRotation.Pitch & 65535;
 	if( Pitch >= 32768 )
 		Pitch -= 65536;
-	appSprintf( Out, "%.1f %.1f %.1f %i %i", P->Location.X, P->Location.Y, P->Location.Z, P->ViewRotation.Yaw & 65535, Pitch );
+	return FString::Printf( TEXT("%.1f %.1f %.1f %i %i"), P->Location.X, P->Location.Y, P->Location.Z,
+		P->ViewRotation.Yaw & 65535, Pitch );
 }
 
 // May cheats run for this player now? Logs the refusal, or the "Cheat:" line of the command that runs.
-static UBOOL CheatsAllowed( APlayerPawn* P, const char* Command, const char* Args, FOutputDevice* Out )
+static UBOOL CheatsAllowed( APlayerPawn* P, const TCHAR* Command, const TCHAR* Args, FOutputDevice& Ar )
 {
 	INT NetMode = ( P && P->Level ) ? P->Level->NetMode : NM_DedicatedServer;
-	UBOOL ByAllowNetCheats = 0;
+	UBOOL ByKey = 0;
 	UBOOL Allowed = P && ( NetMode==NM_Standalone || NetMode==NM_ListenServer );
 	if( !Allowed )
 	{
 		UBOOL NetCheats = 0;
-		GetConfigBool( "Engine.GameEngine", "AllowNetCheats", NetCheats );
-		Allowed = ByAllowNetCheats = NetCheats;
+		GConfig->GetBool( TEXT("Engine.GameEngine"), TEXT("AllowNetCheats"), NetCheats );
+		Allowed = ByKey = NetCheats;
 	}
-	char Line[512];
 	if( !Allowed )
 	{
-		appSprintf( Line, "%s refused: cheats are only for a standalone game or the host of a listen server", Command );
-		CheatLog( Out, Line );
+		CheatLog( Ar, *FString::Printf( TEXT("%s refused: cheats are only for a standalone game or the host of a listen server"), Command ) );
 		return 0;
 	}
 	while( Args && *Args==' ' )
 		Args++;
-	debugf( NAME_Log, "Cheat: %s %s%s", Command, Args ? Args : "", ByAllowNetCheats ? " (AllowNetCheats: a test setting)" : "" );
+	debugf( NAME_Log, TEXT("Cheat: %s %s%s"), Command, Args ? Args : TEXT(""), ByKey ? TEXT(" (AllowNetCheats: a test setting)") : TEXT("") );
 	return 1;
 }
 
-ENGINE_API UBOOL UfrontCheatExec( UEngine* Engine, const char* Cmd, FOutputDevice* Out )
+ENGINE_API UBOOL UfrontCheatExec( UEngine* Engine, const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UfrontCheatExec);
-	const char* Str = Cmd;
-	char Pos[256], Line[512];
-	if( ParseCommand( &Str, "WHEREAMI" ) )
+	const TCHAR* Str = Cmd;
+	if( ParseCommand( &Str, TEXT("WHEREAMI") ) )
 	{
 		APlayerPawn* P = FirstLocalPlayer( Engine );
 		if( !P || P->bDeleteMe )
 		{
-			if( CheatsAllowed( P, "WHEREAMI", "", Out ) )
-				CheatLog( Out, "WHEREAMI failed: no local player" );
+			if( CheatsAllowed( P, TEXT("WHEREAMI"), TEXT(""), Ar ) )
+				CheatLog( Ar, TEXT("WHEREAMI failed: no local player") );
 			return 1;
 		}
-		WhereAmI( P, Pos );
-		if( !CheatsAllowed( P, "WHEREAMI", Pos, Out ) )
+		FString Pos = WhereAmI( P );
+		if( !CheatsAllowed( P, TEXT("WHEREAMI"), *Pos, Ar ) )
 			return 1;
-		if( Out && Out != GSystem )
-			Out->Log( Pos );
-		P->eventClientMessage( Pos );
+		if( &Ar != GLog )
+			Ar.Log( *Pos );
+		P->eventClientMessage( Pos, NAME_None, 0 );
 		return 1;
 	}
-	if( ParseCommand( &Str, "TELEPORT" ) )
+	if( ParseCommand( &Str, TEXT("TELEPORT") ) )
 	{
-		char Tok[5][64];
+		FString Tok[5];
 		INT N = 0;
-		const char* Args = Str;
-		while( N<5 && ParseToken( Str, Tok[N], ARRAY_COUNT(Tok[N]), 0 ) )
+		const TCHAR* Args = Str;
+		while( N<5 && ParseToken( Str, Tok[N], 0 ) )
 			N++;
 		if( N==0 )
-			return 0;
+			return 0;	// TELEPORT alone: not ours
 		APlayerPawn* P = FirstLocalPlayer( Engine );
-		if( !CheatsAllowed( P, "TELEPORT", Args, Out ) )
+		if( !CheatsAllowed( P, TEXT("TELEPORT"), Args, Ar ) )
 			return 1;
 		if( N<3 )
 		{
-			CheatLog( Out, "TELEPORT failed: usage TELEPORT <x> <y> <z> [<yaw> [<pitch>]]" );
+			CheatLog( Ar, TEXT("TELEPORT failed: usage TELEPORT <x> <y> <z> [<yaw> [<pitch>]]") );
 			return 1;
 		}
-		if( !P || P->bDeleteMe || !P->XLevel || P->Level->NetMode==NM_Client )
+		if( !P || P->bDeleteMe || !P->GetLevel() || P->Level->NetMode==NM_Client )
 		{
-			CheatLog( Out, "TELEPORT failed: no local pawn this process moves (a network client cannot)" );
+			CheatLog( Ar, TEXT("TELEPORT failed: no local pawn this process moves (a network client cannot)") );
 			return 1;
 		}
-		FVector To( appAtof(Tok[0]), appAtof(Tok[1]), appAtof(Tok[2]) );
-		UBOOL Moved = P->XLevel->FarMoveActor( P, To, 0, 0 );
+		FVector To( appAtof(*Tok[0]), appAtof(*Tok[1]), appAtof(*Tok[2]) );
+		UBOOL Moved = P->GetLevel()->FarMoveActor( P, To, 0, 0 );
 		P->Velocity = FVector(0,0,0);
 		P->Acceleration = FVector(0,0,0);
 		if( N>=4 )
 		{
-			INT Yaw = appAtoi( Tok[3] );
-			INT Pitch = N>=5 ? appAtoi( Tok[4] ) : 0;
+			INT Yaw = appAtoi( *Tok[3] );
+			INT Pitch = N>=5 ? appAtoi( *Tok[4] ) : 0;
 			P->Rotation = FRotator( 0, Yaw, 0 );
 			P->ViewRotation = FRotator( Pitch, Yaw, 0 );
 		}
-		WhereAmI( P, Pos );
-		appSprintf( Line, "TELEPORT %s: %s", Moved ? "ok" : "failed (no room there)", Pos );
-		CheatLog( Out, Line );
+		CheatLog( Ar, *FString::Printf( TEXT("TELEPORT %s: %s"), Moved ? TEXT("ok") : TEXT("failed (no room there)"), *WhereAmI( P ) ) );
 		return 1;
 	}
 	return 0;

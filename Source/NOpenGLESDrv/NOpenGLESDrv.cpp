@@ -1,13 +1,11 @@
 #include "SDL2/SDL.h"
+#ifndef __EMSCRIPTEN__
 #include "glad.h"
+#endif
 #include "glm/matrix.hpp"
 #include "glm/ext/matrix_clip_space.hpp"
 
 #include "NOpenGLESDrvPrivate.h"
-
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-#include <emscripten/html5_webgl.h>
-#endif
 
 /*-----------------------------------------------------------------------------
 	GLSL shaders.
@@ -64,35 +62,42 @@ static constexpr DWORD AttribSizes[AT_Count] = {
 // max vertices in a single draw call
 #define MAX_VERTS 32768
 
-void UNOpenGLESRenderDevice::InternalClassInitializer( UClass* Class )
+void UNOpenGLESRenderDevice::StaticConstructor()
 {
-	guardSlow(UNOpenGLESRenderDevice::InternalClassInitializer);
-	new(Class, "NoFiltering",    RF_Public)UBoolProperty( CPP_PROPERTY(NoFiltering),    "Options", CPF_Config );
-	new(Class, "Overbright",     RF_Public)UBoolProperty( CPP_PROPERTY(Overbright),     "Options", CPF_Config );
-	new(Class, "DetailTextures", RF_Public)UBoolProperty( CPP_PROPERTY(DetailTextures), "Options", CPF_Config );
-	new(Class, "UseVAO",         RF_Public)UBoolProperty( CPP_PROPERTY(UseVAO),         "Options", CPF_Config );
-	new(Class, "UseBGRA",        RF_Public)UBoolProperty( CPP_PROPERTY(UseBGRA),        "Options", CPF_Config );
-	new(Class, "MaxAnisotropy",  RF_Public)UFloatProperty( CPP_PROPERTY(MaxAnisotropy),  "Options", CPF_Config );
-	new(Class, "NumAASamples",   RF_Public)UIntProperty( CPP_PROPERTY(NumAASamples),     "Options", CPF_Config );
-	new(Class, "SwapInterval",   RF_Public)UIntProperty ( CPP_PROPERTY(SwapInterval),   "Options", CPF_Config );
-	unguardSlow;
-}
-
-UNOpenGLESRenderDevice::UNOpenGLESRenderDevice()
-{
+	guardSlow(UNOpenGLESRenderDevice::StaticConstructor);
+	new(GetClass(), "NoFiltering",    RF_Public)UBoolProperty( CPP_PROPERTY(NoFiltering),    "Options", CPF_Config );
+	new(GetClass(), "Overbright",     RF_Public)UBoolProperty( CPP_PROPERTY(Overbright),     "Options", CPF_Config );
+	new(GetClass(), "DetailTextures", RF_Public)UBoolProperty( CPP_PROPERTY(DetailTextures), "Options", CPF_Config );
+	new(GetClass(), "UseVAO",         RF_Public)UBoolProperty( CPP_PROPERTY(UseVAO),         "Options", CPF_Config );
+	new(GetClass(), "UseBGRA",        RF_Public)UBoolProperty( CPP_PROPERTY(UseBGRA),        "Options", CPF_Config );
+	new(GetClass(), "MaxAnisotropy",  RF_Public)UFloatProperty( CPP_PROPERTY(MaxAnisotropy),  "Options", CPF_Config );
+	new(GetClass(), "NumAASamples",   RF_Public)UIntProperty( CPP_PROPERTY(NumAASamples),     "Options", CPF_Config );
+	new(GetClass(), "SwapInterval",   RF_Public)UIntProperty( CPP_PROPERTY(SwapInterval),     "Options", CPF_Config );
+	// Compiled defaults, on the class default object, where the ini overrides them (the constructor runs on an
+	// object the ini has already filled). They match the web ini.
 	DetailTextures = true;
 	Overbright = true;
 	NoFiltering = false;
 	UseVAO = false;
 	UseBGRA = true;
-	MaxAnisotropy = 16.f;   // clamped at Init to whatever the driver actually reports
+	MaxAnisotropy = 16.f;   // clamped at Init to the driver's maximum
 	NumAASamples = 4;
-	CurrentBrightness = -1.f;
-	SwapInterval = 1;
+	SwapInterval = 1;	// 0 off, 1 vsync, -1 adaptive
+	unguardSlow;
 }
 
-// This driver's glad_es has no anisotropic entry, so its GLAD_GL_* table cannot answer here: ask the extension
-// string of the context this driver renders into instead.
+UNOpenGLESRenderDevice::UNOpenGLESRenderDevice()
+{
+	// Nothing configurable here (see StaticConstructor).
+	CurrentBrightness = -1.f;
+}
+
+/*-----------------------------------------------------------------------------
+	BGRA capability.
+-----------------------------------------------------------------------------*/
+
+// Extension tests ask the live context's GL_EXTENSIONS, on every platform (the web compiles no glad, and the
+// vendored glad_es has no EXT_texture_filter_anisotropic flag).
 #include <string.h>
 #ifdef __EMSCRIPTEN__
 extern "C" int ufront_backbuffer_samples( int Samples ); // msaa-backbuffer.js
@@ -102,6 +107,7 @@ static UBOOL NOpenGLESHasExtension( const char* Name )
 	const char* Exts = (const char*)glGetString( GL_EXTENSIONS );
 	if( !Exts || !Name || !*Name )
 		return 0;
+	// Whole-token match: "GL_EXT_texture_format_BGRA8888" must not be satisfied by a longer neighbour.
 	const size_t Len = strlen( Name );
 	for( const char* P = Exts; ( P = strstr( P, Name ) ) != NULL; P += Len )
 	{
@@ -112,14 +118,19 @@ static UBOOL NOpenGLESHasExtension( const char* Name )
 	}
 	return 0;
 }
-// WebGL spells extensions without the "GL_" prefix, so try both.
-static UBOOL NOpenGLESHasAniso()
+// WebGL spells extensions without the "GL_" prefix (EXT_texture_format_BGRA8888), so try both.
+static UBOOL NOpenGLESHasExtensionEither( const char* GLName )
 {
-	return NOpenGLESHasExtension( "GL_EXT_texture_filter_anisotropic" )
-		|| NOpenGLESHasExtension( "EXT_texture_filter_anisotropic" );
+	if( NOpenGLESHasExtension( GLName ) )
+		return 1;
+	return ( strncmp( GLName, "GL_", 3 ) == 0 ) ? NOpenGLESHasExtension( GLName + 3 ) : 0;
 }
+#define UFRONT_GLES_BGRA_SUPPORTED()                                  \
+	( NOpenGLESHasExtensionEither( "GL_APPLE_texture_format_BGRA8888" ) || \
+	  NOpenGLESHasExtensionEither( "GL_EXT_texture_format_BGRA8888" )   || \
+	  NOpenGLESHasExtensionEither( "GL_MESA_bgra" ) )
 
-// EXT_texture_filter_anisotropic tokens: an optional extension, so define them where the headers do not.
+// EXT_texture_filter_anisotropic tokens, for headers that lack them.
 #ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
 #endif
@@ -127,20 +138,23 @@ static UBOOL NOpenGLESHasAniso()
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
 #endif
 
-UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport )
+#define UFRONT_GLES_HAS_ANISO() NOpenGLESHasExtensionEither( "GL_EXT_texture_filter_anisotropic" )
+
+UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
 {
 	guard(UNOpenGLESRenderDevice::Init)
+	debugf( NAME_Log, TEXT("NOpenGLESDrv::Init: NewX=%d, NewY=%d, ColorBytes=%d, Fullscreen=%d"), NewX, NewY, NewColorBytes, Fullscreen );
 
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-	// The context was created with emscripten_webgl_create_context, not through SDL, so SDL_GL_GetProcAddress
-	// has no context to resolve against and returns nulls. Emscripten's own resolver is context-aware and
-	// works on the worker.
-	if( !gladLoadGLES2Loader( (GLADloadproc)&emscripten_webgl_get_proc_address ) )
+	// The viewport takes the mode: its window size and, through the blit flags, whether the absolute mouse path
+	// is available to UWindow (a windowed viewport), which a tap on a touch screen needs.
+	if( !InViewport->ResizeViewport( Fullscreen ? (BLIT_Fullscreen | BLIT_OpenGL) : (BLIT_HardwarePaint | BLIT_OpenGL), NewX, NewY, NewColorBytes ) )
 	{
-		debugf( NAME_Warning, "Could not load GLES2 via emscripten_webgl_get_proc_address" );
+		debugf( NAME_Warning, TEXT("NOpenGLESDrv: could not resize the viewport to %ix%i"), NewX, NewY );
 		return false;
 	}
-#else
+
+#ifndef __EMSCRIPTEN__
+	// Resolve the GLES2 entry points through SDL.
 	if( !gladLoadGLES2Loader( &SDL_GL_GetProcAddress ) )
 	{
 		debugf( NAME_Warning, "Could not load GLES2: %s", SDL_GetError() );
@@ -150,14 +164,14 @@ UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport )
 
 	debugf( NAME_Log, "Got OpenGL %s", glGetString( GL_VERSION ) );
 	{
-		// Log the depth and stencil the default framebuffer really has: a 16-bit depth buffer z-fights in bands.
+		// The depth the default framebuffer really has (on the web, Emscripten's emulated framebuffer, which
+		// offscreen-depth24.sh makes 24-bit).
 		GLint DepthBits = 0, StencilBits = 0;
 		glGetIntegerv( GL_DEPTH_BITS, &DepthBits );
 		glGetIntegerv( GL_STENCIL_BITS, &StencilBits );
 		debugf( NAME_Log, "NOpenGLES: default framebuffer depth %d bits, stencil %d bits", DepthBits, StencilBits );
 	}
 
-	NoVolumetricBlend = true;
 	SupportsFogMaps = true;
 	SupportsDistanceFog = true;
 
@@ -184,61 +198,52 @@ UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport )
 	{
 		glGenBuffers( 1, &GLBuf );
 		glBindBuffer( GL_ARRAY_BUFFER, GLBuf );
-		glBufferData( GL_ARRAY_BUFFER, VtxDataSize * sizeof(FLOAT), (void*)VtxData, GL_DYNAMIC_DRAW ); // a size in bytes, not floats
+		glBufferData( GL_ARRAY_BUFFER, VtxDataSize * sizeof(FLOAT), (void*)VtxData, GL_DYNAMIC_DRAW ); // a size in bytes
 	}
 
-	// Anisotropic filtering: clamp to what the driver advertises instead of trusting the ini; 1.0 is isotropic
-	// (the GL default), so "off" needs no special case.
+	// Anisotropic filtering: clamp the requested level to the context's maximum, 1 (isotropic) without the
+	// extension.
 	if( MaxAnisotropy > 1.f )
 	{
-		if( NOpenGLESHasAniso() )
+		if( UFRONT_GLES_HAS_ANISO() )
 		{
 			GLfloat DriverMax = 1.f;
 			glGetFloatv( GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &DriverMax );
 			if( DriverMax < 1.f )
-				DriverMax = 1.f;
+				DriverMax = 1.f;                       // some drivers answer 0 when the query is unsupported
 			if( MaxAnisotropy > DriverMax )
 				MaxAnisotropy = DriverMax;
-			debugf( "GLES2: anisotropic filtering %.0fx (driver max %.0fx)", MaxAnisotropy, DriverMax );
+			debugf( NAME_Log, "GLES2: anisotropic filtering %.0fx (driver max %.0fx)", MaxAnisotropy, DriverMax );
 		}
 		else
 		{
-			debugf( "GLES2: anisotropic filtering requested but unsupported; disabling" );
+			debugf( NAME_Log, "GLES2: anisotropic filtering requested but unsupported; disabling" );
 			MaxAnisotropy = 1.f;
 		}
 	}
 
 #ifdef __EMSCRIPTEN__
-	// Antialiasing is a multisampled emulated back buffer (msaa-backbuffer.js); requested or released on every Init,
-	// since a context outlives a device.
+	// Antialiasing on the web is a multisampled emulated back buffer (msaa-backbuffer.js); asked for or given back
+	// on every Init, since a context outlives a device.
 	{
 		const INT Got = ufront_backbuffer_samples( NumAASamples > 1 ? NumAASamples : 0 );
 		if( Got > 1 )
-			debugf( "GLES2: antialiasing %dx (multisampled back buffer)", Got );
+			debugf( NAME_Log, "GLES2: antialiasing %dx (multisampled back buffer)", Got );
 		else if( NumAASamples > 1 )
-			debugf( "GLES2: antialiasing (%d samples) unavailable on this context", NumAASamples );
+			debugf( NAME_Log, "GLES2: antialiasing (%d samples) unavailable on this context", NumAASamples );
 		else
-			debugf( "GLES2: antialiasing off" );
+			debugf( NAME_Log, "GLES2: antialiasing off" );
 	}
 #else
-	// The samples belong to the window's surface, which NSDLViewport requested from NumAASamples before this
-	// driver ran: report what the surface has.
-	{
-		GLint Samples = 0;
-		glGetIntegerv( GL_SAMPLES, &Samples );
-		if( Samples > 1 )
-			debugf( "GLES2: antialiasing %dx (multisampled window)", (INT)Samples );
-		else if( NumAASamples > 1 )
-			debugf( "GLES2: antialiasing (%d samples) unavailable on this window", NumAASamples );
-		else
-			debugf( "GLES2: antialiasing off" );
-	}
+	// Natively the context is made before this driver runs, so NumAASamples is only reported.
+	if( NumAASamples > 0 )
+		debugf( NAME_Log, "GLES2: AA requested (%d samples nominal)", NumAASamples );
 #endif
 
 	if( UseBGRA )
 	{
 		// check if BGRA is actually supported
-		if( !( GLAD_GL_APPLE_texture_format_BGRA8888 || GLAD_GL_EXT_texture_format_BGRA8888 || GLAD_GL_MESA_bgra ) )
+		if( !UFRONT_GLES_BGRA_SUPPORTED() )
 		{
 			debugf( "GLES2: BGRA8888 enabled, but not supported; disabling" );
 			UseBGRA = false;
@@ -278,6 +283,25 @@ UBOOL UNOpenGLESRenderDevice::Init( UViewport* InViewport )
 	CurrentBrightness = -1.f;
 	Viewport = InViewport;
 
+	// Set initial viewport size
+	glViewport( 0, 0, NewX, NewY );
+	debugf( NAME_Log, TEXT("NOpenGLESDrv::Init complete, viewport set to %dx%d"), NewX, NewY );
+
+	return true;
+	unguard;
+}
+
+UBOOL UNOpenGLESRenderDevice::SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen )
+{
+	guard(UNOpenGLESRenderDevice::SetRes);
+	debugf( NAME_Log, TEXT("NOpenGLESDrv::SetRes: NewX=%d, NewY=%d"), NewX, NewY );
+	if( !Viewport->ResizeViewport( Fullscreen ? (BLIT_Fullscreen | BLIT_OpenGL) : (BLIT_HardwarePaint | BLIT_OpenGL), NewX, NewY, NewColorBytes ) )
+	{
+		debugf( NAME_Warning, TEXT("NOpenGLESDrv: could not resize the viewport to %ix%i"), NewX, NewY );
+		return false;
+	}
+	// Update GL viewport when resolution changes
+	glViewport( 0, 0, NewX, NewY );
 	return true;
 	unguard;
 }
@@ -288,7 +312,7 @@ void UNOpenGLESRenderDevice::Exit()
 
 	debugf( NAME_Log, "Shutting down OpenGL ES2 renderer" );
 
-	Flush();
+	Flush( 0 );
 
 	if( Compose )
 	{
@@ -311,13 +335,13 @@ void UNOpenGLESRenderDevice::PostEditChange()
 	unguard;
 }
 
-void UNOpenGLESRenderDevice::Flush()
+void UNOpenGLESRenderDevice::Flush( UBOOL AllowPrecache )
 {
 	guard(UNOpenGLESRenderDevice::Flush);
 
 	if( TexAlloc.Num() )
 	{
-		debugf( NAME_Log, "Flushing %d/%d textures", TexAlloc.Num(), BindMap.Size() );
+		debugf( NAME_Log, "Flushing %d textures", TexAlloc.Num() );
 		ResetTexture( 0 );
 		ResetTexture( 1 );
 		ResetTexture( 2 );
@@ -331,7 +355,7 @@ void UNOpenGLESRenderDevice::Flush()
 	unguard;
 }
 
-UBOOL UNOpenGLESRenderDevice::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UNOpenGLESRenderDevice::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	return false;
 }
@@ -340,13 +364,15 @@ void UNOpenGLESRenderDevice::Lock( FPlane FlashScale, FPlane FlashFog, FPlane Sc
 {
 	guard(UNOpenGLESRenderDevice::Lock);
 
+
 	glClearColor( ScreenClear.X, ScreenClear.Y, ScreenClear.Z, ScreenClear.W );
 	glClearDepthf( 1.f );
 	glDepthFunc( GL_LEQUAL );
 
+	// The client's Brightness (0..1; the shader scales by 0.5 + Brightness).
 	FLOAT TargetBrightness = CurrentBrightness;
-	if( Viewport && Viewport->Client )
-		TargetBrightness = Viewport->Client->Brightness;
+	if( Viewport && Viewport->GetOuterUClient() )
+		TargetBrightness = Viewport->GetOuterUClient()->Brightness;
 	else if( CurrentBrightness < 0.f )
 		TargetBrightness = 0.5f;
 
@@ -368,7 +394,6 @@ void UNOpenGLESRenderDevice::Lock( FPlane FlashScale, FPlane FlashFog, FPlane Sc
 		ColorMod = FPlane( FlashFog.X, FlashFog.Y, FlashFog.Z, 1.f - Min( FlashScale.X * 2.f, 1.f ) );
 	else
 		ColorMod = FPlane( 0.f, 0.f, 0.f, 0.f );
-
 
 	unguard;
 }
@@ -532,7 +557,7 @@ void UNOpenGLESRenderDevice::Draw2DLine( FSceneNode* Frame, FPlane Color, DWORD 
 
 }
 
-void UNOpenGLESRenderDevice::Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2 )
+void UNOpenGLESRenderDevice::Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z )
 {
 
 }
@@ -560,16 +585,16 @@ void UNOpenGLESRenderDevice::EndFlash( )
 
 	BeginPoly();
 		AttribFloat3( RFX2 * -Z, RFY2 * -Z, Z );
-		AttribFloat4( &ColorMod.R );
+		AttribFloat4( &ColorMod.X );
 		PolyVertex();
 		AttribFloat3( RFX2 * +Z, RFY2 * -Z, Z );
-		AttribFloat4( &ColorMod.R );
+		AttribFloat4( &ColorMod.X );
 		PolyVertex();
 		AttribFloat3( RFX2 * +Z, RFY2 * +Z, Z );
-		AttribFloat4( &ColorMod.R );
+		AttribFloat4( &ColorMod.X );
 		PolyVertex();
 		AttribFloat3( RFX2 * -Z, RFY2 * +Z, Z );
-		AttribFloat4( &ColorMod.R );
+		AttribFloat4( &ColorMod.X );
 		PolyVertex();
 	EndPoly();
 
@@ -590,7 +615,7 @@ void UNOpenGLESRenderDevice::PopHit( INT Count, UBOOL bForce )
 
 }
 
-void UNOpenGLESRenderDevice::GetStats( char* Result )
+void UNOpenGLESRenderDevice::GetStats( TCHAR* Result )
 {
 	guard(UNOpenGLESRenderDevice::GetStats)
 
@@ -606,24 +631,23 @@ void UNOpenGLESRenderDevice::ReadPixels( FColor* Pixels )
 	// The frame drawn so far, batched triangles included.
 	FlushTriangles();
 
-	// A read packs rows (GL_PACK_ALIGNMENT); RGBA rows are 4-byte aligned already, 1 just says so.
+	// A read packs rows: PACK alignment, 1 (RGBA rows are 4-byte aligned anyway).
 	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
 	glReadPixels( 0, 0, Viewport->SizeX, Viewport->SizeY, GL_RGBA, GL_UNSIGNED_BYTE, (void*)Pixels );
 
-	// Swap RGBA -> BGRA and flip vertically.
-	for( INT i=0; i<Viewport->SizeY/2; i++ )
+	// GL reads rows bottom-up; SHOT takes them top-down, in BGRA. Flip the rows and swap RGBA -> BGRA in one pass.
+	const INT SizeX = Viewport->SizeX, SizeY = Viewport->SizeY;
+	for( INT Y = 0; Y < ( SizeY + 1 ) / 2; ++Y )
 	{
-		for( INT j=0; j<Viewport->SizeX; j++ )
+		FColor* Top    = Pixels + Y * SizeX;
+		FColor* Bottom = Pixels + ( SizeY - 1 - Y ) * SizeX;
+		for( INT X = 0; X < SizeX; ++X )
 		{
-			Exchange( Pixels[j+i*Viewport->SizeX].R, Pixels[j+(Viewport->SizeY-1-i)*Viewport->SizeX].B );
-			Exchange( Pixels[j+i*Viewport->SizeX].G, Pixels[j+(Viewport->SizeY-1-i)*Viewport->SizeX].G );
-			Exchange( Pixels[j+i*Viewport->SizeX].B, Pixels[j+(Viewport->SizeY-1-i)*Viewport->SizeX].R );
+			const FColor T = Top[X], B = Bottom[X];
+			Top[X].R    = B.B; Top[X].G    = B.G; Top[X].B    = B.R; Top[X].A    = B.A;
+			Bottom[X].R = T.B; Bottom[X].G = T.G; Bottom[X].B = T.R; Bottom[X].A = T.A;
 		}
 	}
-	// An odd height's middle row stays where it is: only its R and B swap.
-	if( Viewport->SizeY & 1 )
-		for( INT j=0; j<Viewport->SizeX; j++ )
-			Exchange( Pixels[j+(Viewport->SizeY/2)*Viewport->SizeX].R, Pixels[j+(Viewport->SizeY/2)*Viewport->SizeX].B );
 
 	unguard;
 }
@@ -655,10 +679,9 @@ void UNOpenGLESRenderDevice::UpdateUniforms()
 	if( UniformsChanged[UF_Brightness] )
 	{
 		FlushTriangles();
-		// A modulated poly multiplies the framebuffer by 2*texel, so its neutral grey must stay exactly 0.5; the
-		// brightness scale (0.5 + 1.5*B in the shader) would lift every modulated sprite, stacking per overlapping
-		// quad. While PF_Modulated is the current blend, send the neutral value (1/3, a factor of exactly 1.0).
-		glUniform1f( ShaderInfo->Uniforms[UF_Brightness], ( CurrentPolyFlags & PF_Modulated ) ? ( 1.f / 3.f ) : CurrentBrightness );
+		// A modulated poly multiplies the framebuffer by 2*texel, so its neutral grey must stay exactly 0.5: send the
+		// neutral brightness while PF_Modulated is the current blend.
+		glUniform1f( ShaderInfo->Uniforms[UF_Brightness], ( CurrentPolyFlags & PF_Modulated ) ? 0.5f : CurrentBrightness );
 		UniformsChanged[UF_Brightness] = false;
 	}
 
@@ -689,7 +712,7 @@ GLuint UNOpenGLESRenderDevice::CompileShader( GLenum Type, const char* Text )
 	glGetShaderiv( Id, GL_COMPILE_STATUS, &Status );
 	if( !Status )
 	{
-		char Tmp[2048] = { 0 };
+		char Tmp[2048];
 		glGetShaderInfoLog( Id, sizeof(Tmp), NULL, Tmp );
 		appErrorf( "%s shader compilation failed:\n%s", ( Type == GL_FRAGMENT_SHADER ) ? "Fragment" : "Vertex", Tmp );
 	}
@@ -724,9 +747,10 @@ UNOpenGLESRenderDevice::FCachedShader* UNOpenGLESRenderDevice::CreateShader( DWO
 
 	static const char* ShaderVersion = "#version 100\n";
 
-	FCachedShader* NewShader = ShaderMap.Add( ShaderFlags, FCachedShader() );
-	verify(NewShader);
-	NewShader->Flags = ShaderFlags;
+	FCachedShader NewShaderValue;
+	NewShaderValue.Flags = ShaderFlags;
+	FCachedShader& NewShaderRef = ShaderMap.Set( ShaderFlags, NewShaderValue );
+	FCachedShader* NewShader = &NewShaderRef;
 
 	FString VSText;
 	FString FSText;
@@ -738,13 +762,19 @@ UNOpenGLESRenderDevice::FCachedShader* UNOpenGLESRenderDevice::CreateShader( DWO
 	{
 		if( ShaderFlags & Flag )
 		{
-			VSText.Appendf( "#define %s %u\n", FlagNames[FlagNum], Flag );
-			FSText.Appendf( "#define %s %u\n", FlagNames[FlagNum], Flag );
+			TCHAR Buf[256];
+			appSprintf( Buf, TEXT("#define %s %u\n"), FlagNames[FlagNum], Flag );
+			VSText += Buf;
+			FSText += Buf;
 		}
 	}
 
 	if( Overbright )
-		FSText.Appendf( "#define LIGHTMAP_OVERBRIGHT %f\n", LIGHTMAP_OVERBRIGHT );
+	{
+		TCHAR Buf[256];
+		appSprintf( Buf, TEXT("#define LIGHTMAP_OVERBRIGHT %f\n"), LIGHTMAP_OVERBRIGHT );
+		FSText += Buf;
+	}
 
 	VSText += VertShaderGLSL;
 	FSText += FragShaderGLSL;
@@ -777,7 +807,7 @@ UNOpenGLESRenderDevice::FCachedShader* UNOpenGLESRenderDevice::CreateShader( DWO
 	glGetProgramiv( Prog, GL_LINK_STATUS, &Status );
 	if( !Status )
 	{
-		char Tmp[2048] = { 0 };
+		char Tmp[2048];
 		glGetProgramInfoLog( Prog, sizeof(Tmp), NULL, Tmp );
 		appErrorf( "Failed to link shader %08x:\n%s", ShaderFlags, Tmp );
 	}
@@ -870,7 +900,7 @@ void UNOpenGLESRenderDevice::SetSceneNode( FSceneNode* Frame )
 		Aspect = Frame->FY / Frame->FX;
 		RFX2 = 2.0f * RProjZ / Frame->FX;
 		RFY2 = 2.0f * RProjZ * Aspect / Frame->FY;
-		MtxProj = glm::frustum( -RProjZ, +RProjZ, -Aspect * RProjZ, +Aspect * RProjZ, 1.f, 65336.f );
+		MtxProj = glm::frustum( -RProjZ, +RProjZ, -Aspect * RProjZ, +Aspect * RProjZ, 1.f, 32768.f );
 		MtxMVP = MtxProj * MtxModelView;
 		CurrentSceneNode.FX = Frame->FX;
 		CurrentSceneNode.FY = Frame->FY;
@@ -954,7 +984,7 @@ void UNOpenGLESRenderDevice::UpdateTextureFilter( const FTextureInfo& Info, DWOR
 	{
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, ( Info.NumMips > 1 ) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR );
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
-		// Anisotropy only applies on the smooth path, and only with mips to sample across.
+		// Anisotropy on the smooth path, with mips to sample across; MaxAnisotropy is clamped at Init.
 		if( MaxAnisotropy > 1.f && Info.NumMips > 1 )
 			glTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, MaxAnisotropy );
 	}
@@ -1005,7 +1035,7 @@ void UNOpenGLESRenderDevice::SetTexture( INT TMU, FTextureInfo& Info, DWORD Poly
 	QWORD NewCacheID = Info.CacheID;
 	if( ( PolyFlags & PF_Masked ) && Info.Palette )
 		NewCacheID |= MASKED_TEXTURE_TAG;
-	UBOOL RealtimeChanged = ( Info.TextureFlags & TF_RealtimeChanged );
+	UBOOL RealtimeChanged = Info.bRealtimeChanged;
 	if( NewCacheID == Tex.CurrentCacheID && !RealtimeChanged )
 		return;
 
@@ -1018,7 +1048,9 @@ void UNOpenGLESRenderDevice::SetTexture( INT TMU, FTextureInfo& Info, DWORD Poly
 	if( !Bind )
 	{
 		// New texture.
-		Bind = BindMap.Add( NewCacheID, FCachedTexture() );
+		FCachedTexture NewTexture;
+		FCachedTexture& TexRef = BindMap.Set( NewCacheID, NewTexture );
+		Bind = &TexRef;
 		glGenTextures( 1, &Bind->Id );
 		TexAlloc.AddItem( Bind->Id );
 	}
@@ -1029,7 +1061,7 @@ void UNOpenGLESRenderDevice::SetTexture( INT TMU, FTextureInfo& Info, DWORD Poly
 	if( !OldBind || RealtimeChanged )
 	{
 		// New texture or it has changed, upload it.
-		Info.TextureFlags &= ~TF_RealtimeChanged;
+		Info.bRealtimeChanged = 0;
 		UploadTexture( Info, ( PolyFlags & PF_Masked ), !OldBind );
 		// TODO: This depends on PolyFlags, not Info.
 		UpdateTextureFilter( Info, PolyFlags );
@@ -1059,7 +1091,7 @@ void UNOpenGLESRenderDevice::UploadTexture( FTextureInfo& Info, UBOOL Masked, UB
 	// Upload all mips.
 	for( INT MipIndex = 0; MipIndex < Info.NumMips; ++MipIndex )
 	{
-		const FMipmap* Mip = Info.Mips[MipIndex];
+		FMipmapBase* Mip = Info.Mips[MipIndex];
 		if( !Mip || !Mip->DataPtr ) break;
 		BYTE* UploadBuf;
 		GLenum UploadFormat;
@@ -1076,32 +1108,14 @@ void UNOpenGLESRenderDevice::UploadTexture( FTextureInfo& Info, UBOOL Masked, UB
 			if( Masked )
 			{
 				// index 0 is transparent
-#if __INTEL_BYTE_ORDER__
 				for( DWORD i = 0; i < Count; ++i, ++Src )
 					*Dst++ = *Src ? ( Pal[*Src] | ALPHA_MASK ) : 0;
-#else
-				for( DWORD i = 0; i < Count; ++i, ++Src )
-				{
-					FColor Color = Info.Palette[*Src];
-					Color.A = *Src ? 255 : 0;
-					*Dst++ = (Color.R << 24) | (Color.G << 16) | (Color.B << 8) | Color.A;
-				}
-#endif
 			}
 			else
 			{
 				// index 0 is whatever
-#if __INTEL_BYTE_ORDER__
 				for( DWORD i = 0; i < Count; ++i )
 					*Dst++ = ( Pal[*Src++] | ALPHA_MASK );
-#else
-				for( DWORD i = 0; i < Count; ++i, ++Src )
-				{
-					FColor Color = Info.Palette[*Src];
-					Color.A = 255;
-					*Dst++ = (Color.R << 24) | (Color.G << 16) | (Color.B << 8) | Color.A;
-				}
-#endif
 			}
 		}
 		else if( UseBGRA )

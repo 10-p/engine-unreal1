@@ -1,16 +1,13 @@
 #include <stdlib.h>
 
-// No background music decoder thread: on the web the libxmp stream is pumped from Update() each frame instead.
-#ifdef __EMSCRIPTEN__
-#define NOPENAL_NO_MUSIC_THREAD 1
-#endif
+// One code path on every target: the web links the openal-soft fork too (cmake/OpenALSoft.cmake: mixed on a
+// pthread, played by an AudioWorklet). Music is pumped from Update(); there is no decoder thread.
 
 #include "AL/al.h"
 #include "AL/alc.h"
 #include "AL/alext.h"
-// EFX is resolved at run time and never linked (no AL_ALEXT_PROTOTYPES): linked EFX calls would be a link error
-// against an OpenAL without EFX, and this driver runs on whatever OpenAL a platform has. The pointers live in
-// `Efx` below.
+// EFX is resolved at run time, never linked (no AL_ALEXT_PROTOTYPES), so the driver links against an OpenAL
+// without EFX and plays everything but reverb there. The pointers live in `Efx` below.
 #if defined(__has_include)
 #  if __has_include("AL/efx.h")
 #    define NOPENAL_HAVE_EFX_HEADERS 1
@@ -23,8 +20,8 @@
 #include "AL/efx-presets.h"
 #else
 // A core-only SDK (no <AL/efx.h>): spell out the handful of types and enums this driver uses, so it still
-// compiles. efx-presets.h's EAX reverb preset table is not reproduced, so the EAX path compiles out and there
-// is no reverb.
+// compiles. The EAX reverb preset table is efx-presets.h's and is not reproduced — without those headers the
+// EAX path compiles out and there is no reverb.
 #define NOPENAL_NO_EAX 1
 typedef void (AL_APIENTRY *LPALGENEFFECTS)( ALsizei, ALuint* );
 typedef void (AL_APIENTRY *LPALDELETEEFFECTS)( ALsizei, const ALuint* );
@@ -63,12 +60,12 @@ typedef void (AL_APIENTRY *LPALAUXILIARYEFFECTSLOTI)( ALuint, ALenum, ALint );
 	Global implementation.
 -----------------------------------------------------------------------------*/
 
-// EFX's entry points, resolved once in Init and never referenced at link time. `Present` is the whole test the
-// rest of the driver makes: the device advertises ALC_EXT_EFX and every pointer resolved. Without it (a core
-// OpenAL 1.1) everything except reverb plays.
-//
-// File-static: it is per-process state, and the audio subsystem is a native UE1 class whose layout script
-// depends on, so this adds no member to it.
+IMPLEMENT_PACKAGE(NOpenALDrv);
+IMPLEMENT_CLASS(UNOpenALAudioSubsystem);
+
+// EFX's entry points, resolved once in Init. `Present` is the test the rest of the driver makes: the device
+// advertises ALC_EXT_EFX and every pointer resolved. File-static, so the native class's script-visible layout
+// gains no member.
 static struct FNOpenALEfx
 {
 	LPALGENEFFECTS                 GenEffects;
@@ -85,7 +82,7 @@ static struct FNOpenALEfx
 // Resolve them. Call with the context current: alGetProcAddress is context-dependent.
 static UBOOL ResolveEfx( ALCdevice* InDevice )
 {
-	appMemset( &Efx, 0, sizeof(Efx) );
+	appMemzero( &Efx, sizeof(Efx) );
 	if( !alcIsExtensionPresent( InDevice, "ALC_EXT_EFX" ) )
 		return 0;
 	Efx.GenEffects                 = (LPALGENEFFECTS)                 alGetProcAddress( "alGenEffects" );
@@ -114,12 +111,12 @@ static int SDLCALL PauseInBackground( void* Device, SDL_Event* Event )
 	if( Event->type == SDL_APP_DIDENTERBACKGROUND )
 	{
 		AlcDevicePause( (ALCdevice*)Device );
-		debugf( "NOpenALDrv: output paused (the app is in the background)" );
+		debugf( TEXT("NOpenALDrv: output paused (the app is in the background)") );
 	}
 	else if( Event->type == SDL_APP_WILLENTERFOREGROUND )
 	{
 		AlcDeviceResume( (ALCdevice*)Device );
-		debugf( "NOpenALDrv: output resumed" );
+		debugf( TEXT("NOpenALDrv: output resumed") );
 	}
 	return 1;
 }
@@ -136,32 +133,32 @@ static void WatchAppBackground( ALCdevice* InDevice, UBOOL On )
 	if( AlcDevicePause && AlcDeviceResume )
 		SDL_AddEventWatch( PauseInBackground, InDevice );
 	else
-		debugf( NAME_Warning, "NOpenALDrv: this OpenAL cannot pause its device (no ALC_SOFT_pause_device): sound plays on in the background" );
+		debugf( NAME_Warning, TEXT("NOpenALDrv: this OpenAL cannot pause its device (no ALC_SOFT_pause_device): sound plays on in the background") );
 }
 #else
 static void WatchAppBackground( ALCdevice* InDevice, UBOOL On ) {}
 #endif
 
-IMPLEMENT_PACKAGE(NOpenALDrv);
-IMPLEMENT_CLASS(UNOpenALAudioSubsystem);
 
 /*-----------------------------------------------------------------------------
 	UNOpenALAudioSubsystem implementation.
 -----------------------------------------------------------------------------*/
 
-void UNOpenALAudioSubsystem::InternalClassInitializer( UClass* Class )
+void UNOpenALAudioSubsystem::StaticConstructor()
 {
-	guardSlow(UNOpenALAudioSubsystem::InternalClassInitializer);
-	new(Class, "DeviceName",         RF_Public)UStringProperty( CPP_PROPERTY( DeviceName         ), "Audio", CPF_Config, sizeof(DeviceName)-1 );
-	new(Class, "OutputRate",         RF_Public)UIntProperty   ( CPP_PROPERTY( OutputRate         ), "Audio", CPF_Config );
-	new(Class, "MusicVolume",        RF_Public)UByteProperty  ( CPP_PROPERTY( MusicVolume        ), "Audio", CPF_Config );
-	new(Class, "SoundVolume",        RF_Public)UByteProperty  ( CPP_PROPERTY( SoundVolume        ), "Audio", CPF_Config );
-	new(Class, "MasterVolume",       RF_Public)UByteProperty  ( CPP_PROPERTY( MasterVolume       ), "Audio", CPF_Config );
-	new(Class, "AmbientFactor",      RF_Public)UFloatProperty ( CPP_PROPERTY( AmbientFactor      ), "Audio", CPF_Config );
-	new(Class, "DopplerFactor",      RF_Public)UFloatProperty ( CPP_PROPERTY( DopplerFactor      ), "Audio", CPF_Config );
-	new(Class, "UseReverb",          RF_Public)UBoolProperty  ( CPP_PROPERTY( UseReverb          ), "Audio", CPF_Config );
-	new(Class, "UseHRTF",            RF_Public)UBoolProperty  ( CPP_PROPERTY( UseHRTF            ), "Audio", CPF_Config );
-	new(Class, "MusicInterpolation", RF_Public)UByteProperty  ( CPP_PROPERTY( MusicInterpolation ), "Audio", CPF_Config );
+	guardSlow(UNOpenALAudioSubsystem::StaticConstructor);
+	// The config properties (v400 calls StaticConstructor at class registration); the UWindow audio menu reads
+	// and writes them with `get/set ini:Engine.Engine.AudioDevice`. DeviceName is not registered (a fixed char[]):
+	// it stays "", the default AL device.
+	new(GetClass(), TEXT("OutputRate"),         RF_Public)UIntProperty   ( CPP_PROPERTY( OutputRate         ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("MusicVolume"),        RF_Public)UByteProperty  ( CPP_PROPERTY( MusicVolume        ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("SoundVolume"),        RF_Public)UByteProperty  ( CPP_PROPERTY( SoundVolume        ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("MasterVolume"),       RF_Public)UByteProperty  ( CPP_PROPERTY( MasterVolume       ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("AmbientFactor"),      RF_Public)UFloatProperty ( CPP_PROPERTY( AmbientFactor      ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("DopplerFactor"),      RF_Public)UFloatProperty ( CPP_PROPERTY( DopplerFactor      ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("UseReverb"),          RF_Public)UBoolProperty  ( CPP_PROPERTY( UseReverb          ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("UseHRTF"),            RF_Public)UBoolProperty  ( CPP_PROPERTY( UseHRTF            ), TEXT("Audio"), CPF_Config );
+	new(GetClass(), TEXT("MusicInterpolation"), RF_Public)UByteProperty  ( CPP_PROPERTY( MusicInterpolation ), TEXT("Audio"), CPF_Config );
 	unguardSlow;
 }
 
@@ -182,6 +179,10 @@ UNOpenALAudioSubsystem::UNOpenALAudioSubsystem()
 UBOOL UNOpenALAudioSubsystem::Init()
 {
 	guard(UNOpenALAudioSubsystem::Init)
+
+	// The constructor's defaults overwrite the ini values the class defaults carried, so read the
+	// [NOpenALDrv.NOpenALAudioSubsystem] section onto this instance again (only CPF_Config properties).
+	LoadConfig();
 
 	Viewport = NULL;
 	Device = NULL;
@@ -206,9 +207,9 @@ UBOOL UNOpenALAudioSubsystem::Init()
 	if( MusicInterpolation > XMP_INTERP_SPLINE )
 		MusicInterpolation = XMP_INTERP_SPLINE;
 
-	// HRTF is requested with the ALC_HRTF_SOFT key. It is a stereo rendering: asked for alone, a 5.1/7.1 device
-	// renders surround and reports ALC_HRTF_UNSUPPORTED_FORMAT_SOFT, so UseHRTF also asks for the stereo-HRTF
-	// output mode. Off by default: only the player knows whether the output is headphones.
+	// HRTF is a stereo rendering: a surround device asked for HRTF alone renders surround and reports
+	// ALC_HRTF_UNSUPPORTED_FORMAT_SOFT, so UseHRTF also asks for the stereo-HRTF output mode. Off by default: no
+	// browser can tell headphones from speakers, so it is the player's choice.
 	const ALint AttrList[] = {
 		ALC_FREQUENCY, OutputRate,
 		ALC_HRTF_SOFT, UseHRTF ? ALC_TRUE : ALC_FALSE,
@@ -228,21 +229,20 @@ UBOOL UNOpenALAudioSubsystem::Init()
 	alcMakeContextCurrent( Ctx );
 	WatchAppBackground( Device, 1 );
 
-	// Reverb is decided here (context current, so the line below can report it) by what the linked library
-	// offers: with EFX, EFX's EAX reverb; without it, everything except reverb plays.
+	// With EFX, reverb is EFX's EAX reverb; without it everything except reverb plays (the context is current,
+	// so the line below can report it).
 	ResolveEfx( Device );
 	ReverbKind = REVERB_EAX;
 	if( UseReverb && !Efx.Present )
 	{
 		ReverbKind = REVERB_NONE;
-		debugf( "NOpenALDrv: this OpenAL has no EFX (ALC_EXT_EFX) - reverb is off; everything else plays" );
+		debugf( TEXT("NOpenALDrv: this OpenAL has no EFX (ALC_EXT_EFX) - reverb is off; everything else plays") );
 	}
 #if NOPENAL_NO_EAX
-	// Built against a header set with no EFX headers: the EAX preset path does not exist in this binary.
 	if( ReverbKind == REVERB_EAX && UseReverb )
 	{
 		ReverbKind = REVERB_NONE;
-		debugf( "NOpenALDrv: built without the EFX headers - reverb is off" );
+		debugf( TEXT("NOpenALDrv: built without the EFX headers - reverb is off") );
 	}
 #endif
 
@@ -250,9 +250,9 @@ UBOOL UNOpenALAudioSubsystem::Init()
 		// Read back what the library did: a request is not a result.
 		ALCint HRTFActive = 0;
 		alcGetIntegerv( Device, ALC_HRTF_SOFT, 1, &HRTFActive );
-		debugf( "NOpenALDrv: HRTF %s (UseHRTF=%s), reverb %s", HRTFActive ? "ACTIVE" : "inactive",
-			UseHRTF ? "True" : "False",
-			!UseReverb ? "off (UseReverb=False)" : ReverbKind == REVERB_NONE ? "off (no EFX in this OpenAL)" : "on (EAX)" );
+		debugf( TEXT("NOpenALDrv: HRTF %s (UseHRTF=%s), reverb %s"), HRTFActive ? TEXT("ACTIVE") : TEXT("inactive"),
+			UseHRTF ? TEXT("True") : TEXT("False"),
+			!UseReverb ? TEXT("off (UseReverb=False)") : ReverbKind == REVERB_NONE ? TEXT("off (no EFX in this OpenAL)") : TEXT("on (EAX)") );
 	}
 
 	alDistanceModel( AL_LINEAR_DISTANCE_CLAMPED );
@@ -296,8 +296,7 @@ UBOOL UNOpenALAudioSubsystem::Init()
 	USound::Audio = this;
 	UMusic::Audio = this;
 
-	// Spawn music streaming thread.
-	StartMusicThread();
+	// Music is pumped from Update(); there is no decoder thread.
 
 	return true;
 
@@ -307,8 +306,6 @@ UBOOL UNOpenALAudioSubsystem::Init()
 void UNOpenALAudioSubsystem::Destroy()
 {
 	guard(UNOpenALAudioSubsystem::Destroy)
-
-	StopMusicThread();
 
 	USound::Audio = NULL;
 	UMusic::Audio = NULL;
@@ -356,8 +353,6 @@ void UNOpenALAudioSubsystem::Destroy()
 void UNOpenALAudioSubsystem::ShutdownAfterError()
 {
 	guard(UNOpenALAudioSubsystem::Destroy)
-
-	StopMusicThread();
 
 	USound::Audio = NULL;
 	UMusic::Audio = NULL;
@@ -533,7 +528,8 @@ void UNOpenALAudioSubsystem::RegisterSound( USound* Sound )
 	alBufferData( Buf, Format, (const void*)WaveInfo.SampleDataStart, WaveInfo.SampleDataSize, *WaveInfo.pSamplesPerSec );
 
 	Sound->Handle = (void*)(UPTRINT)Buf; // An AL buffer id parked in the engine's pointer-sized handle.
-	Sound->Looping = ( WaveInfo.SampleLoopsNum != 0 ); // the only indication of looping in this version of UE1
+	// v400 USound has no Looping field (v200 did). Looping is decided per-voice by sound slot at PlaySound
+	// time (ambient sounds loop), matching UT99's UGenericAudioSubsystem — see PlaySound below.
 
 	if( !GIsEditor )
 		Sound->Data.Empty();
@@ -654,6 +650,11 @@ UBOOL UNOpenALAudioSubsystem::PlaySound( AActor* Actor, INT Id, USound* Sound, F
 	if( !Viewport )
 		return false;
 
+	// Register the sound the first time it is played, as UGenericAudioSubsystem::GetSound() does: packages can load
+	// before the audio subsystem exists, so the load-time RegisterSound hook (UnAudio.cpp) may not have run.
+	if( Sound && !Sound->Handle && Sound->Data.Num() )
+		RegisterSound( Sound );
+
 	// Allocate a new slot if requested.
 	if( SOUND_SLOT_IS( Id, SLOT_None ) )
 		Id = 16 * --NextId;
@@ -697,7 +698,7 @@ UBOOL UNOpenALAudioSubsystem::PlaySound( AActor* Actor, INT Id, USound* Sound, F
 	Voice->Pitch = Pitch;
 	Voice->Priority = Priority;
 	Voice->Actor = Actor;
-	Voice->Looping = Sound->Looping;
+	Voice->Looping = SOUND_SLOT_IS( Id, SLOT_Ambient ); // v400: ambient sounds loop (matches UGenericAudioSubsystem)
 	Voice->Sound = Sound;
 
 	// Start the voice.
@@ -794,11 +795,9 @@ void UNOpenALAudioSubsystem::Update( FPointRegion Region, FCoords& Listener )
 {
 	guard(UNOpenALAudioSubsystem::Update)
 
-#ifdef NOPENAL_NO_MUSIC_THREAD
-	// No music thread: pump the music stream here each frame instead of in MusicThreadProc. Done before the
-	// realtime early-return so menu/title music keeps streaming when there's no live viewport.
+	// Pump the music stream every frame, before the realtime early-return, so menu and title music keeps
+	// streaming without a live viewport.
 	UpdateMusicBuffers();
-#endif
 
 	if( !Viewport || !Viewport->IsRealtime() )
 		return;
@@ -834,7 +833,7 @@ void UNOpenALAudioSubsystem::Update( FPointRegion Region, FCoords& Listener )
 	// Start new ambient sounds if needed.
 	if( Viewport->Actor && Viewport->Actor->XLevel )
 	{
-		for( INT i = 0; i < Viewport->Actor->XLevel->Num(); i++ )
+		for( INT i = 0; i < Viewport->Actor->XLevel->Actors.Num(); i++ )
 		{
 			AActor* Actor = Viewport->Actor->XLevel->Actors(i);
 			if( !Actor || !Actor->IsValid() )
@@ -1065,7 +1064,7 @@ void UNOpenALAudioSubsystem::UpdateReverb( FPointRegion& Region )
 	guard(UNOpenALAudioSubsystem::UpdateReverb)
 
 	if( ReverbKind == REVERB_NONE )
-		return;   // no reverb: there is no slot to point at a zone
+		return;   // no EFX: there is no slot to point at a zone
 
 	const UBOOL bNewReverb = ( Viewport->Actor && Viewport->Actor->Region.Zone && Viewport->Actor->Region.Zone->bReverbZone );
 
@@ -1097,7 +1096,7 @@ void UNOpenALAudioSubsystem::UpdateReverb( FPointRegion& Region )
 			if( !LoggedReverb )
 			{
 				if( GUfrontLog )
-					debugf( "NOpenALDrv: EAX reverb applied for zone %s (MasterGain %d)", ReverbZone->GetName(), (INT)ReverbZone->MasterGain );
+					debugf( TEXT("NOpenALDrv: EAX reverb applied for zone %s (MasterGain %d)"), ReverbZone->GetName(), ReverbZone->MasterGain );
 				LoggedReverb = 1;
 			}
 		}
@@ -1110,10 +1109,9 @@ void UNOpenALAudioSubsystem::InitReverbEffect()
 {
 	guard(UNOpenALAudioSubsystem::InitReverbEffect)
 
-	// The calls go through the resolved EFX table. Init calls this only when there is reverb (an effect object
-	// exists); REVERB_NONE returns.
 	if( ReverbKind == REVERB_NONE )
-		return;
+		return;   // no EFX: no effect object was created
+
 #if !NOPENAL_NO_EAX
 	EFXEAXREVERBPROPERTIES Reverb = EFX_REVERB_PRESET_GENERIC;
 	Efx.Effecti( ReverbEffect, AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB );
@@ -1145,26 +1143,26 @@ void UNOpenALAudioSubsystem::InitReverbEffect()
 	unguard;
 }
 
-UBOOL UNOpenALAudioSubsystem::Exec( const char* Cmd, FOutputDevice* Out )
+UBOOL UNOpenALAudioSubsystem::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UNOpenALAudioSubsystem::Exec)
 
-	if( ParseCommand( &Cmd, "MusicOrder") )
+	if( ParseCommand( &Cmd, TEXT("MusicOrder") ) )
 	{
 		if( Music && MusicCtx )
 		{
 			FScopedLock Lock( MusicMutex );
-			INT Pos = atoi( Cmd );
-			Out->Logf( "Set music position to %d", Pos );
+			INT Pos = appAtoi( Cmd );
+			Ar.Logf( TEXT("Set music position to %d"), Pos );
 			xmp_set_position( MusicCtx, Pos );
 			MusicSection = Pos;
 			return true;
 		}
 	}
-	else if( ParseCommand( &Cmd, "MusicInterp" ) )
+	else if( ParseCommand( &Cmd, TEXT("MusicInterp") ) )
 	{
 		FScopedLock Lock( MusicMutex );
-		MusicInterpolation = Clamp( atoi( Cmd ), 0, XMP_INTERP_SPLINE );
+		MusicInterpolation = Clamp( appAtoi( Cmd ), 0, XMP_INTERP_SPLINE );
 		if( MusicCtx )
 			xmp_set_player( MusicCtx, XMP_PLAYER_INTERP, MusicInterpolation );
 		return true;
@@ -1175,54 +1173,5 @@ UBOOL UNOpenALAudioSubsystem::Exec( const char* Cmd, FOutputDevice* Out )
 	unguard;
 }
 
-void UNOpenALAudioSubsystem::StartMusicThread()
-{
-	guard(UNOpenALAudioSubsystem::StartMusicThread)
+// Music is decoded incrementally in UpdateMusicBuffers(), pumped from Update() each frame.
 
-#ifdef NOPENAL_NO_MUSIC_THREAD
-	// No background decoder thread: music is pumped from Update() via UpdateMusicBuffers() each frame instead.
-	// StopMusicThread() then does nothing (MusicThread stays null).
-	MusicThreadRunning = false;
-	MusicThread = nullptr;
-#else
-	// This isn't an atomic because we only set it before the thread starts and before we wait on it to join.
-	MusicThreadRunning = true;
-
-	// Joinable: StopMusicThread() joins it, and joining a detached thread is undefined.
-	MusicThread = appThreadSpawn( MusicThreadProc, (void*)this, "MusicThread", false, nullptr );
-	check(MusicThread);
-#endif
-
-	unguard;
-}
-
-void UNOpenALAudioSubsystem::StopMusicThread()
-{
-	guard(UNOpenALAudioSubsystem::StopMusicThread)
-
-	if( MusicThread )
-	{
-		MusicThreadRunning = false;
-		appThreadJoin( MusicThread );
-		MusicThread = nullptr;
-	}
-
-	unguard;
-}
-
-#ifdef PLATFORM_WIN32
-DWORD __stdcall UNOpenALAudioSubsystem::MusicThreadProc( void* Audio )
-#else
-void* UNOpenALAudioSubsystem::MusicThreadProc( void* Audio )
-#endif
-{
-	UNOpenALAudioSubsystem* This = (UNOpenALAudioSubsystem*)Audio;
-
-	while( This->MusicThreadRunning )
-	{
-		This->UpdateMusicBuffers();
-		appSleep( 0.1f );
-	}
-
-	return (THREAD_RET)0;
-}

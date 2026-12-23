@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEdRend.cpp: Unreal editor rendering functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -8,6 +8,7 @@
 
 #include "EditorPrivate.h"
 #include "UnRender.h"
+#pragma DISABLE_OPTIMIZATION
 
 /*-----------------------------------------------------------------------------
 	FPoly drawing.
@@ -25,7 +26,7 @@ void UEditorEngine::DrawFPoly( FSceneNode* Frame, FPoly* EdPoly, FPlane WireColo
 	for( int i=0; i<EdPoly->NumVertices; i++ )
 	{
 		if( (EdPoly->PolyFlags & PF_NotSolid) || (V1->X >= V2->X) )
-			Render->Draw3DLine( Frame, WireColor, LineFlags, *V1, *V2 );
+			Frame->Viewport->RenDev->Draw3DLine( Frame, WireColor, LineFlags, *V1, *V2 );
 		V2 = V1++;
 	}
 
@@ -55,25 +56,25 @@ void UEditorEngine::DrawBoundingBox( FSceneNode* Frame, FBox* Bound, AActor* Act
 		P.X=B[i].X; Q.X=B[i].X;
 		P.Y=B[j].Y; Q.Y=B[j].Y;
 		P.Z=B[0].Z; Q.Z=B[1].Z;
-		Render->Draw3DLine( Frame, C_ScaleBox.Plane(), LINE_Transparent, P, Q );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_ScaleBox.Plane(), LINE_Transparent, P, Q );
 
 		P.Y=B[i].Y; Q.Y=B[i].Y;
 		P.Z=B[j].Z; Q.Z=B[j].Z;
 		P.X=B[0].X; Q.X=B[1].X;
-		Render->Draw3DLine( Frame, C_ScaleBox.Plane(), LINE_Transparent, P, Q );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_ScaleBox.Plane(), LINE_Transparent, P, Q );
 
 		P.Z=B[i].Z; Q.Z=B[i].Z;
 		P.X=B[j].X; Q.X=B[j].X;
 		P.Y=B[0].Y; Q.Y=B[1].Y;
-		Render->Draw3DLine( Frame, C_ScaleBox.Plane(), LINE_Transparent, P, Q );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_ScaleBox.Plane(), LINE_Transparent, P, Q );
 	}
 	for( i=0; i<2; i++ ) for( j=0; j<2; j++ ) for( k=0; k<2; k++ )
 	{
 		P.X=B[i].X; P.Y=B[j].Y; P.Z=B[k].Z;
 		if( Render->Project( Frame, P, SX, SY, NULL ) )
 		{
-			if( Actor ) PUSH_HIT(Frame,HBrushVertex, CastChecked<ABrush>(Actor), P);
-			Frame->Viewport->RenDev->Draw2DPoint( Frame, C_ScaleBoxHi.Plane(), LINE_None, SX-1, SY-1, SX+1, SY+1 );
+			if( Actor ) PUSH_HIT(Frame,HBrushVertex(CastChecked<ABrush>(Actor),P));
+			Frame->Viewport->RenDev->Draw2DPoint( Frame, C_ScaleBoxHi.Plane(), LINE_None, SX-1, SY-1, SX+1, SY+1, P.Z );
 			if( Actor ) POP_HIT(Frame);
 		}
 	}
@@ -83,14 +84,14 @@ void UEditorEngine::DrawBoundingBox( FSceneNode* Frame, FBox* Bound, AActor* Act
 /*-----------------------------------------------------------------------------
 	Level brush drawing.
 -----------------------------------------------------------------------------*/
-#if 1 //WOT
+#if 1
 // far-plane Z clipping distance.
 //!! adding EdClipZ to UEditorEngine causes crash due to data structure size delta
 // For now, I'm going to hack it to avoid changes to EditorEngine.uc and Editor.u
 FLOAT EdClipZ = 0.0;
 #endif
 
-#if 1 //WOT
+#if 1
 //!! Z clipping hack to avoid mucking with Render.dll (see below)
 void UEditorEngine::SetZClipping()
 {
@@ -107,43 +108,29 @@ void UEditorEngine::SetZClipping()
 	ABrush* Actor = Level->Brush();
 	UModel* Brush = Actor->Brush;
 
-	//!! Tim, is this correct? MWP
-	FMemMark MemMark(GMem);
-	FMemMark DynMark(GDynMem);
-	FMemMark SceneMark(GSceneMem);
-
 	// get the Frame for the first wireframe/perspective Viewport available
 	FSceneNode* Frame = 0;
 	for( int i=0; i<Client->Viewports.Num(); i++ )
 	{
 		UViewport* Viewport = Client->Viewports(i);
-		if( Viewport && !Viewport->IsOrtho() && Viewport->IsWire() ) {
+		if( Viewport && !Viewport->IsOrtho() && Viewport->IsWire() )
+		{
 			Frame = Render->CreateMasterFrame( Viewport, Viewport->Actor->Location, Viewport->Actor->ViewRotation, NULL );
 			break;
 		}
 	}
 
 	// abort if no suitable viewport was found
-	if( Frame==NULL ) {
-		//!! Tim, is there a better way to get out of here? MWP
-		SceneMark.Pop();
-		DynMark.Pop();
-		MemMark.Pop();
-		return;
+	if( Frame!=NULL )
+	{
+		// find the distance to the default brush -- if it's behind the viewport, abort (don't set EdClipZ)
+		FBox Box = Brush->GetRenderBoundingBox( Actor, 0 );
+		FVector	Temp = Box.Max - Frame->Coords.Origin;
+		Temp     = Temp.TransformVectorBy( Frame->Coords );
+		if( Temp.Z > 1.0 )
+			EdClipZ = Temp.Z;
+		Render->FinishMasterFrame();
 	}
-
-	// find the distance to the default brush -- if it's behind the viewport, abort (don't set EdClipZ)
-	FBox Box = Brush->GetRenderBoundingBox( Actor, 0 );
-	FVector	Temp = Box.Max - Frame->Coords.Origin;
-	Temp     = Temp.TransformVectorBy( Frame->Coords );
-	if( Temp.Z > 1.0 ) {
-		EdClipZ = Temp.Z;
-	}
-
-	//!! Tim, is this correct? MWP
-	SceneMark.Pop();
-	DynMark.Pop();
-	MemMark.Pop();
 
 	unguard;
 }
@@ -177,18 +164,17 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 			return;
 	}
 
-#if 1 //WOT
+#if 1
 	// reject hidden brushes
 	if( Actor->bHiddenEd )
 	{
 		return;
 	}
 #endif
-
 	// See if we can reject the brush.
 	FScreenBounds Bounds;
 	FBox Box = Brush->GetRenderBoundingBox( Actor, 0 );
-#if 1 //WOT
+#if 1
 	// For Z, XY, and XYZ view frustum clipping, the best design solution seems to be to modify 
 	// URender::BoundVisible to add offsets in the comparisons with >0.0, >0.0, <Frame->FX, <Frame->FY, 
 	// and add far-plane (Z) clipping in URender::Project()...?
@@ -222,10 +208,10 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 		bDrawSelected = Actor->bSelected;
 		if( GEditor->Mode==EM_BrushSnap )
 		{
-			FBox Box = Frame->Viewport->Actor->XLevel->Brush()->Brush->GetRenderBoundingBox( Frame->Viewport->Actor->XLevel->Brush(), 1 );
-			DrawBoundingBox( Frame, &Box, Frame->Viewport->Actor->XLevel->Brush() );
+			FBox Box = Frame->Viewport->Actor->GetLevel()->Brush()->Brush->GetRenderBoundingBox( Frame->Viewport->Actor->GetLevel()->Brush(), 1 );
+			DrawBoundingBox( Frame, &Box, Frame->Viewport->Actor->GetLevel()->Brush() );
 		}
-		PUSH_HIT(Frame,HActor,Actor);
+		PUSH_HIT(Frame,HActor(Actor));
 	}
 	else if( Actor->IsMovingBrush() )
 	{
@@ -233,7 +219,7 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 		bDrawPivot    = Actor->bSelected;
 		bDrawVertices = Actor->bSelected;
 		bDrawSelected = Actor->bSelected;	
-		PUSH_HIT(Frame,HActor,Actor);
+		PUSH_HIT(Frame,HActor(Actor));
 	}
 	else if( Actor->IsStaticBrush() )
 	{
@@ -248,13 +234,13 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 		bDrawPivot    = Actor->bSelected;
 		bDrawVertices = Actor->bSelected;
 		bDrawSelected = Actor->bSelected;
-		PUSH_HIT(Frame,HActor,Actor);
+		PUSH_HIT(Frame,HActor(Actor));
 	}
 
 	// Get the polys.
 	FMemMark Mark(GMem);
-	FPoly* TransformedEdPolys = new(GMem,Brush->Polys->Num())FPoly;
-	FVector		Vertex, *VertPtr, *V1, *V2;
+	FPoly* TransformedEdPolys = new(GMem,Brush->Polys->Element.Num())FPoly;
+	FVector		Vertex, *VertPtr, *V1;
 	FLOAT       X,Y;
 	FPlane      DrawColor,VertexColor,PivColor;
 
@@ -274,7 +260,7 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 	// Transform and draw all FPolys.
 	INT NumTransformed = 0;
 	FPoly* EdPoly = &TransformedEdPolys[0];
-	for( int i=0; i<Brush->Polys->Num(); i++ )
+	for( int i=0; i<Brush->Polys->Element.Num(); i++ )
 	{
 		*EdPoly = Brush->Polys->Element(i);
 		EdPoly->Normal = EdPoly->Normal.TransformVectorBy( Coords );
@@ -299,23 +285,20 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 	POP_HIT(Frame);
 
 	// Draw all vertices.
-	if( bDrawVertices && Brush->Polys->Num()>0 )
+	if( bDrawVertices && Brush->Polys->Element.Num()>0 )
 	{
-		for( int i=0; i<NumTransformed; i++ )
+		for( INT i=0; i<NumTransformed; i++ )
 		{
 			EdPoly = &TransformedEdPolys[i];
-
 			V1 = &EdPoly->Vertex[0];
-			V2 = &EdPoly->Vertex[EdPoly->NumVertices-1];
-			for( int j=0; j<EdPoly->NumVertices; j++ )
+			for( INT j=0; j<EdPoly->NumVertices; j++,V1++ )
 			{
       			if( Render->Project( Frame, *V1, X, Y, NULL ) )
 				{
-					PUSH_HIT(Frame,HBrushVertex, Actor, EdPoly->Vertex[j]);
-         			Frame->Viewport->RenDev->Draw2DPoint( Frame, VertexColor, LINE_None, X-1, Y-1, X+1, Y+1 );
+					PUSH_HIT(Frame,HBrushVertex(Actor,EdPoly->Vertex[j]));
+         			Frame->Viewport->RenDev->Draw2DPoint( Frame, VertexColor, LINE_None, X-1, Y-1, X+1, Y+1, V1->Z );
 					POP_HIT(Frame);
          		}
-				V2 = V1++;
 			}
 		}
 
@@ -323,8 +306,8 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 		Vertex = -Actor->PrePivot.TransformVectorBy(Coords) + Location;
 		if( Render->Project( Frame, Vertex, X, Y, NULL ) )
 		{
-			PUSH_HIT(Frame,HBrushVertex, Actor, Vertex);
-			Frame->Viewport->RenDev->Draw2DPoint( Frame, VertexColor, LINE_None, X-1, Y-1, X+1, Y+1 );
+			PUSH_HIT(Frame,HBrushVertex(Actor,Vertex));
+			Frame->Viewport->RenDev->Draw2DPoint( Frame, VertexColor, LINE_None, X-1, Y-1, X+1, Y+1, Vertex.Z );
 			POP_HIT(Frame);
 		}
 	}
@@ -340,10 +323,10 @@ void UEditorEngine::DrawLevelBrush( FSceneNode* Frame, ABrush* Actor, UBOOL bSta
 void UEditorEngine::DrawLevelBrushes( FSceneNode* Frame, UBOOL bStatic, UBOOL bDynamic, UBOOL bActive )
 {
 	guard(UEditorEngine::DrawLevelBrushes);
-	ULevel* Level=Frame->Viewport->Actor->XLevel;
+	ULevel* Level=Frame->Viewport->Actor->GetLevel();
 	for( DWORD bStaticPass=0; bStaticPass<2; bStaticPass++ )
 	{
-		for( INT iActor=1; iActor<Level->Num(); iActor++ )
+		for( INT iActor=1; iActor<Level->Actors.Num(); iActor++ )
 		{
 			AActor* Actor=Level->Actors(iActor);
 			if( Actor && Actor->IsBrush() && Actor->bStatic!=bStaticPass )
@@ -363,7 +346,7 @@ void UEditorEngine::DrawLevelBrushes( FSceneNode* Frame, UBOOL bStatic, UBOOL bD
 //
 void UEditorEngine::DrawGridSection
 (
-	FSceneNode*	Frame,
+	FSceneNode*		Frame,
 	INT				ViewportLocX,
 	INT				ViewportSXR,
 	INT				ViewportGridY,
@@ -407,7 +390,7 @@ void UEditorEngine::DrawGridSection
 			FPlane Grid       = FPlane(.5,.5,.5,0);
 			FPlane Color      = Background + (Grid-Background) * (((i<<IncBits)&7) ? 0.5 : 1.0);
 			if( i&1 ) Color = Background + (Color-Background) * Alpha;
-			Render->Draw3DLine( Frame, Color, LINE_None, *A, *B );
+			Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_None, *A, *B );
 		}
 	}
 	unguard;
@@ -423,7 +406,7 @@ void UEditorEngine::DrawWireBackground( FSceneNode* Frame )
 	// If clicked on nothing else, clicked on backdrop.
 	FVector V;
 	Render->Deproject( Frame, Frame->Viewport->HitX+Frame->Viewport->HitXL/2, Frame->Viewport->HitY+Frame->Viewport->HitYL/2, V );
-	PUSH_HIT(Frame,HBackdrop, V);
+	PUSH_HIT(Frame,HBackdrop(V));
 	POP_HIT_FORCE(Frame);
 
 	// Vector defining worldbox lines.
@@ -490,48 +473,48 @@ void UEditorEngine::DrawWireBackground( FSceneNode* Frame )
 
 			A.X=+32767.0;  A.Y=0; A.Z=0;
 			B.X=-32767.0;  B.Y=0; B.Z=0;
-        	Render->Draw3DLine( Frame, Color, LINE_None, A, B );
+        	Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_None, A, B );
 
 			A.X=0; A.Y=+32767.0; A.Z=0;
 			B.X=0; B.Y=-32767.0; B.Z=0;
-        	Render->Draw3DLine( Frame, Color, LINE_None, A, B );
+        	Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_None, A, B );
 
 			A.X=0; A.Y=0; A.Z=+32767.0;
 			B.X=0; B.Y=0; B.Z=-32767.0;
-	       	Render->Draw3DLine( Frame, Color, LINE_None, A, B );
+	       	Frame->Viewport->RenDev->Draw3DLine( Frame, Color, LINE_None, A, B );
 		}
 
 		// Draw orthogonal worldframe.
-    	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B1, B2 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B3, B4 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B5, B6 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B7, B8 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B1, B3 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B5, B7 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B2, B4 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B6, B8 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B1, B5 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B2, B6 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B3, B7 );
-     	Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B4, B8 );
+    	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B1, B2 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B3, B4 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B5, B6 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B7, B8 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B1, B3 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B5, B7 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B2, B4 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B6, B8 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B1, B5 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B2, B6 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B3, B7 );
+     	Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_Transparent, B4, B8 );
 	}
 	else if
 	(	(Frame->Viewport->Actor->ShowFlags & SHOW_Frame)
 	&& !(Frame->Viewport->Actor->ShowFlags & SHOW_Backdrop) )
 	{
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B2 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B2 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B3, B4 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B5, B6 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B7, B8 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B3 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B5, B7 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B2, B4 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B6, B8 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B5 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B2, B6 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B3, B7 );
-		Render->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B4, B8 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B2 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B2 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B3, B4 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B5, B6 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B7, B8 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B3 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B5, B7 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B2, B4 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B6, B8 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B1, B5 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B2, B6 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B3, B7 );
+		Frame->Viewport->RenDev->Draw3DLine( Frame, C_WorldBox.Plane(), LINE_DepthCued, B4, B8 );
 
 		// Index of middle line (axis).
 		j=(63-1)/2;
@@ -541,11 +524,11 @@ void UEditorEngine::DrawWireBackground( FSceneNode* Frame )
 
 			A.Y=32767;                          B.Y=-32767.0;
 			A.Z=0.0;							B.Z=0.0;
-			Render->Draw3DLine( Frame, (i==j)?C_GroundHighlight.Plane():C_GroundPlane.Plane(), LINE_DepthCued, A, B );
+			Frame->Viewport->RenDev->Draw3DLine( Frame, (i==j)?C_GroundHighlight.Plane():C_GroundPlane.Plane(), LINE_DepthCued, A, B );
 
 			A.Y=A.X;							B.Y=B.X;
 			A.X=32767.0;						B.X=-32767.0;
-			Render->Draw3DLine( Frame, (i==j)?C_GroundHighlight.Plane():C_GroundPlane.Plane(), LINE_DepthCued, A, B );
+			Frame->Viewport->RenDev->Draw3DLine( Frame, (i==j)?C_GroundHighlight.Plane():C_GroundPlane.Plane(), LINE_DepthCued, A, B );
 		}
 	}
 	unguard;

@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnScrCom.cpp: UnrealScript compiler.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney
@@ -10,148 +10,118 @@ Revision history:
 #include "UnScrCom.h"
 
 /*-----------------------------------------------------------------------------
-	Constants & declarations.
+	Coming soon.
 -----------------------------------------------------------------------------*/
 
-enum {MAX_VARIABLE_DATA_SIZE=4096};
-enum {MAX_ARRAY_SIZE=255};
+// Edit dependency type.
+enum EEditDependencyType
+{
+	DEP_None	= 0,
+	DEP_Make	= 1,
+	DEP_Parse	= 2,
+	DEP_Compile	= 3,
+};
 
-static int GCheckIntrinsics=1;
-
-/*-----------------------------------------------------------------------------
-	Transaction tracking.
------------------------------------------------------------------------------*/
-
-class FTransaction
+// An edit dependency.
+class CORE_API FEditDependency
 {
 public:
-	class FObjectRecord
+	// Variables.
+	UClass*		Class;
+	DWORD		ExecCRC;
+	BYTE		Type;
+
+	// Functions.
+	FEditDependency();
+	FEditDependency( UClass* InClass, EEditDependencyType InType );
+	UBOOL IsUpToDate();
+	CORE_API friend FArchive& operator<<( FArchive& Ar, FEditDependency& Dep )
 	{
-	public:
-		TArray<BYTE> Data, Defaults;
-		UBOOL Restored;
-		FObjectRecord( FTransaction& InOwner, UObject* InObject )
-		:	Object		( InObject )
-		,	Restored	( 0 )
-		,	Owner		( InOwner )
-		{
-			guard(FObjectRecord::FObjectRecord);
-			FWriter Writer( InOwner, Data );
-			Object->Serialize( Writer );
-			unguardf(( "(%s)", Object->GetFullName() ));
-		}
-		void Restore()
-		{
-			guard(FObjectRecord::Restore);
-			if( !Restored )
-			{
-				Restored = 1;
-				FReader Reader( Owner, Data );
-				Object->Serialize( Reader );
-			}
-			unguardf(( "(%s)", Object->GetFullName() ));
-		}
-		class FReader : public FArchive
-		{
-		public:
-			FReader( FTransaction& InOwner, TArray<BYTE>& InBytes )
-			:	Bytes	( InBytes )
-			,	Offset	( 0 )
-			,	Owner	( InOwner )
-			{
-				ArIsLoading = ArIsTrans = 1;
-			}
-			FArchive& Serialize( void* Data, int Num )
-			{
-				appMemcpy( Data, &Bytes(Offset), Num );
-				Offset += Num;
-				return *this;
-			}
-			FArchive& operator<<( class FName& N )
-			{
-				N = *(FName*)&Bytes(Offset);
-				Offset += sizeof(FName);
-				return *this;
-			}
-			FArchive& operator<<( class UObject*& Res )
-			{
-				Res = *(UObject**)&Bytes(Offset);
-				Offset += sizeof(UObject*);
-				return *this;
-			}
-			void Preload( UObject* Object )
-			{
-				guard(FReader::Preload);
-				for( INT i=0; i<Owner.Records.Num(); i++ )
-					if( Owner.Records(i).Object==Object )
-						Owner.Records(i).Restore();
-				unguard;
-			}
-			FTransaction& Owner;
-			TArray<BYTE>& Bytes;
-			INT Offset;
-		};
-		class FWriter : public FArchive
-		{
-		public:
-			FWriter( FTransaction& InOwner, TArray<BYTE>& InBytes )
-			:	Bytes	( InBytes )
-			,	Owner	( InOwner )
-			{
-				ArIsSaving = ArIsTrans = 1;
-			}
-			FArchive& Serialize( void* Data, INT Num )
-			{
-				INT Index = Bytes.Add(Num);
-				appMemcpy( &Bytes(Index), Data, Num );
-				return *this;
-			}
-			FArchive& operator<<( class FName& N )
-			{			
-				INT Index = Bytes.Add(sizeof(FName));
-				*(FName*)&Bytes(Index) = N;
-				return *this;
-			}
-			FArchive& operator<<( class UObject*& Res )
-			{
-				INT Index = Bytes.Add(sizeof(UObject*));
-				*(UObject**)&Bytes(Index) = Res;
-				return *this;
-			}
-			FTransaction& Owner;
-			TArray<BYTE>& Bytes;
-		};
-		FTransaction& Owner;
-		UObject* Object;
-	};
-	TArray<FObjectRecord> Records;
-	FTransaction()
-	{}
-	void Restore()
-	{
-		guard(FTransaction::Restore);
-		for( INT i=0; i<Records.Num(); i++ )
-			Records(i).Restore();
-		for( INT i=0; i<Records.Num(); i++ )
-			Records(i).Object->PostLoad();
-		unguard;
+		return Ar << Dep.Class << Dep.Type;
 	}
 };
 
-static void RecursiveSaveField( FTransaction& Transaction, UField* Field )
+// Edit information, attached to an object for editing.
+class EDITOR_API UEditInfo : public UObject
 {
-	guard(RecursiveSaveField);
-	new( Transaction.Records )FTransaction::FObjectRecord( Transaction, Field );
-	UStruct* ThisStruct = Cast<UStruct>( Field );
-	if( ThisStruct )
-		for( TFieldIterator<UField> It(ThisStruct); It && It.GetStruct()==ThisStruct; ++It )
-			RecursiveSaveField( Transaction, *It );
-	unguard;
-}
+	DECLARE_CLASS(UEditInfo,UObject,0);
+
+	// Variables.
+	DWORD	DataCRC;			// CRC of the data, for "parse" change detection.
+	FString	Filename;			// Source filename, for "make" change detection.
+	DWORD	FileTime;			// CRC of the file, for "make" change detection.
+	TArray<FDependency> Dep;	// List of other objects this object is dependent on.
+
+	// UObject interface.
+	//UEditInfo();
+	//UEditInfo( const TCHAR* InFilename );
+
+	// UEditInfo interface.
+	//UBOOL IsUpToDate( EEditDependencyType InType );
+	//void UpdateCRC();
+	//void EmptyDependencies( EEditDependencyType InMinType );
+};
+IMPLEMENT_CLASS(UEditInfo);
+
+// Eliminate FDependency as member of UClass.
+// UEditorEngine::SafeExec, add dependencies on imported objects to the importing
+//      context class. Add UEditInfo to the imported objects.
+// Recompile in editor should now do #exec's, but only if the #exec text has changed or the
+//      file they reference has changed. No need for #alwaysexec.
+// Editor Edit / Sync scripts with disk (loads/saves scripts and syncs them with files).
+
+/*-----------------------------------------------------------------------------
+	Constants & declarations.
+-----------------------------------------------------------------------------*/
+
+enum {MAX_ARRAY_SIZE=255};
+static UBOOL GCheckNatives=1;
 
 /*-----------------------------------------------------------------------------
 	Utility functions.
 -----------------------------------------------------------------------------*/
+
+//
+// A property's size and alignment in the compiled-script (32-bit) format -- UProperty::Link's rules
+// with the format's element sizes. See ScriptFormatStructSize in UnScrCom.h.
+//
+static INT ScriptFormatElementSize( UProperty* Property, INT& Alignment )
+{
+	Alignment = PROPERTY_ALIGNMENT;
+	if( Cast<UByteProperty>(Property) )			{ Alignment = 1; return 1; }
+	if( Cast<UObjectProperty>(Property) )		return SCRIPT_FORMAT_OBJECT_SIZE;
+	if( Cast<UStrProperty>(Property) )			return 3*4;		// FString: data pointer + ArrayNum + ArrayMax
+	if( Cast<UArrayProperty>(Property) )		return 3*4;		// FArray, likewise
+	if( Cast<UMapProperty>(Property) )			return 3*4 + 4 + 4;	// TMap: Pairs + Hash pointer + HashCount
+	if( UFixedArrayProperty* Fixed = Cast<UFixedArrayProperty>(Property) )
+	{
+		INT InnerAlignment;
+		return ScriptFormatElementSize( Fixed->Inner, InnerAlignment ) * Fixed->Count;
+	}
+	if( UStructProperty* StructProperty = Cast<UStructProperty>(Property) )
+	{
+		INT Size = ScriptFormatStructSize( StructProperty->Struct );
+		Alignment = Size==2 ? 2 : Size>=4 ? 4 : 1;
+		return Size;
+	}
+	return Property->ElementSize;	// int, float, name, bool: 4 bytes on every width
+}
+INT ScriptFormatStructSize( UStruct* Struct )
+{
+	guard(ScriptFormatStructSize);
+	INT Size = Struct->GetInheritanceSuper() ? Align( ScriptFormatStructSize(Struct->GetInheritanceSuper()), 4 ) : 0;
+	for( TFieldIterator<UProperty> It(Struct); It && It->GetOuter()==Struct; ++It )
+	{
+		UBoolProperty* Bool = Cast<UBoolProperty>(*It);
+		if( Bool && Bool->BitMask!=FIRST_BITFIELD )
+			continue;	// shares the previous bool's word
+		INT Alignment;
+		INT ElementSize = ScriptFormatElementSize( *It, Alignment );
+		Size = Align( Size, Alignment ) + ElementSize * It->ArrayDim;
+	}
+	return Align( Size, 4 );
+	unguard;
+}
 
 //
 // Get conversion token between two types.
@@ -168,21 +138,22 @@ DWORD GetConversion( const FPropertyBase& Dest, const FPropertyBase& Src )
 #define TAC TRUNCATE|AUTOCONVERT
 static DWORD GConversions[CPT_MAX][CPT_MAX] =
 {
-			/*   None      Byte                Int                 Bool              Float                Object             Name             String               EnumDef          StructDef        Struct           Vector               Rotator             
-			/*   --------  ------------------  ------------------  ----------------  -------------------  -----------------  ---------------  -------------------  ---------------  ---------------  ---------------- -------------------  -------------------- */
-/* None     */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Byte     */ { EX_Max,   EX_Max,             EX_IntToByte|TAC,   EX_BoolToByte,	 EX_FloatToByte|TAC,  EX_Max,            EX_Max,          EX_StringToByte,     EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Int      */ { EX_Max,   EX_ByteToInt|AC,    EX_Max,             EX_BoolToInt,     EX_FloatToInt|TAC,   EX_Max,            EX_Max,          EX_StringToInt,      EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Bool     */ { EX_Max,   EX_ByteToBool,      EX_IntToBool,       EX_Max,           EX_FloatToBool,      EX_ObjectToBool,   EX_NameToBool,   EX_StringToBool,     EX_Max,          EX_Max,          EX_Max,          EX_VectorToBool,     EX_RotationToBool,   },
-/* Float    */ { EX_Max,   EX_ByteToFloat|AC,  EX_IntToFloat|AC,   EX_BoolToFloat,   EX_Max,              EX_Max,            EX_Max,          EX_StringToFloat,    EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Object   */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Name     */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* String   */ { EX_Max,   EX_ByteToString,    EX_IntToString,     EX_BoolToString,  EX_FloatToString,    EX_ObjectToString, EX_NameToString, EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_VectorToString,   EX_RotationToString, },
-/* EnumDef  */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* StructDef*/ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Struct   */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              },
-/* Vector   */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_StringToVector,   EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_RotationToVector, },
-/* Rotator  */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_StringToRotation, EX_Max,          EX_Max,          EX_Max,          EX_VectorToRotation, EX_Max,              },
+			/*   None      Byte                Int                 Bool              Float                Object             Name             String                                                 Struct           Vector               Rotator              String              */
+			/*   --------  ------------------  ------------------  ----------------  -------------------  -----------------  ---------------  -------------------  ---------------  ---------------  ---------------- -------------------  -------------------- -----------------   */
+/* None     */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/* Byte     */ { EX_Max,   EX_Max,             EX_IntToByte|TAC,   EX_BoolToByte,	 EX_FloatToByte|TAC,  EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_StringToByte,    },
+/* Int      */ { EX_Max,   EX_ByteToInt|AC,    EX_Max,             EX_BoolToInt,     EX_FloatToInt|TAC,   EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_StringToInt,     },
+/* Bool     */ { EX_Max,   EX_ByteToBool,	   EX_IntToBool,       EX_Max,           EX_FloatToBool,      EX_ObjectToBool,   EX_NameToBool,   EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_VectorToBool,     EX_RotatorToBool,    EX_StringToBool,    },
+/* Float    */ { EX_Max,   EX_ByteToFloat|AC,  EX_IntToFloat|AC,   EX_BoolToFloat,   EX_Max,              EX_Max,            EX_Max,          EX_Max,	           EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_StringToFloat,   },
+/* Object   */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/* Name     */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/*          */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/*          */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/*          */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/* Struct   */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,              EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_Max,              EX_Max,             },
+/* Vector   */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,			   EX_Max,          EX_Max,          EX_Max,          EX_Max,              EX_RotatorToVector,  EX_StringToVector,  },
+/* Rotator  */ { EX_Max,   EX_Max,             EX_Max,             EX_Max,           EX_Max,              EX_Max,            EX_Max,          EX_Max,			   EX_Max,          EX_Max,          EX_Max,          EX_VectorToRotator,  EX_Max,              EX_StringToRotator, },
+/* String   */ { EX_Max,   EX_ByteToString,    EX_IntToString,     EX_BoolToString,  EX_FloatToString,    EX_ObjectToString, EX_NameToString, EX_Max,			   EX_Max,          EX_Max,          EX_Max,          EX_VectorToString,   EX_RotatorToString,  EX_Max,             },
 };
 #undef AC
 #undef TAC
@@ -192,13 +163,44 @@ static DWORD GConversions[CPT_MAX][CPT_MAX] =
 }
 
 /*-----------------------------------------------------------------------------
+	FScriptWriter.
+-----------------------------------------------------------------------------*/
+
+void FScriptWriter::Serialize( void* V, INT Length )
+{
+	INT iStart = Compiler.TopNode->Script.Add( Length );
+	appMemcpy( &Compiler.TopNode->Script(iStart), V, Length );
+}
+
+/*-----------------------------------------------------------------------------
+	FContextSupplier.
+-----------------------------------------------------------------------------*/
+
+FString FScriptCompiler::GetContext()
+{
+	FString Path = appBaseDir(), Result;
+	if( Path.Right(1)==PATH_SEPARATOR )
+		Path = Path.LeftChop( 1 );
+	while( Path.Len() && Path.Right(1)!=PATH_SEPARATOR )
+		Path = Path.LeftChop( 1 );
+	return FString::Printf
+	(
+		TEXT("%s%s\\Classes\\%s.uc(%i)"),
+		*Path, 
+		Class->GetOuter()->GetName(), 
+		Class->GetName(), 
+		InputLine
+	);
+}
+
+/*-----------------------------------------------------------------------------
 	Single-character processing.
 -----------------------------------------------------------------------------*/
 
 //
 // Get a single character from the input stream and return it, or 0=end.
 //
-char inline FScriptCompiler::GetChar( UBOOL Literal )
+TCHAR FScriptCompiler::GetChar( UBOOL Literal )
 {
 	guardSlow(FScriptCompiler::GetChar);
 	int CommentCount=0;
@@ -207,7 +209,7 @@ char inline FScriptCompiler::GetChar( UBOOL Literal )
 	PrevLine = InputLine;
 
 	Loop:
-	char c = Input[InputPos++];
+	TCHAR c = Input[InputPos++];
 	if( c==0x0a )
 	{
 		InputLine++;
@@ -221,14 +223,14 @@ char inline FScriptCompiler::GetChar( UBOOL Literal )
 	else if( !Literal && c=='*' && Input[InputPos]=='/' )
 	{
 		if( --CommentCount < 0 )
-			appThrowf( "Unexpected '*/' outside of comment" );
+			appThrowf( TEXT("Unexpected '*/' outside of comment") );
 		InputPos++;
 		goto Loop;
 	}
 	if( CommentCount > 0 )
 	{
 		if( c==0 )
-			appThrowf( "End of script encountered inside comment" );
+			appThrowf( TEXT("End of script encountered inside comment") );
 		goto Loop;
 	}
 	return c;
@@ -238,7 +240,7 @@ char inline FScriptCompiler::GetChar( UBOOL Literal )
 //
 // Unget the previous character retrieved with GetChar().
 //
-void inline FScriptCompiler::UngetChar()
+void FScriptCompiler::UngetChar()
 {
 	guardSlow(FScriptCompiler::UngetChar);
 
@@ -252,22 +254,22 @@ void inline FScriptCompiler::UngetChar()
 // Look at a single character from the input stream and return it, or 0=end.
 // Has no effect on the input stream.
 //
-char inline FScriptCompiler::PeekChar()
+TCHAR FScriptCompiler::PeekChar()
 {
 	guardSlow(FScriptCompiler::PeekChar);
-	return Input[InputPos];
+	return InputPos<InputLen ? Input[InputPos] : 0;
 	unguardSlow;
 }
 
 //
 // Skip past all spaces and tabs in the input stream.
 //
-char inline FScriptCompiler::GetLeadingChar()
+TCHAR FScriptCompiler::GetLeadingChar()
 {
 	guardSlow(FScriptCompiler::GetLeadingChar);
 
 	// Skip blanks.
-	char c;
+	TCHAR c;
 	Skip1: do c=GetChar(); while( c==0x20 || c==0x09 || c==0x0d || c==0x0a );
 	if( c=='/' && Input[InputPos]=='/' )
 	{
@@ -283,7 +285,7 @@ char inline FScriptCompiler::GetLeadingChar()
 // Return 1 if input as a valid end-of-line character, or 0 if not.
 // EOL characters are: Comment, CR, linefeed, 0 (end-of-file mark)
 //
-int inline FScriptCompiler::IsEOL( char c )
+INT FScriptCompiler::IsEOL( TCHAR c )
 {
 	guardSlow(FScriptCompiler::IsEOL);
 	return c==0x0d || c==0x0a || c==0;
@@ -347,8 +349,30 @@ void FScriptCompiler::EmitConstant( FToken& Token )
 		}
 		case CPT_String:
 		{
-			Writer << EX_StringConst;
-			Writer.String(Token.String,MAX_STRING_CONST_SIZE);
+			if( appIsPureAnsi(Token.String) )
+			{
+				Writer << EX_StringConst;
+				BYTE OutCh;
+				for( TCHAR* Ch=Token.String; *Ch; Ch++ )
+				{
+					OutCh = ToAnsi(*Ch);
+					Writer << OutCh;
+				}
+				OutCh = 0;
+				Writer << OutCh;
+			}
+			else
+			{
+				Writer << EX_UnicodeStringConst;
+				_WORD OutCh;
+				for( TCHAR* Ch=Token.String; *Ch; Ch++ )
+				{
+					OutCh = ToUnicode(*Ch);
+					Writer << OutCh;
+				}
+				OutCh = 0;
+				Writer << OutCh;
+			}
 			break;
 		}
 		case CPT_ObjectReference:
@@ -359,8 +383,8 @@ void FScriptCompiler::EmitConstant( FToken& Token )
 			}
 			else
 			{
-				if( Token.PropertyClass->IsChildOf( AActor::StaticClass ) )
-					appThrowf( "Illegal actor constant" );
+				if( Token.PropertyClass->IsChildOf( AActor::StaticClass() ) )
+					appThrowf( TEXT("Illegal actor constant") );
 				Writer << EX_ObjectConst;
 				Writer << Token.Object;
 			}
@@ -393,13 +417,13 @@ void FScriptCompiler::EmitConstant( FToken& Token )
 			else
 			{
 				//caveat: Constant structs aren't supported.
-				appThrowf("Not yet implemented");
+				appThrowf( TEXT("Not yet implemented") );
 			}
 			break;
 		}
 		default:
 		{
-			appThrowf( "Internal EmitConstant token type error %i", Token.Type );
+			appThrowf( TEXT("Internal EmitConstant token type error %i"), Token.Type );
 		}
 	}
 	unguard;
@@ -414,19 +438,19 @@ void FScriptCompiler::EmitStackNodeLinkFunction( UFunction* Node, UBOOL ForceFin
 	UBOOL IsFinal = (Node->FunctionFlags & FUNC_Final) || ForceFinal;
 
 	// Emit it according to function type.
-	if( IsFinal && Node->iIntrinsic && Node->iIntrinsic<256 )
+	if( IsFinal && Node->iNative && Node->iNative<256 )
 	{
-		// One-byte call intrinsic final call.
-		check( Node->iIntrinsic >= EX_FirstIntrinsic );
-		BYTE B = Node->iIntrinsic;
+		// One-byte call native final call.
+		check( Node->iNative >= EX_FirstNative );
+		BYTE B = Node->iNative;
 		Writer << B;
 	}
-	else if( IsFinal && Node->iIntrinsic )
+	else if( IsFinal && Node->iNative )
 	{
-		// Two-byte intrinsic final call.
-		BYTE B = EX_ExtendedIntrinsic + (Node->iIntrinsic/256);
-		check( B < EX_FirstIntrinsic );
-		BYTE C = (Node->iIntrinsic) % 256;
+		// Two-byte native final call.
+		BYTE B = EX_ExtendedNative + (Node->iNative/256);
+		check( B < EX_FirstNative );
+		BYTE C = (Node->iNative) % 256;
 		Writer << B;
 		Writer << C;
 	}
@@ -508,13 +532,13 @@ void FScriptCompiler::EmitChainUpdate( FNestInfo* Nest )
 //
 // Emit a variable size, making sure it's within reason.
 //
-void FScriptCompiler::EmitSize( INT Size, const char* Tag )
+void FScriptCompiler::EmitSize( INT Size, const TCHAR* Tag )
 {
 	guard(FScriptCompiler::EmitSize);
 
 	BYTE B = Size;
 	if( B != Size )
-		appThrowf( "%s: Variable is too large (%i bytes, 255 max)", Tag, Size );
+		appThrowf( TEXT("%s: Variable is too large (%i bytes, 255 max)"), Tag, Size );
 	Writer << B;
 
 	unguard;
@@ -523,16 +547,19 @@ void FScriptCompiler::EmitSize( INT Size, const char* Tag )
 //
 // Emit an assignment.
 //
-void FScriptCompiler::EmitLet( const FPropertyBase& Type, const char *Tag )
+void FScriptCompiler::EmitLet( const FPropertyBase& Type, const TCHAR *Tag )
 {
 	guard(FScriptCompiler::EmitLet);
 
 	// Validate the required type.
 	if( Type.PropertyFlags & CPF_Const )
-		appThrowf( "Can't assign Const variables" );
+		appThrowf( TEXT("Can't assign Const variables") );
 	if( Type.ArrayDim != 1 )
-		appThrowf( "Can only assign individual booleans, not boolean arrays" );
-	Writer << EX_Let;
+		appThrowf( TEXT("Can only assign individual booleans, not boolean arrays") );
+	if( Type.Type==CPT_Bool )
+		Writer << EX_LetBool;
+	else
+		Writer << EX_Let;
 
 	unguard;
 }
@@ -541,19 +568,31 @@ void FScriptCompiler::EmitLet( const FPropertyBase& Type, const char *Tag )
 	Signatures.
 -----------------------------------------------------------------------------*/
 
-static const char* CppTags[96] =
-{	"Spc", "Not", "DoubleQuote", "Pound", "Concat", "Percent", "And", "SingleQuote"
-,	"OpenParen", "CloseParen", "Multiply", "Add", "Comma", "Subtract", "Dot", "Divide"
-,	"0", "1", "2", "3", "4", "5", "6", "7"
-,	"8", "9", "Colon", "Semicolon", "Less", "Equal", "Greater", "Question"
-,	"At", "A", "B", "C", "D", "E", "F", "G"
-,	"H", "I", "J", "K", "L", "M", "N", "O"
-,	"P", "Q", "R", "S", "T", "U", "V", "W"
-,	"X", "Y", "Z", "OpenBracket", "Backslash", "CloseBracket", "Xor", "_"
-,	"Not", "a", "b", "c", "d", "e", "f", "g"
-,	"h", "i", "j", "k", "l", "m", "n", "o"
-,	"p", "q", "r", "s", "t", "u", "v", "w"
-,	"x", "y", "z", "OpenBrace", "Or", "CloseBrace", "Complement", "Or" };
+static const TCHAR* CppTags[96] =
+{TEXT("Spc")		,TEXT("Not")			,TEXT("DoubleQuote")	,TEXT("Pound")
+,TEXT("Concat")		,TEXT("Percent")		,TEXT("And")			,TEXT("SingleQuote")
+,TEXT("OpenParen")	,TEXT("CloseParen")		,TEXT("Multiply")		,TEXT("Add")
+,TEXT("Comma")		,TEXT("Subtract")		,TEXT("Dot")			,TEXT("Divide")
+,TEXT("0")			,TEXT("1")				,TEXT("2")				,TEXT("3")
+,TEXT("4")			,TEXT("5")				,TEXT("6")				,TEXT("7")
+,TEXT("8")			,TEXT("9")				,TEXT("Colon")			,TEXT("Semicolon")
+,TEXT("Less")		,TEXT("Equal")			,TEXT("Greater")		,TEXT("Question")
+,TEXT("At")			,TEXT("A")				,TEXT("B")				,TEXT("C")
+,TEXT("D")			,TEXT("E")				,TEXT("F")				,TEXT("G")
+,TEXT("H")			,TEXT("I")				,TEXT("J")				,TEXT("K")
+,TEXT("L")			,TEXT("M")				,TEXT("N")				,TEXT("O")
+,TEXT("P")			,TEXT("Q")				,TEXT("R")				,TEXT("S")
+,TEXT("T")			,TEXT("U")				,TEXT("V")				,TEXT("W")
+,TEXT("X")			,TEXT("Y")				,TEXT("Z")				,TEXT("OpenBracket")
+,TEXT("Backslash")	,TEXT("CloseBracket")	,TEXT("Xor")			,TEXT("_")
+,TEXT("Not")		,TEXT("a")				,TEXT("b")				,TEXT("c")
+,TEXT("d")			,TEXT("e")				,TEXT("f")				,TEXT("g")
+,TEXT("h")			,TEXT("i")				,TEXT("j")				,TEXT("k")
+,TEXT("l")			,TEXT("m")				,TEXT("n")				,TEXT("o")
+,TEXT("p")			,TEXT("q")				,TEXT("r")				,TEXT("s")
+,TEXT("t")			,TEXT("u")				,TEXT("v")				,TEXT("w")
+,TEXT("x")			,TEXT("y")				,TEXT("z")				,TEXT("OpenBrace")
+,TEXT("Or")			,TEXT("CloseBrace")		,TEXT("Complement")		,TEXT("Or") };
 
 /*-----------------------------------------------------------------------------
 	Tokenizing.
@@ -571,8 +610,8 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 {
 	guard(FScriptCompiler::GetToken);
 	Token.TokenName	= NAME_None;
-	char c = GetLeadingChar();
-	char p = PeekChar();
+	TCHAR c = GetLeadingChar();
+	TCHAR p = PeekChar();
 	if( c == 0 )
 	{
 		UngetChar();
@@ -580,7 +619,7 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 	}
 	Token.StartPos		= PrevPos;
 	Token.StartLine		= PrevLine;
-	if( (c>='A' && c<='Z') || (c>='a' && c<='z') )
+	if( (c>='A' && c<='Z') || (c>='a' && c<='z') || (c=='_') )
 	{
 		// Alphanumeric token.
 		INT Length=0;
@@ -588,7 +627,7 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		{
 			Token.Identifier[Length++] = c;
 			if( Length > NAME_SIZE )
-				appThrowf( "Identifer length exceeds maximum of %i", NAME_SIZE );
+				appThrowf( TEXT("Identifer length exceeds maximum of %i"), NAME_SIZE );
 			c = GetChar();
 		} while( ((c>='A')&&(c<='Z')) || ((c>='a')&&(c<='z')) || ((c>='0')&&(c<='9')) || (c=='_') );
 		UngetChar();
@@ -601,30 +640,30 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		Token.TokenName = FName( Token.Identifier, FNAME_Find );
 
 		// See if the idenfitifier is part of a vector, rotation, or object constant.
-		if( Token.TokenName==NAME_Vect && !NoConsts && MatchSymbol("(") )
+		if( Token.TokenName==NAME_Vect && !NoConsts && MatchSymbol(TEXT("(")) )
 		{
 			// This is a vector constant.
 			FVector V;
-			if(!GetConstFloat(V.X))  appThrowf( "Missing X component of vector" );
-			if(!MatchSymbol(","))    appThrowf( "Missing ',' in vector"         );
-			if(!GetConstFloat(V.Y))  appThrowf( "Missing Y component of vector" );
-			if(!MatchSymbol(","))    appThrowf( "Missing ',' in vector"         );
-			if(!GetConstFloat(V.Z))  appThrowf( "Missing Z component of vector" );
-			if(!MatchSymbol(")"))    appThrowf( "Missing ')' in vector"         );
+			if(!GetConstFloat(V.X))		appThrowf( TEXT("Missing X component of vector" ));
+			if(!MatchSymbol(TEXT(","))) appThrowf( TEXT("Missing ',' in vector"         ));
+			if(!GetConstFloat(V.Y))		appThrowf( TEXT("Missing Y component of vector" ));
+			if(!MatchSymbol(TEXT(","))) appThrowf( TEXT("Missing ',' in vector"         ));
+			if(!GetConstFloat(V.Z))		appThrowf( TEXT("Missing Z component of vector" ));
+			if(!MatchSymbol(TEXT(")"))) appThrowf( TEXT("Missing ')' in vector"         ));
 
 			Token.SetConstVector(V);
 			return 1;
 		}
-		if( Token.TokenName==NAME_Rot && !NoConsts && MatchSymbol("(") )
+		if( Token.TokenName==NAME_Rot && !NoConsts && MatchSymbol(TEXT("(")) )
 		{
 			// This is a rotation constant.
 			FRotator R;
-			if(!GetConstInt(R.Pitch))             appThrowf( "Missing Pitch component of rotation" );
-			if(!MatchSymbol(","))                 appThrowf( "Missing ',' in rotation"             );
-			if(!GetConstInt(R.Yaw))               appThrowf( "Missing Yaw component of rotation"   );
-			if(!MatchSymbol(","))                 appThrowf( "Missing ',' in vector"               );
-			if(!GetConstInt(R.Roll))              appThrowf( "Missing Roll component of rotation"  );
-			if(!MatchSymbol(")"))                 appThrowf( "Missing ')' in vector"               );
+			if(!GetConstInt(R.Pitch))   appThrowf( TEXT("Missing Pitch component of rotation" ));
+			if(!MatchSymbol(TEXT(","))) appThrowf( TEXT("Missing ',' in rotation"             ));
+			if(!GetConstInt(R.Yaw))     appThrowf( TEXT("Missing Yaw component of rotation"   ));
+			if(!MatchSymbol(TEXT(","))) appThrowf( TEXT("Missing ',' in vector"               ));
+			if(!GetConstInt(R.Roll))    appThrowf( TEXT("Missing Roll component of rotation"  ));
+			if(!MatchSymbol(TEXT(")")))	appThrowf( TEXT("Missing ')' in vector"               ));
 
 			Token.SetConstRotation(R);
 			return 1;
@@ -642,13 +681,13 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		if( Token.TokenName==NAME_ArrayCount && !NoConsts )
 		{
 			FToken TypeToken;
-			RequireSizeOfParm( TypeToken, "'ArrayCount'" );
-			if( TypeToken.ArrayDim==1 )
-				appThrowf( "ArrayCount argument is not an array" );
+			RequireSizeOfParm( TypeToken, TEXT("'ArrayCount'") );
+			if( TypeToken.ArrayDim<=1 )
+				appThrowf( TEXT("ArrayCount argument is not an array") );
 			Token.SetConstInt( TypeToken.ArrayDim );
 			return 1;
 		}
-		if( Token.Matches("None") && !NoConsts )
+		if( Token.Matches(TEXT("None")) && !NoConsts )
 		{
 			Token.SetConstObject( NULL );
 			return 1;
@@ -668,27 +707,34 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		}
 
 		// See if this is a general object constant.
-		if( !NoConsts && PeekSymbol("'") )
+		if( !NoConsts && PeekSymbol(TEXT("'")) )
 		{
 			UClass* Type = FindObject<UClass>( ANY_PACKAGE, Token.Identifier );
 			if
 			(	Type
-			&&	!Type->IsChildOf( AActor::StaticClass )
+			&&	!Type->IsChildOf( AActor::StaticClass() )
 			&&	!NoConsts
-			&&	MatchSymbol("'") )
+			&&	MatchSymbol(TEXT("'")) )
 			{
 				// This is an object constant.
+				FString Str=TEXT("");
 				CheckInScope( Type );
-				FToken NameToken;
-				if( !GetIdentifier(NameToken,1) )
-					appThrowf( "Missing %s name", Type->GetName() );
+				do
+				{
+					FToken NameToken;
+					if( !GetIdentifier(NameToken,1) )
+						appThrowf( TEXT("Missing %s name"), Type->GetName() );
+					if( Str!=TEXT("") )
+						Str += TEXT(".");
+					Str += NameToken.Identifier;
+				} while( MatchSymbol(TEXT(".")) );
 
 				// Find object.
-				UObject* Ob = GObj.FindObject( Type, ANY_PACKAGE, NameToken.Identifier );
+				UObject* Ob = UObject::StaticFindObject( Type, ANY_PACKAGE, *Str );
 				if( Ob == NULL )
-					appThrowf( "Can't find %s '%s'", Type->GetName(), NameToken.Identifier );
-				if( !MatchSymbol("'") )
-					appThrowf( "Missing single quote after %s name", Type->GetName() );
+					appThrowf( TEXT("Can't find %s '%s'"), Type->GetName(), *Str );
+				if( !MatchSymbol(TEXT("'")) )
+					appThrowf( TEXT("Missing single quote after %s name"), Type->GetName() );
 				CheckInScope( Ob );
 
 				// Got a constant object.
@@ -711,7 +757,7 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 
 			Token.Identifier[Length++] = c;
 			if( Length >= NAME_SIZE )
-				appThrowf( "Number length exceeds maximum of %i ", NAME_SIZE );
+				appThrowf( TEXT("Number length exceeds maximum of %i "), NAME_SIZE );
 			c = appToUpper(GetChar());
 		} while( (c>='0' && c<='9') || c=='.' || c=='X' || (c>='A' && c<='F') );
 
@@ -724,7 +770,7 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		}
 		else if( IsHex )
 		{
-			char* End = Token.Identifier + appStrlen(Token.Identifier);
+			TCHAR* End = Token.Identifier + appStrlen(Token.Identifier);
 			Token.SetConstInt( appStrtoi(Token.Identifier,&End,0) );
 		}
 		else
@@ -742,11 +788,11 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		{
 			Token.Identifier[Length++] = c;
 			if( Length > NAME_SIZE )
-				appThrowf( "Name length exceeds maximum of %i", NAME_SIZE );
+				appThrowf( TEXT("Name length exceeds maximum of %i"), NAME_SIZE );
 			c = GetChar();
 		}
 		if( c != '\'' )
-			appThrowf( "Illegal character in name" );
+			appThrowf( TEXT("Illegal character in name") );
 		Token.Identifier[Length]=0;
 
 		// Make constant name.
@@ -756,12 +802,12 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 	else if( c=='"' )
 	{
 		// String constant.
-		char Temp[MAX_STRING_CONST_SIZE];
-		int Length=0;
+		TCHAR Temp[MAX_STRING_CONST_SIZE];
+		INT Length=0;
 		c = GetChar(1);
 		while( (c!='"') && !IsEOL(c) )
 		{
-			if(c=='\\')
+			if( c==PATH_SEPARATOR[0] )
 			{
 				c = GetChar(1);
 				if( IsEOL(c) )
@@ -769,11 +815,11 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 			}
 			Temp[Length++] = c;
 			if( Length >= MAX_STRING_CONST_SIZE )
-				appThrowf( "String constant exceeds maximum of %i characters", NAME_SIZE );
+				appThrowf( TEXT("String constant exceeds maximum of %i characters"), MAX_STRING_CONST_SIZE );
 			c = GetChar(1);
 		}
 		if( c!='"' ) 
-			appThrowf( "Unterminated string constant" );
+			appThrowf( TEXT("Unterminated string constant") );
 
 		Temp[Length]=0;
 
@@ -783,12 +829,12 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 	else
 	{
 		// Symbol.
-		int Length=0;
+		INT Length=0;
 		Token.Identifier[Length++] = c;
 
 		// Handle special 2-character symbols.
 		#define PAIR(cc,dd) ((c==cc)&&(d==dd)) /* Comparison macro for convenience */
-		char d=GetChar();
+		TCHAR d = GetChar();
 		if
 		(	PAIR('<','<')
 		||	PAIR('>','>')
@@ -810,11 +856,18 @@ INT FScriptCompiler::GetToken( FToken& Token, const FPropertyBase* Hint, INT NoC
 		)
 		{
 			Token.Identifier[Length++] = d;
+			if( c=='>' && d=='>' )
+			{
+				if( GetChar()=='>' )
+					Token.Identifier[Length++] = '>';
+				else
+					UngetChar();
+			}
 		}
 		else UngetChar();
 		#undef PAIR
 
-		Token.Identifier[Length]=0;
+		Token.Identifier[Length] = 0;
 		Token.TokenType = TOKEN_Symbol;
 
 		// Lookup the token's global name.
@@ -834,16 +887,16 @@ INT FScriptCompiler::GetRawToken( FToken& Token )
 	guard(FScriptCompiler::GetRawToken);
 
 	// Get token after whitespace.
-	char Temp[MAX_STRING_CONST_SIZE];
-	int  Length=0;
-	char c=GetLeadingChar();
+	TCHAR Temp[MAX_STRING_CONST_SIZE];
+	INT Length=0;
+	TCHAR c = GetLeadingChar();
 	while( !IsEOL(c) )
 	{
 		if( (c=='/' && PeekChar()=='/') || (c=='/' && PeekChar()=='*') )
 			break;
 		Temp[Length++] = c;
 		if( Length >= MAX_STRING_CONST_SIZE )
-			appThrowf( "Identifier exceeds maximum of %i characters", NAME_SIZE );
+			appThrowf( TEXT("Identifier exceeds maximum of %i characters"), NAME_SIZE );
 		c = GetChar(1);
 	}
 	UngetChar();
@@ -898,7 +951,7 @@ INT FScriptCompiler::GetSymbol( FToken& Token )
 //
 // Get an integer constant, return 1 if gotten, 0 if not.
 //
-INT FScriptCompiler::GetConstInt( INT& Result, const char* Tag )
+INT FScriptCompiler::GetConstInt( INT& Result, const TCHAR* Tag )
 {
 	guard(FScriptCompiler::GetConstInt);
 
@@ -909,7 +962,7 @@ INT FScriptCompiler::GetConstInt( INT& Result, const char* Tag )
 		else                            UngetToken(Token);
 	}
 
-	if( Tag ) appThrowf( "%s: Missing constant integer" );
+	if( Tag ) appThrowf( TEXT("%s: Missing constant integer") );
 	return 0;
 
 	unguard;
@@ -918,20 +971,23 @@ INT FScriptCompiler::GetConstInt( INT& Result, const char* Tag )
 //
 // Get a real number, return 1 if gotten, 0 if not.
 //
-INT FScriptCompiler::GetConstFloat( FLOAT& Result, const char* Tag )
+INT FScriptCompiler::GetConstFloat( FLOAT& Result, const TCHAR* Tag )
 {
 	guard(FScriptCompiler::GetConstFloat);
 
 	FToken Token;
 	if( GetToken(Token) ) 
 	{
-		if( Token.GetConstFloat(Result) ) return 1;
-		else                              UngetToken(Token);
+		if( Token.GetConstFloat(Result) )
+			return 1;
+		else
+			UngetToken(Token);
 	}
 
-	if( Tag ) appThrowf( "%s: Missing constant integer" );
-	return 0;
+	if( Tag )
+		appThrowf( TEXT("%s: Missing constant integer") );
 
+	return 0;
 	unguard;
 }
 
@@ -939,7 +995,7 @@ INT FScriptCompiler::GetConstFloat( FLOAT& Result, const char* Tag )
 // Get a specific identifier and return 1 if gotten, 0 if not.
 // This is used primarily for checking for required symbols during compilation.
 //
-INT	FScriptCompiler::MatchIdentifier( const char* Match )
+INT	FScriptCompiler::MatchIdentifier( FName Match )
 {
 	guard(FScriptCompiler::MatchIdentifier);
 	FToken Token;
@@ -947,7 +1003,7 @@ INT	FScriptCompiler::MatchIdentifier( const char* Match )
 	if( !GetToken(Token) )
 		return 0;
 
-	if( (Token.TokenType==TOKEN_Identifier) && !appStricmp(Token.Identifier,Match) )
+	if( (Token.TokenType==TOKEN_Identifier) && Token.TokenName==Match )
 		return 1;
 
 	UngetToken(Token);
@@ -958,7 +1014,7 @@ INT	FScriptCompiler::MatchIdentifier( const char* Match )
 //
 // Get a specific symbol and return 1 if gotten, 0 if not.
 //
-INT	FScriptCompiler::MatchSymbol( const char* Match )
+INT	FScriptCompiler::MatchSymbol( const TCHAR* Match )
 {
 	guard(FScriptCompiler::MatchSymbol);
 	FToken Token;
@@ -977,7 +1033,7 @@ INT	FScriptCompiler::MatchSymbol( const char* Match )
 //
 // Peek ahead and see if a symbol follows in the stream.
 //
-INT FScriptCompiler::PeekSymbol( const char* Match )
+INT FScriptCompiler::PeekSymbol( const TCHAR* Match )
 {
 	guard(FScriptCompiler::PeekSymbol);
 
@@ -993,7 +1049,7 @@ INT FScriptCompiler::PeekSymbol( const char* Match )
 //
 // Peek ahead and see if an identifier follows in the stream.
 //
-INT FScriptCompiler::PeekIdentifier( const char* Match )
+INT FScriptCompiler::PeekIdentifier( FName Match )
 {
 	guard(FScriptCompiler::PeekSymbol);
 
@@ -1002,47 +1058,47 @@ INT FScriptCompiler::PeekIdentifier( const char* Match )
 		return 0;
 	UngetToken(Token);
 
-	return Token.TokenType==TOKEN_Identifier && appStricmp(Token.Identifier,Match)==0;
+	return Token.TokenType==TOKEN_Identifier && Token.TokenName==Match;
 	unguard;
 }
 
 //
 // Unget the most recently gotten token.
 //
-void inline FScriptCompiler::UngetToken( FToken& Token )
+void FScriptCompiler::UngetToken( FToken& Token )
 {
 	guardSlow(FScriptCompiler::UngetToken);
 	InputPos	= Token.StartPos;
-	InputLine	= Token.StartLine;
+	InputLine   = Token.StartLine;
 	unguardSlow;
 }
 
 //
 // Require a symbol.
 //
-void FScriptCompiler::RequireSymbol( const char* Match, const char* Tag )
+void FScriptCompiler::RequireSymbol( const TCHAR* Match, const TCHAR* Tag )
 {
 	guardSlow(FScriptCompiler::RequireSymbol);
 	if( !MatchSymbol(Match) )
-		appThrowf( "Missing '%s' in %s", Match, Tag );
+		appThrowf( TEXT("Missing '%s' in %s"), Match, Tag );
 	unguardSlow;
 }
 
 //
 // Require an identifier.
 //
-void FScriptCompiler::RequireIdentifier( const char *Match, const char *Tag )
+void FScriptCompiler::RequireIdentifier( FName Match, const TCHAR* Tag )
 {
 	guardSlow(FScriptCompiler::RequireSymbol);
 	if( !MatchIdentifier(Match) )
-		appThrowf( "Missing '%s' in %s", Match, Tag );
+		appThrowf( TEXT("Missing '%s' in %s"), Match, Tag );
 	unguardSlow;
 }
 
 //
 // Require a SizeOf-style parenthesis-enclosed type.
 //
-void FScriptCompiler::RequireSizeOfParm( FToken &TypeToken, const char *Tag )
+void FScriptCompiler::RequireSizeOfParm( FToken& TypeToken, const TCHAR* Tag )
 {
 	guard(FScriptCompiler::RequireSizeOfParm);
 
@@ -1051,14 +1107,14 @@ void FScriptCompiler::RequireSizeOfParm( FToken &TypeToken, const char *Tag )
 	InitRetry( Retry );
 
 	// Get leading paren.
-	RequireSymbol( "(", Tag );
+	RequireSymbol( TEXT("("), Tag );
 
 	// Get an expression.
 	if( !CompileExpr( FPropertyBase(CPT_None), Tag, &TypeToken ) )
-		appThrowf( "Bad or missing expression in %s", Tag );
+		appThrowf( TEXT("Bad or missing expression in %s"), Tag );
 
 	// Get trailing paren.
-	RequireSymbol( ")", Tag );
+	RequireSymbol( TEXT(")"), Tag );
 
 	// Return binary code pointer (not script text) to where it was.
 	PerformRetry( Retry, 1, 0 );
@@ -1069,30 +1125,30 @@ void FScriptCompiler::RequireSizeOfParm( FToken &TypeToken, const char *Tag )
 //
 // Get a qualified class.
 //
-UClass* FScriptCompiler::GetQualifiedClass( const char* Thing )
+UClass* FScriptCompiler::GetQualifiedClass( const TCHAR* Thing )
 {
 	guard(FScriptCompiler::GetQualifiedClass);
 	UClass* Result = NULL;
-	char ClassName[256]="";
+	TCHAR ClassName[256]=TEXT("");
 	while( 1 )
 	{
 		FToken Token;
 		if( !GetIdentifier(Token) )
 			break;
 		appStrncat( ClassName, Token.Identifier, ARRAY_COUNT(ClassName) );
-		if( !MatchSymbol(".") )
+		if( !MatchSymbol(TEXT(".")) )
 			break;
-		appStrncat( ClassName, ".", ARRAY_COUNT(ClassName) );
+		appStrncat( ClassName, TEXT("."), ARRAY_COUNT(ClassName) );
 	}
 	if( ClassName[0] )
 	{
 		Result = FindObject<UClass>( ANY_PACKAGE, ClassName );
 		if( !Result )
-			appThrowf( "Class '%s' not found", ClassName );
+			appThrowf( TEXT("Class '%s' not found"), ClassName );
 	}
 	else if( Thing )
 	{
-		appThrowf( "%s: Missing class name", Thing );
+		appThrowf( TEXT("%s: Missing class name"), Thing );
 	}
 	return Result;
 	unguard;
@@ -1104,10 +1160,10 @@ UClass* FScriptCompiler::GetQualifiedClass( const char* Thing )
 
 UField* FScriptCompiler::FindField
 (
-	UStruct*	Scope,
-	const char*	InIdentifier,
-	UClass*		FieldClass,
-	const char* Thing
+	UStruct*		Scope,
+	const TCHAR*	InIdentifier,
+	UClass*			FieldClass,
+	const TCHAR*	Thing
 )
 {
 	guard(FScriptCompiler::FindField);
@@ -1115,7 +1171,7 @@ UField* FScriptCompiler::FindField
 	FName InName( InIdentifier, FNAME_Find );
 	if( InName!=NAME_None )
 	{
-		for( Scope; Scope; Scope=Cast<UStruct>( Scope->GetParent()) )
+		for( Scope; Scope; Scope=Cast<UStruct>( Scope->GetOuter()) )
 		{
 			for( TFieldIterator<UField> It(Scope); It; ++It )
 			{
@@ -1124,7 +1180,7 @@ UField* FScriptCompiler::FindField
 					if( !It->IsA(FieldClass) )
 					{
 						if( Thing )
-							appThrowf( "%s: expecting %s, got %s", Thing, FieldClass->GetName(), It->GetClassName() );
+							appThrowf( TEXT("%s: expecting %s, got %s"), Thing, FieldClass->GetName(), It->GetClass()->GetName() );
 						return NULL;
 					}
 					return *It;
@@ -1150,20 +1206,20 @@ UEnum* FScriptCompiler::CompileEnum( UStruct* Scope )
 
 	// Make sure enums can be declared here.
 	if( TopNest->NestType!=NEST_Class )
-		appThrowf( "Enums can only be declared in class or struct scope" );
+		appThrowf( TEXT("Enums can only be declared in class or struct scope") );
 
 	// Get enumeration name.
 	FToken EnumToken;
 	if( !GetIdentifier(EnumToken) )
-		appThrowf( "Missing enumeration name" );
+		appThrowf( TEXT("Missing enumeration name") );
 
 	// Verify that the enumeration definition is unique within this scope.
 	UField* Existing = FindField( Scope, EnumToken.Identifier );
-	if( Existing && Existing->GetParent()==Scope )
-		appThrowf( "enum: '%s' already defined here", *EnumToken.TokenName );
+	if( Existing && Existing->GetOuter()==Scope )
+		appThrowf( TEXT("enum: '%s' already defined here"), *EnumToken.TokenName );
 
 	// Get opening brace.
-	RequireSymbol( "{", "'Enum'" );
+	RequireSymbol( TEXT("{"), TEXT("'Enum'") );
 
 	// Create enum definition.
 	UEnum* Enum = new( Scope, EnumToken.Identifier, RF_Public )UEnum( NULL );
@@ -1177,18 +1233,18 @@ UEnum* FScriptCompiler::CompileEnum( UStruct* Scope )
 		INT iFound;
 		FName NewTag(TagToken.Identifier);
 		if( Enum->Names.FindItem(NewTag,iFound) )
-			appThrowf( "Duplicate enumeration tag %s", TagToken.Identifier );
+			appThrowf( TEXT("Duplicate enumeration tag %s"), TagToken.Identifier );
 		Enum->Names.AddItem( NewTag );
 		if( Enum->Names.Num() > 255 )
-			appThrowf( "Exceeded maximum of 255 enumerators" );
-		if( !MatchSymbol(",") )
+			appThrowf( TEXT("Exceeded maximum of 255 enumerators") );
+		if( !MatchSymbol(TEXT(",")) )
 			break;
 	}
 	if( !Enum->Names.Num() )
-		appThrowf( "Enumeration must contain at least one enumerator" );
+		appThrowf( TEXT("Enumeration must contain at least one enumerator") );
 
 	// Trailing brace.
-	RequireSymbol( "}", "'Enum'" );
+	RequireSymbol( TEXT("}"), TEXT("'Enum'") );
 
 	return Enum;
 	unguard;
@@ -1204,28 +1260,28 @@ UStruct* FScriptCompiler::CompileStruct( UStruct* Scope )
 
 	// Make sure enums can be declared here.
 	if( TopNest->NestType!=NEST_Class )
-		appThrowf( "Enums can only be declared in class or struct scope" );
+		appThrowf( TEXT("Enums can only be declared in class or struct scope") );
 
 	// Get struct name.
 	FToken StructToken;
 	if( !GetIdentifier(StructToken) )
-		appThrowf( "Missing struct name" );
+		appThrowf( TEXT("Missing struct name") );
 
 	// Verify uniqueness.
 	UField* Existing = FindField( Scope, StructToken.Identifier );
-	if( Existing && Existing->GetParent()==Scope )
-		appThrowf( "struct: '%s' already defined here", *StructToken.TokenName );
+	if( Existing && Existing->GetOuter()==Scope )
+		appThrowf( TEXT("struct: '%s' already defined here"), *StructToken.TokenName );
 
 	// Get optional superstruct.
 	UStruct* BaseStruct = NULL;
-	if( MatchIdentifier( "Expands" ) )
+	if( MatchIdentifier(NAME_Expands) || MatchIdentifier(NAME_Extends) )
 	{
 		FToken ParentName;
 		if( !GetIdentifier( ParentName ) )
-			appThrowf( "'struct': Missing parent struct after 'Expands'" );
-		BaseStruct = Cast<UStruct>( FindField( Scope, ParentName.Identifier, UStruct::StaticClass, "'expands'" ) );
+			appThrowf( TEXT("'struct': Missing parent struct after 'Expands'") );
+		BaseStruct = Cast<UStruct>( FindField( Scope, ParentName.Identifier, UStruct::StaticClass(), TEXT("'expands'") ) );
 		if( !BaseStruct )
-			appThrowf( "'expands': Can't find base struct '%s'", ParentName.Identifier );
+			appThrowf( TEXT("'expands': Can't find base struct '%s'"), ParentName.Identifier );
 	}
 
 	// Create.
@@ -1234,7 +1290,7 @@ UStruct* FScriptCompiler::CompileStruct( UStruct* Scope )
 	Scope->Children = Struct;
 
 	// Get opening brace.
-	RequireSymbol( "{", "'struct'" );
+	RequireSymbol( TEXT("{"), TEXT("'struct'") );
 
 	// Parse all struct variables.
 	INT NumElements=0;
@@ -1246,7 +1302,7 @@ UStruct* FScriptCompiler::CompileStruct( UStruct* Scope )
 		{
 			guard(Struct);
 			CompileStruct( Struct );
-			RequireSymbol( ";", "'struct'" );
+			RequireSymbol( TEXT(";"), TEXT("'struct'") );
 			unguard;
 		}
 		else if
@@ -1254,7 +1310,7 @@ UStruct* FScriptCompiler::CompileStruct( UStruct* Scope )
 		{
 			guard(Const);
 			CompileConst( Struct );
-			RequireSymbol( ";", "'const'" );
+			RequireSymbol( TEXT(";"), TEXT("'const'") );
 			unguard;
 		}
 		else if
@@ -1264,42 +1320,42 @@ UStruct* FScriptCompiler::CompileStruct( UStruct* Scope )
 
 			// Get editability.
 			DWORD EdFlags = 0;
-			if( MatchSymbol("(") )
+			if( MatchSymbol(TEXT("(")) )
 			{
 				EdFlags |= CPF_Edit;
-				RequireSymbol( ")", "Editable 'struct' member variable" );
+				RequireSymbol( TEXT(")"), TEXT("Editable 'struct' member variable") );
 			}
 
 			// Get variable type.
 			DWORD ObjectFlags=0;
 			FPropertyBase OriginalProperty(CPT_None);
-			GetVarType( Struct, OriginalProperty, ObjectFlags, CPF_ParmFlags, "'struct' member variable" );
+			GetVarType( Struct, OriginalProperty, ObjectFlags, CPF_ParmFlags, TEXT("'struct' member variable") );
 			OriginalProperty.PropertyFlags |= EdFlags;
 			FName Category = (EdFlags & CPF_Edit) ? FName( StructToken.Identifier, FNAME_Find ) : NAME_None;
 
 			// Validate.
 			if( OriginalProperty.PropertyFlags & CPF_ParmFlags )
-				appThrowf( "Illegal type modifiers in variable" );
+				appThrowf( TEXT("Illegal type modifiers in variable") );
 
 			// Process all variables of this type.
 			do
 			{
 				FPropertyBase Property = OriginalProperty;
-				GetVarNameAndDim( Struct, Property, ObjectFlags, 0, 0, NULL, "Variable declaration", Category, 0 );
-			} while( MatchSymbol(",") );
+				GetVarNameAndDim( Struct, Property, ObjectFlags, 0, 0, NULL, TEXT("Variable declaration"), Category, 0 );
+			} while( MatchSymbol(TEXT(",")) );
 
 			// Expect a semicolon.
-			RequireSymbol( ";", "'struct'" );
+			RequireSymbol( TEXT(";"), TEXT("'struct'") );
 			NumElements++;
 			unguard;
 		}
-		else if( !Token.Matches( "}" ) )
+		else if( !Token.Matches( TEXT("}") ) )
 		{
-			appThrowf( "'struct': Expecting 'Var', got '%s'", Token.Identifier );
+			appThrowf( TEXT("'struct': Expecting 'Var', got '%s'"), Token.Identifier );
 		}
-	} while( !Token.Matches( "}" ) );
+	} while( !Token.Matches( TEXT("}") ) );
 	FArchive DummyAr;
-	Struct->LinkOffsets( DummyAr );
+	Struct->Link( DummyAr, 1 );
 	return Struct;
 	unguard;
 }
@@ -1315,25 +1371,25 @@ void FScriptCompiler::CompileConst( UStruct* Scope )
 	// Get varible name.
 	FToken ConstToken;
 	if( !GetIdentifier(ConstToken) ) 
-		appThrowf( "Missing constant name" );
+		appThrowf( TEXT("Missing constant name") );
 
 	// Verify uniqueness.
 	FName ConstName = FName( ConstToken.Identifier );
 	UField* Existing = FindField( Scope, ConstToken.Identifier );
-	if( Existing && Existing->GetParent()==Scope )
-		appThrowf( "const: '%s' already defined", *ConstToken.Identifier );
+	if( Existing && Existing->GetOuter()==Scope )
+		appThrowf( TEXT("const: '%s' already defined"), *ConstToken.Identifier );
 
 	// Get equals and value.
-	RequireSymbol( "=", "'const'" );
-	const char* Start = Input+InputPos;
+	RequireSymbol( TEXT("="), TEXT("'const'") );
+	const TCHAR* Start = Input+InputPos;
 	FToken ValueToken;
 	if( !GetToken(ValueToken) )
-		appThrowf( "const %s: Missing value", *ConstName );
+		appThrowf( TEXT("const %s: Missing value"), *ConstName );
 	if( ValueToken.TokenType != TOKEN_Const )
-		appThrowf( "const %s: Value is not constant", *ConstName );
+		appThrowf( TEXT("const %s: Value is not constant"), *ConstName );
 
 	// Format constant.
-	char Value[1024];
+	TCHAR Value[1024];
 	appStrncpy( Value, Start, Min<INT>(1024,Input+InputPos-Start+1) );
 
 	// Create constant.
@@ -1397,7 +1453,7 @@ void FScriptCompiler::CodeSwitcheroo( FRetryPoint& LowRetry, FRetryPoint& HighRe
 	INT HighSize = TopNode->Script.Num() - HighRetry.CodeTop;
 	INT LowSize  = HighRetry.CodeTop   - LowRetry.CodeTop;
 
-	BYTE *Temp = new(GMem,HighSize)BYTE;
+	BYTE* Temp = new(GMem,HighSize)BYTE;
 	appMemcpy ( Temp,                                          &TopNode->Script(HighRetry.CodeTop),HighSize);
 	appMemmove( &TopNode->Script(LowRetry.CodeTop + HighSize), &TopNode->Script(LowRetry.CodeTop), LowSize );
 	appMemcpy ( &TopNode->Script(LowRetry.CodeTop           ), Temp,                             HighSize);
@@ -1448,68 +1504,68 @@ UBOOL FScriptCompiler::CompileFieldExpr
 	{
 		// Default value of variable.
 		Default    = 1;
-		FieldClass = UProperty::StaticClass;
-		RequireSymbol( ".", "'default'" );
+		FieldClass = UProperty::StaticClass();
+		RequireSymbol( TEXT("."), TEXT("'default'") );
 		GetToken(Token);
 	}
 	else if( Token.Matches(NAME_Static) )
 	{
-		// Default value of variable.
-		Static    = 1;
-		FieldClass = UFunction::StaticClass;
-		RequireSymbol( ".", "'static'" );
+		// Static field.
+		Static     = 1;
+		FieldClass = UFunction::StaticClass();
+		RequireSymbol( TEXT("."), TEXT("'static'") );
 		GetToken(Token);
 	}
 	else if( Token.Matches(NAME_Global) )
 	{
 		// Call the highest global, final (non-state) version of a function.
 		if( !IsSelf )
-			appThrowf( "Can only use 'global' with self" );
+			appThrowf( TEXT("Can only use 'global' with self") );
 		if( !IsConcrete )
-			appThrowf( "Can only use 'global' with concrete objects" );
+			appThrowf( TEXT("Can only use 'global' with concrete objects") );
 		Scope      = Scope->GetOwnerClass();
-		FieldClass = UFunction::StaticClass;
+		FieldClass = UFunction::StaticClass();
 		Global     = 1;
 		IsSelf     = 0;
-		RequireSymbol( ".", "'global'" );
+		RequireSymbol( TEXT("."), TEXT("'global'") );
 		GetToken(Token);
 	}
-	else if( Token.Matches(NAME_Super) && !PeekSymbol("(") )
+	else if( Token.Matches(NAME_Super) && !PeekSymbol(TEXT("(")) )
 	{
 		// Call the superclass version of the function.
 		if( !IsSelf )
-			appThrowf( "Can only use 'super' with self" );
+			appThrowf( TEXT("Can only use 'super' with self") );
 
 		while( Scope && !Scope->GetInheritanceSuper() )
-			Scope = CastChecked<UStruct>( Scope->GetParent() );
+			Scope = CastChecked<UStruct>( Scope->GetOuter() );
 		if( !Scope )
-			appThrowf( "Can't use 'super': no superclass" );
+			appThrowf( TEXT("Can't use 'super': no superclass") );
 		Scope = Scope->GetSuperStruct();
 
-		FieldClass = UFunction::StaticClass;
+		FieldClass = UFunction::StaticClass();
 		ForceFinal = 1;
 		IsSelf     = 0;
 		Super      = 1;
-		RequireSymbol( ".", "'super'" );
+		RequireSymbol( TEXT("."), TEXT("'super'") );
 		GetToken(Token);
 	}
 	else if( Token.Matches(NAME_Super) )
 	{
 		// Call the final version of a function residing at or below a certain class.
 		if( !IsSelf )
-			appThrowf( "Can only use 'super(classname)' with self" );
-		RequireSymbol( "(", "'super'" );
+			appThrowf( TEXT("Can only use 'super(classname)' with self") );
+		RequireSymbol( TEXT("("), TEXT("'super'") );
 		FToken ClassToken;
 		if( !GetIdentifier(ClassToken) )
-			appThrowf( "Missing class name" );
-		Scope = FindObject<UClass>( ANY_PACKAGE, ClassToken.Identifier );//!!
+			appThrowf( TEXT("Missing class name") );
+		Scope = FindObject<UClass>( ANY_PACKAGE, ClassToken.Identifier );//!!should scope the class search
 		if( !Scope )
-			appThrowf( "Bad class name '%s'", ClassToken.Identifier );
+			appThrowf( TEXT("Bad class name '%s'"), ClassToken.Identifier );
 		if( !Scope->IsChildOf( Scope->GetOwnerClass() ) )
-			appThrowf( "'Super(classname)': class '%s' does not expand '%s'", ClassToken.Identifier, Scope->GetName(), Scope->GetName() );
-		RequireSymbol( ")", "'super(classname)'" );
-		RequireSymbol( ".", "'super(classname)'" );
-		FieldClass = UFunction::StaticClass;
+			appThrowf( TEXT("'Super(classname)': class '%s' does not expand '%s'"), ClassToken.Identifier, Scope->GetName(), Scope->GetName() );
+		RequireSymbol( TEXT(")"), TEXT("'super(classname)'") );
+		RequireSymbol( TEXT("."), TEXT("'super(classname)'") );
+		FieldClass = UFunction::StaticClass();
 		ForceFinal = 1;
 		IsSelf     = 0;
 		GetToken(Token);
@@ -1517,49 +1573,53 @@ UBOOL FScriptCompiler::CompileFieldExpr
 
 	// Handle field type.
 	UField* Field = FindField( Scope, Token.Identifier, FieldClass );
-	if( Field && Field->GetClass()==UEnum::StaticClass && MatchSymbol(".") )
+	if( Field && Field->GetClass()==UEnum::StaticClass() && MatchSymbol(TEXT(".")) )
 	{
 		// Enum constant.
 		UEnum* Enum = CastChecked<UEnum>( Field );
 		INT EnumIndex = INDEX_NONE;
 		if( !GetToken(Token) )
-			appThrowf( "Missing enum tag after '%s'", Enum->GetName() );
+			appThrowf( TEXT("Missing enum tag after '%s'"), Enum->GetName() );
 		else if( Token.TokenName==NAME_EnumCount )
 			EnumIndex = Enum->Names.Num();
 		else if( Token.TokenName==NAME_None || !Enum->Names.FindItem( Token.TokenName, EnumIndex ) )
-			appThrowf( "Missing enum tag after '%s'", Enum->GetName() );
+			appThrowf( TEXT("Missing enum tag after '%s'"), Enum->GetName() );
 		ResultType.SetConstByte( Enum, EnumIndex );
 		ResultType.PropertyFlags &= ~CPF_OutParm;
 		EmitConstant( ResultType );
 		return 1;
 	}
-	else if( Field && Field->IsA(UProperty::StaticClass) )
+	else if( Field && Cast<UProperty>(Field) )
 	{
 		// Check validity.
 		UProperty* Property = CastChecked<UProperty>( Field );
 		if( !(Property->GetFlags() & RF_Public) && (Property->GetOwnerClass()!=Class) )
-			appThrowf( "Can't access private variable '%s' in '%s'", Property->GetName(), Property->GetOwnerClass()->GetName() );
-		if( Default && Property->GetParent()->GetClass()!=UClass::StaticClass )
-			appThrowf( "You can't access the default value of static and local variables" );
-		if( !IsConcrete && !Default && Property->GetParent()->GetClass()!=UFunction::StaticClass )
-			appThrowf( "You can only access default values of variables here" );
+			appThrowf( TEXT("Can't access private variable '%s' in '%s'"), Property->GetName(), Property->GetOwnerClass()->GetName() );
+		if( Default && Property->GetOuter()->GetClass()!=UClass::StaticClass() )
+			appThrowf( TEXT("You can't access the default value of static and local variables") );
+		if( !IsConcrete && !Default && Property->GetOuter()->GetClass()!=UFunction::StaticClass() )
+			appThrowf( TEXT("You can only access default values of variables here") );
 
 		// Process the variable we found.
-		if( Property->IsA(UBoolProperty::StaticClass) )
+		if( Cast<UBoolProperty>(Property) )
 			Writer << EX_BoolVariable;
-		EExprToken ExprToken = Default ? EX_DefaultVariable : Property->GetParent()->GetClass()==UFunction::StaticClass ? EX_LocalVariable : EX_InstanceVariable;
+		EExprToken ExprToken = Default ? EX_DefaultVariable : Property->GetOuter()->GetClass()==UFunction::StaticClass() ? EX_LocalVariable : EX_InstanceVariable;
 		Writer << ExprToken;
 		Writer << Property;
 
 		// Return the type.
 		ResultType = FPropertyBase( Property );
-		if( !Default )
+		//if( !Default ) /*!! Allow writing to defaults (fix for Brandon) */
 			ResultType.PropertyFlags |= CPF_OutParm;
-		if( Property->GetFName()==NAME_Class && Property->GetParent()==UObject::StaticClass )
+
+		// Specialize 'Object.Class' metaclass, and 'Object.Outer' class.
+		if( Property->GetFName()==NAME_Class && Property->GetOuter()==UObject::StaticClass() )
 			ResultType.MetaClass = Scope->GetOwnerClass();
+		if( Property->GetFName()==NAME_Outer && Property->GetOuter()==UObject::StaticClass() )
+			ResultType.PropertyClass = Scope->GetOwnerClass()->ClassWithin;
 		return 1;
 	}
-	else if( Field && Field->GetClass()==UFunction::StaticClass && MatchSymbol("(") )
+	else if( Field && Field->GetClass()==UFunction::StaticClass() && MatchSymbol(TEXT("(")) )
 	{
 		// Function.
 		UFunction* Function = CastChecked<UFunction>( Field );
@@ -1569,13 +1629,14 @@ UBOOL FScriptCompiler::CompileFieldExpr
 		if( Function->FunctionFlags & FUNC_Latent )
 			CheckAllow( Function->GetName(), ALLOW_StateCmd );
 		if( !(Function->FunctionFlags & FUNC_Static) && !IsConcrete )
-			appThrowf( "Can't call instance functions from within static functions" );
+			appThrowf( TEXT("Can't call instance functions from within static functions") );
 		if( Static && !(Function->FunctionFlags & FUNC_Static) )
-			appThrowf( "Function '%s' is not static", Function->GetName() );
-		if( (Function->FunctionFlags & FUNC_Iterator) && !AllowIterator )
-			appThrowf( "Can't call iterator functions here" );
-		if( Function->FunctionFlags & FUNC_Iterator )
-			GotIterator = 1;
+			appThrowf( TEXT("Function '%s' is not static"), Function->GetName() );
+		if( (Function->FunctionFlags & FUNC_Iterator) )
+		{
+			CheckAllow( Function->GetName(), ALLOW_Iterator );
+			TopNest->Allow &= ~ALLOW_Iterator;
+		}
 
 		// Emit the function call.
 		EmitStackNodeLinkFunction( Function, ForceFinal, Global );
@@ -1589,16 +1650,16 @@ UBOOL FScriptCompiler::CompileFieldExpr
 			TFieldIterator<UProperty> It(Function);
 			UObjectProperty* A=Cast<UObjectProperty>(*It); ++It;
 			UObjectProperty* B=Cast<UObjectProperty>(*It);
-			if( A && B && A->PropertyClass==UClass::StaticClass )
+			if( A && B && A->PropertyClass==UClass::StaticClass() )
 				IsIteratorCast=1;
 		}
 		UClass* IteratorClass = NULL;
 
 		// Parse the parameters.
 		FToken ParmToken[MAX_FUNC_PARMS];
-		INT Count=0;
 		TFieldIterator<UProperty> It(Function);
-		for( It; It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It,++Count )
+		INT Count=0;
+		for( ; It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It,++Count )
 		{
 			// Get parameter.
 			FPropertyBase Parm = FPropertyBase( *It );
@@ -1610,11 +1671,11 @@ UBOOL FScriptCompiler::CompileFieldExpr
 				Parm.PropertyClass = IteratorClass;
 
 			// Get comma parameter delimiter.
-			if( Count!=0 && !MatchSymbol(",") )
+			if( Count!=0 && !MatchSymbol(TEXT(",")) )
 			{
 				// Failed to get a comma.
 				if( !(Parm.PropertyFlags & CPF_OptionalParm) )
-					appThrowf( "Call to '%s': missing or bad parameter %i", Function->GetName(), Count+1 );
+					appThrowf( TEXT("Call to '%s': missing or bad parameter %i"), Function->GetName(), Count+1 );
 
 				// Ok, it was optional.
 				break;
@@ -1624,30 +1685,30 @@ UBOOL FScriptCompiler::CompileFieldExpr
 			if( Result == -1 )
 			{
 				// Type mismatch.
-				appThrowf( "Call to '%s': type mismatch in parameter %i", Token.Identifier, Count+1 );
+				appThrowf( TEXT("Call to '%s': type mismatch in parameter %i"), Token.Identifier, Count+1 );
 			}
 			else if( Result == 0 )
 			{
 				// Failed to get an expression.
 				if( !(Parm.PropertyFlags & CPF_OptionalParm) ) 
-					appThrowf( "Call to '%s': bad or missing parameter %i", Token.Identifier, Count+1 );
-				if( PeekSymbol(")") )
+					appThrowf( TEXT("Call to '%s': bad or missing parameter %i"), Token.Identifier, Count+1 );
+				if( PeekSymbol(TEXT(")")) )
 					break;
 				else
 					Writer << EX_Nothing;
 			}
 			else if( IsIteratorCast && Count==0 )
-				ParmToken[Count].GetConstObject( UClass::StaticClass, *(UObject**)&IteratorClass );
+				ParmToken[Count].GetConstObject( UClass::StaticClass(), *(UObject**)&IteratorClass );
 		}
-		for( It; It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
+		for( ; It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
 			check(It->PropertyFlags & CPF_OptionalParm);
 
 		// Get closing paren.
 		FToken Temp;
 		if( !GetToken(Temp) || Temp.TokenType!=TOKEN_Symbol )
-			appThrowf( "Call to '%s': Bad expression or missing ')'", Token.Identifier );
-		if( !Temp.Matches(")") )
-			appThrowf( "Call to '%s': Bad '%s' or missing ')'", Token.Identifier, Temp.Identifier );
+			appThrowf( TEXT("Call to '%s': Bad expression or missing ')'"), Token.Identifier );
+		if( !Temp.Matches(TEXT(")")) )
+			appThrowf( TEXT("Call to '%s': Bad '%s' or missing ')'"), Token.Identifier, Temp.Identifier );
 
 		// Emit end-of-function-parms tag.
 		Writer << EX_EndFunctionParms;
@@ -1674,7 +1735,7 @@ UBOOL FScriptCompiler::CompileFieldExpr
 
 		return 1;
 	}
-	else if( Field && Field->GetClass()==UConst::StaticClass )
+	else if( Field && Field->GetClass()==UConst::StaticClass() )
 	{
 		// Named constant.
 		UConst* Const = CastChecked<UConst>( Field );
@@ -1682,7 +1743,7 @@ UBOOL FScriptCompiler::CompileFieldExpr
 		Input = *Const->Value;
 		InputPos = 0;
 		if( !GetToken( ResultType, &RequiredType ) || ResultType.TokenType!=TOKEN_Const )
-			appThrowf( "Error in constant" );
+			appThrowf( TEXT("Error in constant") );
 		PerformRetry(Retry,0,1);
 		ResultType.AttemptToConvertConstant( RequiredType );
 		ResultType.PropertyFlags &= ~CPF_OutParm;
@@ -1693,7 +1754,7 @@ UBOOL FScriptCompiler::CompileFieldExpr
 	{
 		// Nothing.
 		if( FieldClass )
-			appThrowf( "Unknown %s '%s' in '%s'", FieldClass->GetName(), Token.Identifier, Scope->GetFullName() );
+			appThrowf( TEXT("Unknown %s '%s' in '%s'"), FieldClass->GetName(), Token.Identifier, Scope->GetFullName() );
 		PerformRetry( Retry );
 		return 0;
 	}
@@ -1719,6 +1780,7 @@ int FScriptCompiler::ConversionCost
 )
 {
 	guard(FScriptCompiler::ConversionCost);
+	UClass* Test;
 	DWORD Conversion = GetConversion( Dest, Source );
 
 	if( Dest.MatchesType(Source,1) )
@@ -1743,7 +1805,7 @@ int FScriptCompiler::ConversionCost
 			// The fewer classes traversed in this conversion, the better the quality.
 			check(Dest.Type==CPT_ObjectReference);
 			check(Dest.PropertyClass!=NULL);
-			UClass* Test;
+			// The loop uses the outer Test, which the check below reads (Visual C++ 6 leaked a loop variable).
 			for( Test=Source.PropertyClass; Test && Test!=Dest.PropertyClass; Test=Test->GetSuperClass() )
 				Result++;
 			check(Test!=NULL);
@@ -1778,13 +1840,13 @@ int FScriptCompiler::ConversionCost
 	{
 		// Truncation.
 		//AddResultText("Truncation\r\n");
-		return 103;
+		return 104;
 	}
 	else if( (Source.Type==CPT_Int || Source.Type==CPT_Byte) && Dest.Type==CPT_Float )
 	{
 		// Conversion to float.
 		//AddResultText("ConvertToFloat\r\n");
-		return 102;
+		return 103;
 	}
 	else
 	{
@@ -1802,7 +1864,7 @@ UBOOL FScriptCompiler::CompileDynamicCast( FToken Token, FToken& ResultType )
 {
 	guard(FScriptCompiler::CompileDynamicCast);
 	FRetryPoint LowRetry; InitRetry(LowRetry);
-	if( !MatchSymbol("(") && !PeekSymbol("<") )
+	if( !MatchSymbol(TEXT("(")) && !PeekSymbol(TEXT("<")) )
 		return 0;
 	UClass* DestClass = FindObject<UClass>( ANY_PACKAGE, Token.Identifier );
 	if( !DestClass )
@@ -1810,16 +1872,16 @@ UBOOL FScriptCompiler::CompileDynamicCast( FToken Token, FToken& ResultType )
 		PerformRetry( LowRetry );
 		return 0;
 	}
-	UClass* MetaClass = UObject::StaticClass;
-	if( DestClass==UClass::StaticClass )
+	UClass* MetaClass = UObject::StaticClass();
+	if( DestClass==UClass::StaticClass() )
 	{
-		if( MatchSymbol("<") )
+		if( MatchSymbol(TEXT("<")) )
 		{
 			FToken Token;
 			if( !GetIdentifier(Token) )
 				return 0;
 			MetaClass = FindObject<UClass>( ANY_PACKAGE, Token.Identifier );
-			if( !MetaClass || !MatchSymbol(">") || !MatchSymbol("(") )
+			if( !MetaClass || !MatchSymbol(TEXT(">")) || !MatchSymbol(TEXT("(")) )
 			{
 				PerformRetry( LowRetry );
 				return 0;
@@ -1829,10 +1891,10 @@ UBOOL FScriptCompiler::CompileDynamicCast( FToken Token, FToken& ResultType )
 
 	// Get expression to cast, and ending paren.
 	FToken TempType;
-	FPropertyBase RequiredType( UObject::StaticClass );
+	FPropertyBase RequiredType( UObject::StaticClass() );
 	if
 	(	CompileExpr(RequiredType, NULL, &TempType)!=1
-	||	!MatchSymbol(")") )
+	||	!MatchSymbol(TEXT(")")) )
 	{
 		// No ending paren, therefore it is probably a function call.
 		PerformRetry( LowRetry );
@@ -1843,23 +1905,23 @@ UBOOL FScriptCompiler::CompileDynamicCast( FToken Token, FToken& ResultType )
 	// See what kind of conversion this is.
 	if
 	(	(!TempType.PropertyClass || TempType.PropertyClass->IsChildOf(DestClass))
-	&&	(TempType.PropertyClass!=UClass::StaticClass || DestClass!=UClass::StaticClass || TempType.MetaClass->IsChildOf(MetaClass) ) )
+	&&	(TempType.PropertyClass!=UClass::StaticClass() || DestClass!=UClass::StaticClass() || TempType.MetaClass->IsChildOf(MetaClass) ) )
 	{
 		// Redundent conversion.
 		appThrowf
 		(
-			"Cast from '%s' to '%s' is unnecessary",
-			TempType.PropertyClass ? TempType.PropertyClass->GetName() : "None",
+			TEXT("Cast from '%s' to '%s' is unnecessary"),
+			TempType.PropertyClass ? TempType.PropertyClass->GetName() : TEXT("None"),
 			DestClass->GetName()
 		);
 	}
 	else if
 	(	(DestClass->IsChildOf(TempType.PropertyClass))
-	&&	(DestClass!=UClass::StaticClass || TempType.MetaClass==NULL || MetaClass->IsChildOf(TempType.MetaClass) ) )
+	&&	(DestClass!=UClass::StaticClass() || TempType.MetaClass==NULL || MetaClass->IsChildOf(TempType.MetaClass) ) )
 	{
 		// Dynamic cast, must be handled at runtime.
 		FRetryPoint HighRetry; InitRetry(HighRetry);
-		if( DestClass==UClass::StaticClass )
+		if( DestClass==UClass::StaticClass() )
 		{
 			Writer << EX_MetaCast;
 			Writer << MetaClass;
@@ -1874,12 +1936,12 @@ UBOOL FScriptCompiler::CompileDynamicCast( FToken Token, FToken& ResultType )
 	else
 	{
 		// The cast will always fail.
-		appThrowf( "Cast from '%s' to '%s' will always fail", TempType.PropertyClass->GetName(), DestClass->GetName() );
+		appThrowf( TEXT("Cast from '%s' to '%s' will always fail"), TempType.PropertyClass->GetName(), DestClass->GetName() );
 	}
 
 	// A cast is no longer an l-value.
 	ResultType = FToken( FPropertyBase( DestClass ) );
-	if( ResultType.PropertyClass == UClass::StaticClass )
+	if( ResultType.PropertyClass == UClass::StaticClass() )
 		ResultType.MetaClass = MetaClass;
 	return 1;
 	unguard;
@@ -1900,7 +1962,7 @@ UBOOL FScriptCompiler::CompileDynamicCast( FToken Token, FToken& ResultType )
 UBOOL FScriptCompiler::CompileExpr
 (
 	FPropertyBase	RequiredType,
-	const char*		ErrorTag,
+	const TCHAR*	ErrorTag,
 	FToken*			ResultToken,
 	INT				MaxPrecedence,
 	FPropertyBase*	HintType
@@ -1911,7 +1973,6 @@ UBOOL FScriptCompiler::CompileExpr
 
 	FPropertyBase P(CPT_None);
 	FToken Token(P);
-	UStruct* NewContext=NULL;
 	if( !GetToken( Token, HintType ? HintType : &RequiredType ) )
 	{
 		// This is an empty expression.
@@ -1924,14 +1985,14 @@ UBOOL FScriptCompiler::CompileExpr
 		Token.PropertyFlags &= ~CPF_OutParm;
 		EmitConstant( Token );
 	}
-	else if( Token.Matches("(") )
+	else if( Token.Matches(TEXT("(")) )
 	{
 		// Parenthesis. Recursion will handle all error checking.
 		if( !CompileExpr( RequiredType, NULL, &Token ) )
-			appThrowf( "Bad or missing expression in parenthesis" );
-		RequireSymbol(")","expression");
+			appThrowf( TEXT("Bad or missing expression in parenthesis") );
+		RequireSymbol( TEXT(")"), TEXT("expression") );
 		if( Token.Type == CPT_None )
-			appThrowf( "Bad or missing expression in parenthesis" );
+			appThrowf( TEXT("Bad or missing expression in parenthesis") );
 	}
 	else if
 	((	Token.TokenName==NAME_Byte
@@ -1943,17 +2004,17 @@ UBOOL FScriptCompiler::CompileExpr
 	||	Token.TokenName==NAME_Struct
 	||	Token.TokenName==NAME_Vector
 	||	Token.TokenName==NAME_Rotator )
-	&&	MatchSymbol("(") )
+	&&	MatchSymbol(TEXT("(")) )
 	{
 		// An explicit type conversion, so get source type.
 		FPropertyBase ToType(CPT_None);
 		if( Token.TokenName==NAME_Vector )
 		{
-			ToType = FPropertyBase( FindObjectChecked<UStruct>( ANY_PACKAGE, "Vector"  ));
+			ToType = FPropertyBase( FindObjectChecked<UStruct>( ANY_PACKAGE, TEXT("Vector") ));
 		}
 		else if( Token.TokenName==NAME_Rotator )
 		{
-			ToType = FPropertyBase( FindObjectChecked<UStruct>( ANY_PACKAGE, "Rotator" ));
+			ToType = FPropertyBase( FindObjectChecked<UStruct>( ANY_PACKAGE, TEXT("Rotator") ));
 		}
 		else
 		{
@@ -1975,7 +2036,7 @@ UBOOL FScriptCompiler::CompileExpr
 		FToken FromType;
 		CompileExpr( FPropertyBase(CPT_None), *Token.TokenName, &FromType );
 		if( FromType.Type == CPT_None )
-			appThrowf("'%s' conversion: Bad or missing expression",*Token.TokenName);
+			appThrowf( TEXT("'%s' conversion: Bad or missing expression"), *Token.TokenName );
 
 		// Can we perform this explicit conversion?
 		DWORD Conversion = GetConversion( ToType, FromType );
@@ -1988,21 +2049,75 @@ UBOOL FScriptCompiler::CompileExpr
 			Token = FToken(ToType);
 		}
 		else if( ToType.Type == FromType.Type )
-			appThrowf( "No need to cast '%s' to itself", *FName((EName)ToType.Type) );
+			appThrowf( TEXT("No need to cast '%s' to itself"), *FName((EName)ToType.Type) );
 		else
-			appThrowf( "Can't convert '%s' to '%s'", *FName((EName)FromType.Type), *FName((EName)ToType.Type) );
+			appThrowf( TEXT("Can't convert '%s' to '%s'"), *FName((EName)FromType.Type), *FName((EName)ToType.Type) );
 
 		// The cast is no longer an l-value.
 		Token.PropertyFlags &= ~CPF_OutParm;
-		if( !MatchSymbol(")") )
-			appThrowf( "Missing ')' in type conversion" );
+		if( !MatchSymbol(TEXT(")")) )
+			appThrowf( TEXT("Missing ')' in type conversion") );
 	}
 	else if( Token.TokenName==NAME_Self )
 	{
 		// Special Self context expression.
-		CheckAllow("'self'",ALLOW_Instance);		
+		CheckAllow( TEXT("'self'"), ALLOW_Instance );		
 		Writer << EX_Self;
 		Token = FToken(FPropertyBase( Class ));
+	}
+	else if( Token.TokenName==NAME_New )
+	{
+		// Special Self context expression.
+		Writer << EX_New;
+		UBOOL Paren = MatchSymbol(TEXT("(")) && !MatchSymbol(TEXT(")")), Going = Paren;
+		UClass* ParentClass = Class;
+
+		// Parent expression.
+		if( Going )
+		{
+			FToken NewParent;
+			CompileExpr( FPropertyBase(UObject::StaticClass()), TEXT("'new' parent object"), &NewParent );
+			if( !NewParent.PropertyClass )//!!??
+				NewParent.PropertyClass = UObject::StaticClass();
+			ParentClass = NewParent.PropertyClass;
+			//!!oldver, delete this: if( !ParentClass )
+			//	appThrowf( TEXT("'new': Invalid outer class") );
+			Going = MatchSymbol(TEXT(","));
+		}
+		else Writer << EX_Nothing;
+
+		// Name expression.
+		if( Going )
+		{
+			CompileExpr( FPropertyBase(CPT_Name), TEXT("'new' name") );
+			Going = MatchSymbol(TEXT(","));
+		}
+		else Writer << EX_Nothing;
+
+		// Flags expression.
+		if( Going )
+		{
+			CompileExpr( FPropertyBase(CPT_Int), TEXT("'new' flags") );
+		}
+		else Writer << EX_Nothing;
+		if( Paren )
+			RequireSymbol( TEXT(")"), TEXT("'new'") );
+
+		// New class name.
+		FToken NewClass;
+		CompileExpr( FPropertyBase(UClass::StaticClass(),UObject::StaticClass()), TEXT("'new'"), &NewClass );
+		if( !NewClass.MetaClass )
+			appThrowf( TEXT("'new': Invalid class") );
+		check(NewClass.MetaClass->ClassWithin);
+		Token = FToken(NewClass.MetaClass);
+
+		// Validate parent.
+		if( !ParentClass || !ParentClass->IsChildOf(NewClass.MetaClass->ClassWithin) )
+			appThrowf( TEXT("'new': %s objects must reside in %s objects, not %s objects"), NewClass.MetaClass->GetName(), NewClass.MetaClass->ClassWithin->GetName(), ParentClass->GetName() );
+
+		// Constructor parameters.
+		if( MatchSymbol( TEXT("(")) )
+			RequireSymbol( TEXT(")"), TEXT("'new' constructor parameters") );
 	}
 	else if( CompileDynamicCast( FToken(Token), Token) )
 	{
@@ -2025,23 +2140,26 @@ UBOOL FScriptCompiler::CompileExpr
 		if( Token.ArrayDim!=1 )
 		{
 			// If no array handler, we're done.
-			if( !MatchSymbol("[") )
+			if( !MatchSymbol(TEXT("[")) )
 				break;
 
 			// Emit array token.
 			FRetryPoint HighRetry; InitRetry(HighRetry);
-			Writer << EX_ArrayElement;
+			if( Token.ArrayDim>1 )
+				Writer << EX_ArrayElement;
+			else
+				Writer << EX_DynArrayElement;
 
 			// Emit index expression.
 			Token.ArrayDim = 1;
-			CompileExpr( FPropertyBase(CPT_Int), "array index" );
-			if( !MatchSymbol("]") )
-				appThrowf( "%s is an array; expecting ']'", Token.Identifier );
+			CompileExpr( FPropertyBase(CPT_Int), TEXT("array index") );
+			if( !MatchSymbol(TEXT("]")) )
+				appThrowf( TEXT("%s is an array; expecting ']'"), Token.Identifier );
 
 			// Emit element size and array dimension.
 			CodeSwitcheroo( LowRetry, HighRetry );
 		}
-		else if( Token.Type==CPT_Struct && MatchSymbol(".") )
+		else if( Token.Type==CPT_Struct && MatchSymbol(TEXT(".")) )
 		{
 			// Get member.
 			check(Token.Struct!=NULL);
@@ -2051,18 +2169,20 @@ UBOOL FScriptCompiler::CompileExpr
 				if( It->GetFName() == Tag.TokenName )
 					Member = *It;
 			if( !Member )
-				appThrowf( "Unknown member '%s' in struct '%s'", Tag.Identifier, Token.Struct->GetName() );
+				appThrowf( TEXT("Unknown member '%s' in struct '%s'"), Tag.Identifier, Token.Struct->GetName() );
 			DWORD OriginalFlags      = Token.PropertyFlags;
 			(FPropertyBase&)Token    = FPropertyBase( Member );
 			Token.PropertyFlags      = OriginalFlags | (Token.PropertyFlags & CPF_PropagateFromStruct);
 
-			// Write offset.
+			// Write struct info.
 			FRetryPoint HighRetry; InitRetry(HighRetry);
+			if( Member->IsA(UBoolProperty::StaticClass()) )
+				Writer << EX_BoolVariable;
 			Writer << EX_StructMember;
 			Writer << Member;
 			CodeSwitcheroo( LowRetry, HighRetry );
 		}
-		else if( Token.Type==CPT_ObjectReference && MatchSymbol(".") )
+		else if( Token.Type==CPT_ObjectReference && MatchSymbol(TEXT(".")) )
 		{
 			// Compile an object context expression.
 			check(Token.PropertyClass!=NULL);
@@ -2072,11 +2192,11 @@ UBOOL FScriptCompiler::CompileExpr
 			Class->AddDependency( OriginalToken.PropertyClass, 0 );
 
 			// Handle special class default and static members.
-			if( Token.PropertyClass==UClass::StaticClass )
+			if( Token.PropertyClass==UClass::StaticClass() )
 			{
 				check(Token.MetaClass);
 				Class->AddDependency( Token.MetaClass, 0 );
-				if( PeekIdentifier("default") || PeekIdentifier("static") )
+				if( PeekIdentifier(NAME_Default) || PeekIdentifier(NAME_Static) )
 				{
 					// Write context token.
 					FRetryPoint HighRetry; InitRetry(HighRetry);
@@ -2087,12 +2207,12 @@ UBOOL FScriptCompiler::CompileExpr
 					GetToken(Token);
 					FRetryPoint ContextStart; InitRetry(ContextStart);
 					if( !CompileFieldExpr( Token.MetaClass, RequiredType, FToken(Token), Token, 0, 0 ) )
-						appThrowf( "'%s': Bad context expression", Token.MetaClass->GetName() );
+						appThrowf( TEXT("'%s': Bad context expression"), Token.MetaClass->GetName() );
 
 					// Insert skipover info for handling null contexts.
 					FRetryPoint ContextEnd; InitRetry(ContextEnd);
 					_WORD wSkip = TopNode->Script.Num() - ContextStart.CodeTop; Writer << wSkip;
-					EmitSize( Token.GetScriptFormatSize(), "Context expression" );
+					EmitSize( Token.GetSize(), TEXT("Context expression") );//!!hardcoded size
 					CodeSwitcheroo( ContextStart, ContextEnd );
 					continue;
 				}
@@ -2110,12 +2230,12 @@ UBOOL FScriptCompiler::CompileExpr
 			// Compile a variable or function expression.
 			FRetryPoint ContextStart; InitRetry(ContextStart);
 			if(	!CompileFieldExpr( OriginalToken.PropertyClass, RequiredType, FToken(TempToken), Token, 0, 1 ) )
-				appThrowf( "Unrecognized member '%s' in class '%s'", TempToken.Identifier, OriginalToken.PropertyClass->GetName() );
+				appThrowf( TEXT("Unrecognized member '%s' in class '%s'"), TempToken.Identifier, OriginalToken.PropertyClass->GetName() );
 
 			// Insert skipover info for handling null contexts.
 			FRetryPoint ContextEnd; InitRetry(ContextEnd);
 			_WORD wSkip = TopNode->Script.Num() - ContextStart.CodeTop; Writer << wSkip;
-			EmitSize( Token.GetScriptFormatSize(), "Context expression" );
+			EmitSize( Token.GetSize(), TEXT("Context expression") );//!!hardcoded size
 			CodeSwitcheroo( ContextStart, ContextEnd );
 		}
 		else break;
@@ -2159,11 +2279,11 @@ UBOOL FScriptCompiler::CompileExpr
 				FToken NewResultType;
 				if( NumParms==3 || IsPreOperator )
 				{
-					char NewErrorTag[80];
-					appSprintf( NewErrorTag, "Following '%s'", *OperToken.TokenName );
+					TCHAR NewErrorTag[80];
+					appSprintf( NewErrorTag, TEXT("Following '%s'"), *OperToken.TokenName );
 					CompileExpr( NewRequiredType, NewErrorTag, &NewResultType, Precedence, &Token );
 					if( NewResultType.Type == CPT_None )
-						appThrowf( "Bad or missing expression after '%s'", *OperToken.TokenName );
+						appThrowf( TEXT("Bad or missing expression after '%s'"), *OperToken.TokenName );
 				}
 
 				// Figure out which operator overload is best.
@@ -2209,14 +2329,14 @@ UBOOL FScriptCompiler::CompileExpr
 				if( BestMatch == MAXINT )
 				{
 					if
-					(	(appStrcmp(*OperToken.TokenName,"==")==0 || appStrcmp(*OperToken.TokenName,"!=")==0)
+					(	(appStrcmp(*OperToken.TokenName,TEXT("=="))==0 || appStrcmp(*OperToken.TokenName,TEXT("!="))==0)
 					&&	Token.Type==CPT_Struct
 					&&	NewResultType.Type==CPT_Struct
 					&&	Token.Struct==NewResultType.Struct )
 					{
 						// Special-case struct binary comparison operators.
 						FRetryPoint HighRetry; InitRetry(HighRetry);
-						if( appStrcmp(*OperToken.TokenName,"==")==0 )
+						if( appStrcmp(*OperToken.TokenName,TEXT("=="))==0 )
 							Writer << EX_StructCmpEq;
 						else
 							Writer << EX_StructCmpNe;
@@ -2226,15 +2346,15 @@ UBOOL FScriptCompiler::CompileExpr
 						goto Test;
 					}
 					else if( AnyLeftValid && !AnyRightValid )
-						appThrowf( "Right type is incompatible with '%s'", *OperToken.TokenName );
+						appThrowf( TEXT("Right type is incompatible with '%s'"), *OperToken.TokenName );
 					else if( AnyRightValid && !AnyLeftValid )
-						appThrowf( "Left type is incompatible with '%s'", *OperToken.TokenName );
+						appThrowf( TEXT("Left type is incompatible with '%s'"), *OperToken.TokenName );
 					else
-						appThrowf( "Types are incompatible with '%s'", *OperToken.TokenName );
+						appThrowf( TEXT("Types are incompatible with '%s'"), *OperToken.TokenName );
 				}
 				else if( Matches > 1 )
 				{
-					appThrowf( "Operator '%s': Can't resolve overload (%i matches of quality %i)", *OperToken.TokenName, Matches, BestMatch );
+					appThrowf( TEXT("Operator '%s': Can't resolve overload (%i matches of quality %i)"), *OperToken.TokenName, Matches, BestMatch );
 				}
 				else
 				{
@@ -2324,7 +2444,7 @@ UBOOL FScriptCompiler::CompileExpr
 	{
 		// Got nothing.
 		if( ErrorTag )
-			appThrowf( "Bad or missing expression in %s", ErrorTag );
+			appThrowf( TEXT("Bad or missing expression in %s"), ErrorTag );
 		if( ResultToken )
 			*ResultToken = Token;
 		return 0;
@@ -2341,11 +2461,11 @@ UBOOL FScriptCompiler::CompileExpr
 			if( ErrorTag )
 			{
 				if( Token.TokenType == TOKEN_Const )
-					appThrowf( "Expecting a variable, not a constant" );
+					appThrowf( TEXT("Expecting a variable, not a constant") );
 				else if( Token.PropertyFlags & CPF_Const )
-					appThrowf( "Const mismatch in Out variable %s", ErrorTag );
+					appThrowf( TEXT("Const mismatch in Out variable %s"), ErrorTag );
 				else
-					appThrowf( "Type mismatch in Out variable %s", ErrorTag );
+					appThrowf( TEXT("Type mismatch in Out variable %s"), ErrorTag );
 			}
 			if( ResultToken )
 				*ResultToken = Token;
@@ -2355,19 +2475,10 @@ UBOOL FScriptCompiler::CompileExpr
 		{
 			// Type mismatch, and we can't autoconvert arrays.
 			if( ErrorTag )
-				appThrowf( "Array mismatch in %s", ErrorTag );
+				appThrowf( TEXT("Array mismatch in %s"), ErrorTag );
 			if( ResultToken )
 				*ResultToken = Token;
 			return -1;
-		}
-		else if( RequiredType.Type==CPT_String && Token.Type==CPT_String )
-		{
-			// Perform an automatic string conversion.
-			FRetryPoint HighRetry; InitRetry(HighRetry);
-			Writer << EX_ResizeString;
-			BYTE b = RequiredType.StringSize; Writer << b;
-			CodeSwitcheroo(LowRetry,HighRetry);
-			Token.StringSize = RequiredType.StringSize;
 		}
 		else if
 		(	( (RequiredType.PropertyFlags & CPF_CoerceParm) ? (Conversion!=EX_Max) : (Conversion & AUTOCONVERT) )
@@ -2384,7 +2495,7 @@ UBOOL FScriptCompiler::CompileExpr
 		{
 			// Type mismatch.
 			if( ErrorTag )
-				appThrowf( "Type mismatch in %s", ErrorTag );
+				appThrowf( TEXT("Type mismatch in %s"), ErrorTag );
 			if( ResultToken )
 				*ResultToken = Token;
 			return -1;
@@ -2404,21 +2515,21 @@ UBOOL FScriptCompiler::CompileExpr
 //
 // Return the name for a nest type.
 //
-const char *FScriptCompiler::NestTypeName( ENestType NestType )
+const TCHAR *FScriptCompiler::NestTypeName( ENestType NestType )
 {
 	guard(FScriptCompiler::NestTypeName);
 	switch( NestType )
 	{
-		case NEST_None:		return "Global Scope";
-		case NEST_Class:	return "Class";
-		case NEST_State:	return "State";
-		case NEST_Function:	return "Function";
-		case NEST_If:		return "If";
-		case NEST_Loop:		return "Loop";
-		case NEST_Switch:	return "Switch";
-		case NEST_For:		return "For";
-		case NEST_ForEach:	return "ForEach";
-		default:			return "Unknown";
+		case NEST_None:		return TEXT("Global Scope");
+		case NEST_Class:	return TEXT("Class");
+		case NEST_State:	return TEXT("State");
+		case NEST_Function:	return TEXT("Function");
+		case NEST_If:		return TEXT("If");
+		case NEST_Loop:		return TEXT("Loop");
+		case NEST_Switch:	return TEXT("Switch");
+		case NEST_For:		return TEXT("For");
+		case NEST_ForEach:	return TEXT("ForEach");
+		default:			return TEXT("Unknown");
 	}
 	unguard;
 }
@@ -2428,18 +2539,18 @@ const char *FScriptCompiler::NestTypeName( ENestType NestType )
 // If it's not, issues a compiler error referring to the token and the current
 // nesting level.
 //
-void FScriptCompiler::CheckAllow( const char *Thing, int AllowFlags )
+void FScriptCompiler::CheckAllow( const TCHAR* Thing, DWORD AllowFlags )
 {
 	guard(FScriptCompiler::CheckAllow);
 	if( (TopNest->Allow & AllowFlags) != AllowFlags )
 	{
 		if( TopNest->NestType==NEST_None )
 		{
-			appThrowf( "%s is not allowed before the Class definition", Thing );
+			appThrowf( TEXT("%s is not allowed before the Class definition"), Thing );
 		}
 		else
 		{
-			appThrowf( "%s is not allowed here", Thing );
+			appThrowf( TEXT("%s is not allowed here"), Thing );
 		}
 	}
 	if( AllowFlags & ALLOW_Cmd )
@@ -2458,8 +2569,7 @@ void FScriptCompiler::CheckInScope( UObject* Obj )
 {
 	guard(FScriptCompiler::CheckInScope);
 	check(Obj);
-	//INT i;
-	//if( !Class->PackageImports.FindItem( Obj->GetParent()->GetFName(), i ) )
+	//if( Class->PackageImports.FindItemIndex( Obj->GetOuter()->GetFName(), i )==INDEX_NONE )
 	//	appThrowf(" '%s' is not accessible to this script", Obj->GetFullName() );
 	unguard;
 }
@@ -2483,9 +2593,9 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 	DWORD PrevAllow = 0;
 
 	if( Pass==0 && (NestType==NEST_State || NestType==NEST_Function) )
-		for( TFieldIterator<UField> It(TopNode); It && It->GetParent()==TopNode; ++It )
+		for( TFieldIterator<UField> It(TopNode); It && It->GetOuter()==TopNode; ++It )
 			if( It->GetFName()==ThisName )
-				appThrowf( "'%s' conflicts with '%s'", *ThisName, It->GetFullName() );
+				appThrowf( TEXT("'%s' conflicts with '%s'"), *ThisName, It->GetFullName() );
 
 	// Update pointer to top nesting level.
 	TopNest					= &Nest[NestLevel++];
@@ -2503,7 +2613,7 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 
 	// Prevent overnesting.
 	if( NestLevel >= MAX_NEST_LEVELS )
-		appThrowf( "Maximum nesting limit exceeded" );
+		appThrowf( TEXT("Maximum nesting limit exceeded") );
 
 	// Inherit info from stack node above us.
 	INT IsNewNode = NestType==NEST_Class || NestType==NEST_State || NestType==NEST_Function;
@@ -2525,7 +2635,6 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 					TopNest->Node = TopNode = Class;
 					Class->ProbeMask		= 0;
 					Class->IgnoreMask		= ~(QWORD)0;
-					Class->VfHash           = NULL;
 					Class->LabelTableOffset = MAXWORD;
 				}
 				else if( NestType==NEST_State )
@@ -2534,7 +2643,6 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 					TopNest->Node = TopNode = State = new(PrevTopNode ? (UObject*)PrevTopNode : (UObject*)Class, ThisName, RF_Public)UState( NULL );
 					State->ProbeMask		= 0;
 					State->IgnoreMask		= ~(QWORD)0;
-					State->VfHash           = NULL;
 					State->LabelTableOffset = MAXWORD;
 				}
 				else if( NestType==NEST_Function )
@@ -2546,9 +2654,9 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 				}
 
 				// Init general info.
-				TopNode->FriendlyName		= ThisName;
-				TopNode->TextPos			= INDEX_NONE;
-				TopNode->Line				= MAXWORD;
+				TopNode->FriendlyName = ThisName;
+				TopNode->TextPos = INDEX_NONE;
+				TopNode->Line	= INDEX_NONE;
 			}
 			else
 			{
@@ -2603,13 +2711,13 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 		case NEST_If:
 			check(ThisName==NAME_None);
 			check(PrevNode!=NULL);
-			TopNest->Allow = ALLOW_ElseIf | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_Break|ALLOW_StateCmd|ALLOW_Return|ALLOW_Instance));
+			TopNest->Allow = ALLOW_ElseIf | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_Break|ALLOW_Continue|ALLOW_StateCmd|ALLOW_Return|ALLOW_Instance));
 			break;
 
 		case NEST_Loop:
 			check(ThisName==NAME_None);
 			check(PrevNode!=NULL);
-			TopNest->Allow = ALLOW_Break | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_Break|ALLOW_StateCmd|ALLOW_Return|ALLOW_Instance));
+			TopNest->Allow = ALLOW_Break | ALLOW_Continue | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_StateCmd|ALLOW_Return|ALLOW_Instance));
 			break;
 
 		case NEST_Switch:
@@ -2621,17 +2729,17 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 		case NEST_For:
 			check(ThisName==NAME_None);
 			check(PrevNode!=NULL);
-			TopNest->Allow = ALLOW_Break | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_Break|ALLOW_StateCmd|ALLOW_Return|ALLOW_Instance));
+			TopNest->Allow = ALLOW_Break | ALLOW_Continue | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_StateCmd|ALLOW_Return|ALLOW_Instance));
 			break;
 
 		case NEST_ForEach:
 			check(ThisName==NAME_None);
 			check(PrevNode!=NULL);
-			TopNest->Allow = ALLOW_Break | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_Break|ALLOW_Return|ALLOW_Instance));
+			TopNest->Allow = ALLOW_Iterator | ALLOW_Break | ALLOW_Continue | (PrevAllow & (ALLOW_Cmd|ALLOW_Label|ALLOW_Return|ALLOW_Instance));
 			break;
 
 		default:
-			appThrowf( "Internal error in PushNest, type %i", NestType );
+			appThrowf( TEXT("Internal error in PushNest, type %i"), NestType );
 			break;
 	}
 	unguard;
@@ -2640,22 +2748,23 @@ void FScriptCompiler::PushNest( ENestType NestType, FName ThisName, UStruct* InN
 //
 // Decrease the nesting level and handle any errors that result.
 //
-void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
+void FScriptCompiler::PopNest( ENestType NestType, const TCHAR* Descr )
 {
 	guard(FScriptCompiler::PopNest);
 
 	if( TopNode )
 		if( TopNode->Script.Num() > 65534 )
-			appThrowf( "Code space for %s overflowed by %i bytes", TopNode->GetName(), TopNode->Script.Num() - 65534 );
+			appThrowf( TEXT("Code space for %s overflowed by %i bytes"), TopNode->GetName(), TopNode->Script.Num() - 65534 );
 
 	// Validate the nesting state.
 	if( NestLevel <= 0 )
-		appThrowf( "Unexpected '%s' at global scope", Descr, NestTypeName(NestType) );
+		appThrowf( TEXT("Unexpected '%s' at global scope"), Descr, NestTypeName(NestType) );
 	else if( NestType==NEST_None )
 		NestType = TopNest->NestType;
 	else if( TopNest->NestType!=NestType )
-		appThrowf( "Unexpected end of %s in '%s' block", Descr, NestTypeName(TopNest->NestType) );
+		appThrowf( TEXT("Unexpected end of %s in '%s' block"), Descr, NestTypeName(TopNest->NestType) );
 
+	// Pass-specific handling.
 	if( Pass == 0 )
 	{
 		// Remember code position.
@@ -2667,10 +2776,10 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 		}
 		else if( NestType!=NEST_Class )
 		{
-			appErrorf( "Bad first pass NestType %i", NestType );
+			appErrorf( TEXT("Bad first pass NestType %i"), NestType );
 		}
 		FArchive DummyAr;
-		TopNode->LinkOffsets( DummyAr );
+		TopNode->Link( DummyAr, 1 );
 		unguard;
 	}
 	else
@@ -2680,7 +2789,7 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 		if( NestType==NEST_State )
 		{
 			// Emit stop command.
-			Writer << EX_EndCode;
+			Writer << EX_Stop;
 
 			// Write all labels to code.
 			if( TopNest->LabelList )
@@ -2705,12 +2814,12 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 		}
 		else if( NestType==NEST_Function )
 		{
-			// Emit return.
+			// Emit return with no value.
 			UFunction* TopFunction = CastChecked<UFunction>( TopNode );
-			if( !(TopFunction->FunctionFlags & FUNC_Intrinsic) )
+			if( !(TopFunction->FunctionFlags & FUNC_Native) )
 			{
 				Writer << EX_Return;
-				Writer << EX_EndCode;
+				Writer << EX_Nothing;
 			}
 		}
 		else if( NestType==NEST_Switch )
@@ -2728,7 +2837,7 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 		}
 		else if( NestType==NEST_If )
 		{
-			if( MatchIdentifier("Else") )
+			if( MatchIdentifier(NAME_Else) )
 			{
 				// Send current code to the end of the if block.
 				Writer << EX_Jump;
@@ -2736,40 +2845,40 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 
 				// Update previous If's next-address.
 				EmitChainUpdate( TopNest );
-				if( MatchIdentifier("If") )
+				if( MatchIdentifier(NAME_If) )
 				{
 					// ElseIf.
-					CheckAllow( "'Else If'", ALLOW_ElseIf );
+					CheckAllow( TEXT("'Else If'"), ALLOW_ElseIf );
 
 					// Jump to next evaluator if expression is false.
 					Writer << EX_JumpIfNot;
 					EmitAddressToChainLater( TopNest );
 
 					// Compile boolean expr.
-					RequireSymbol( "(", "'Else If'" );
-					CompileExpr( FPropertyBase(CPT_Bool), "'Else If'" );
-					RequireSymbol( ")", "'Else If'" );
+					RequireSymbol( TEXT("("), TEXT("'Else If'") );
+					CompileExpr( FPropertyBase(CPT_Bool), TEXT("'Else If'") );
+					RequireSymbol( TEXT(")"), TEXT("'Else If'") );
 
 					// Handle statements.
-					if( !MatchSymbol("{") )
+					if( !MatchSymbol(TEXT("{")) )
 					{
 						CompileStatement();
-						PopNest( NEST_If, "'ElseIf'" );
+						PopNest( NEST_If, TEXT("'ElseIf'") );
 					}
 				}
 				else
 				{
 					// Else.
-					CheckAllow( "'Else'", ALLOW_ElseIf );
+					CheckAllow( TEXT("'Else'"), ALLOW_ElseIf );
 
 					// Prevent further ElseIfs.
 					TopNest->Allow &= ~(ALLOW_ElseIf);
 
 					// Handle statements.
-					if( !MatchSymbol("{") )
+					if( !MatchSymbol(TEXT("{")) )
 					{
 						CompileStatement();
-						PopNest( NEST_If, "'Else'" );
+						PopNest( NEST_If, TEXT("'Else'") );
 					}
 				}
 				return;
@@ -2786,6 +2895,7 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 		else if( NestType==NEST_For )
 		{
 			// Compile the incrementor expression here.
+			TopNest->SetFixup(FIXUP_ForInc,TopNode->Script.Num());
 			FRetryPoint Retry; InitRetry(Retry);
 			PerformRetry(TopNest->ForRetry,0,1);		
 				CompileAffector();
@@ -2809,24 +2919,25 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 		}
 		else if( NestType==NEST_Loop )
 		{
-			if( MatchIdentifier("Until") )
+			TopNest->SetFixup( FIXUP_LoopPostCond, TopNode->Script.Num() );
+			if( MatchIdentifier(NAME_Until) )
 			{
 				// Jump back to start of loop.
 				Writer << EX_JumpIfNot;
 				EmitAddressToFixupLater( TopNest, FIXUP_LoopStart, NAME_None );
 
 				// Compile boolean expression.
-				RequireSymbol( "(", "'Until'" );
-				CompileExpr( FPropertyBase(CPT_Bool), "'Until'" );
-				RequireSymbol( ")", "'Until'" );
+				RequireSymbol( TEXT("("), TEXT("'Until'") );
+				CompileExpr( FPropertyBase(CPT_Bool), TEXT("'Until'") );
+				RequireSymbol( TEXT(")"), TEXT("'Until'") );
 
 				// Here's the end of the loop.
 				TopNest->SetFixup( FIXUP_LoopEnd, TopNode->Script.Num() );
 			}
-			else if( MatchIdentifier("While") )
+			else if( PeekIdentifier(NAME_While) && !(TopNest->Allow & ALLOW_InWhile) )
 			{
 				// Not allowed here.
-				appThrowf( "The loop syntax is Do...Until, not Do...While" );
+				appThrowf( TEXT("The loop syntax is do...until, not do...while") );
 			}
 			else
 			{
@@ -2857,13 +2968,13 @@ void FScriptCompiler::PopNest( ENestType NestType, const char* Descr )
 					}
 				}
 				if( LabelRecord == NULL )
-					appThrowf( "Label '%s' not found in this block of code", *Fixup->Name );
+					appThrowf( TEXT("Label '%s' not found in this block of code"), *Fixup->Name );
 			}
 			else
 			{
 				// Fixup a code structure address.
 				if( TopNest->Fixups[Fixup->Type] == MAXWORD )
-					appThrowf( "Internal fixup error %i", Fixup->Type );
+					appThrowf( TEXT("Internal fixup error %i"), Fixup->Type );
 				*(_WORD*)&TopNode->Script(Fixup->iCode) = TopNest->Fixups[Fixup->Type];
 			}
 		}
@@ -2921,59 +3032,62 @@ void FScriptCompiler::CompileDirective()
 
 	if( !GetIdentifier(Directive) )
 	{
-		appThrowf( "Missing compiler directive after '#'" );
+		appThrowf( TEXT("Missing compiler directive after '#'") );
 	}
-	else if( Directive.Matches("Error") )
+	else if( Directive.Matches(TEXT("Error")) )
 	{
-		appThrowf( "#Error directive encountered" );
+		appThrowf( TEXT("#Error directive encountered") );
 	}
-	else if( Directive.Matches("Call") || Directive.Matches("AlwaysCall") )
+	else if( Directive.Matches(TEXT("Call")) || Directive.Matches(TEXT("AlwaysCall")) )
 	{
 		FToken Identifier;
 		if( !GetRawToken(Identifier) )
-			appThrowf("'Call': missing command line");
-		if( Booting || Directive.Matches("AlwaysCall") )
+			appThrowf( TEXT("'Call': missing command line") );
+		if( Booting || Directive.Matches(TEXT("AlwaysCall")) )
 		{
-			UTextBuffer* Text = ImportObjectFromFile<UTextBuffer>( GObj.GetTransientPackage(), NAME_None, Identifier.String, GSystem );
+			UTextBuffer* Text = ImportObject<UTextBuffer>( UObject::GetTransientPackage(), NAME_None, 0, Identifier.String, NULL, NULL, NULL, Warn );
 			if( Text )
 			{
-				debugf( NAME_Log, "Calling %s", Identifier.String );
-				char Temp[256]; const char* Data = *Text->Text;
+				debugf( NAME_Log, TEXT("Calling %s"), Identifier.String );
+				TCHAR Temp[256]; const TCHAR* Data = *Text->Text;
 				while( ParseLine( &Data, Temp, ARRAY_COUNT(Temp) ) )
 				{
 					GEditor->Bootstrapping++;
-					GEditor->ParentContext = Class->GetParent();
-					GEditor->SafeExec( Temp );
+					GEditor->ParentContext = Class->GetOuter();
+					GEditor->SafeExec( Temp, *Warn );
 					GEditor->ParentContext = NULL;
 					GEditor->Bootstrapping--;
 				}
 				delete Text;
 			}
-			else debugf( NAME_ExecWarning, "Macro file %s not found", Identifier.String );
+			Warn->Logf( NAME_ExecWarning, TEXT("Macro file %s not found"), Identifier.String );
 		}
 	}
-	else if( Directive.Matches("Exec") || Directive.Matches("AlwaysExec") )
+	else if
+	(	Directive.Matches(TEXT("Exec"))
+	||	Directive.Matches(TEXT("AlwaysExec"))
+	||  Directive.Matches(TEXT("ForceExec")) )
 	{
 		FToken Identifier;
 		if( !GetRawToken(Identifier) )
-			appThrowf("'#Exec': missing command line");
+			appThrowf( TEXT("'#Exec': missing command line") );
 
-		if( Booting || Directive.Matches("AlwaysExec") )
+		if( Booting || Directive.Matches( TEXT("ForceExec")) )
 		{
 			GEditor->Bootstrapping++;
-			GEditor->ParentContext = Class->GetParent();
-			GEditor->SafeExec( Identifier.String );
+			GEditor->ParentContext = Class->GetOuter();
+			GEditor->SafeExec( Identifier.String, *Warn );
 			GEditor->ParentContext = NULL;
 			GEditor->Bootstrapping--;
 		}
 	}
 	else
 	{
-		appThrowf( "Unrecognized compiler directive %s", Directive.Identifier );
+		appThrowf( TEXT("Unrecognized compiler directive %s"), Directive.Identifier );
 	}
 
 	// Skip to end of line.
-	char c;
+	TCHAR c;
 	while( !IsEOL( c=GetChar() ) );
 	if( c==0 ) UngetChar();
 	unguard;
@@ -2999,7 +3113,7 @@ UBOOL FScriptCompiler::GetVarType
 	FPropertyBase&	VarProperty,
 	DWORD&			ObjectFlags,
 	DWORD			Disallow,
-	const char*		Thing
+	const TCHAR*	Thing
 )
 {
 	guard(FScriptCompiler::GetVarType);
@@ -3060,9 +3174,9 @@ UBOOL FScriptCompiler::GetVarType
 			Flags      |= CPF_Transient;
 			IsVariable  = 1;
 		}
-		else if( Specifier.Matches(NAME_Intrinsic) )
+		else if( Specifier.Matches(NAME_Intrinsic) || Specifier.Matches(NAME_Native) )//oldver
 		{
-			Flags      |= CPF_Intrinsic;
+			Flags      |= CPF_Native;
 			IsVariable  = 1;
 		}
 		else if( Specifier.Matches(NAME_Out) )
@@ -3104,7 +3218,7 @@ UBOOL FScriptCompiler::GetVarType
 	{
 		if( !Thing )
 			return 0;
-		appThrowf( "%s: Missing variable type", Thing );
+		appThrowf( TEXT("%s: Missing variable type"), Thing );
 	}
 	else if( VarType.Matches(NAME_Enum) )
 	{
@@ -3141,52 +3255,64 @@ UBOOL FScriptCompiler::GetVarType
 		// Intrinsic Name type.
 		VarProperty = FPropertyBase(CPT_Name);
 	}
+	else if( VarType.Matches(NAME_Array) )
+	{
+		RequireSymbol( TEXT("<"), TEXT("'array'") );
+		GetVarType( Scope, VarProperty, ObjectFlags, Disallow, TEXT("'array'") );
+		if( VarProperty.ArrayDim==0 )
+			appThrowf( TEXT("Arrays within arrays not supported") );
+		VarProperty.ArrayDim = 0;
+		RequireSymbol( TEXT(">"), TEXT("'array'") );
+	}
+	else if( VarType.Matches(NAME_Map) )
+	{
+		appThrowf( TEXT("Map are not supported in UnrealScript yet") );
+		RequireSymbol( TEXT("<"), TEXT("'map'") );
+		//!!GetVarType( Scope, VarProperty, ObjectFlags, Disallow, TEXT("'map'") );
+		RequireSymbol( TEXT(","), TEXT("'map'") );
+		//!!GetVarType( Scope, VarProperty, ObjectFlags, Disallow, TEXT("'map'") );
+		RequireSymbol( TEXT(">"), TEXT("'map'") );
+	}
 	else if( VarType.Matches(NAME_String) )
 	{
-		// Intrinsic String type.
+		if( MatchSymbol(TEXT("[")) )
+		{
+			INT StringSize=0;
+			if( !GetConstInt(StringSize) )
+				appThrowf( TEXT("%s: Missing string size"),Thing?Thing:TEXT("Declaration") );
+			if( !MatchSymbol(TEXT("]")) )
+				appThrowf( TEXT("%s: Missing ']'"), Thing ? Thing : TEXT("Declaration") );
+			Warn->Logf( NAME_Warning, TEXT("String sizes are now obsolete; all strings are dynamically sized") );
+			//appThrowf( TEXT("String sizes are now obsolete; all strings are dynamically sized") );
+		}
 		VarProperty = FPropertyBase(CPT_String);
-
-		if( !MatchSymbol("[") )
-			appThrowf( "Missing string dimension, i.e. String[16]" );
-
-		if( !VarType.Matches(NAME_String) )
-			appThrowf( "Arrays dimension belongs after name, not type" );
-		
-		if( !GetConstInt(VarProperty.StringSize) )
-			appThrowf( "%s: Missing string size",Thing?Thing:"Declaration" );
-
-		if( VarProperty.StringSize<=0 || VarProperty.StringSize>MAX_STRING_CONST_SIZE )
-			appThrowf( "%s: Illegal string size %i",Thing?Thing:"Declaration",VarProperty.StringSize );
-		
-		if( !MatchSymbol("]") )
-			appThrowf( "%s: Missing ']'", Thing?Thing:"Declaration" );
 	}
 	else if( (TempClass = FindObject<UClass>( ANY_PACKAGE, VarType.Identifier ) ) != NULL )
 	{
 		// An object reference.
 		CheckInScope( TempClass );
 		VarProperty = FPropertyBase( TempClass );
-		if( TempClass==UClass::StaticClass )
+		if( TempClass==UClass::StaticClass() )
 		{
-			if( MatchSymbol("<") )
+			if( MatchSymbol(TEXT("<")) )
 			{
 				FToken Limitor;
 				if( !GetIdentifier(Limitor) )
-					appThrowf( "'class': Missing class limitor" );
+					appThrowf( TEXT("'class': Missing class limitor") );
 				VarProperty.MetaClass = FindObject<UClass>( ANY_PACKAGE, Limitor.Identifier );
 				if( !VarProperty.MetaClass )
-					appThrowf( "'class': Limitor '%s' is not a class name", Limitor.Identifier );
-				RequireSymbol( ">", "'class limitor'" );
+					appThrowf( TEXT("'class': Limitor '%s' is not a class name"), Limitor.Identifier );
+				RequireSymbol( TEXT(">"), TEXT("'class limitor'") );
 			}
-			else VarProperty.MetaClass = UObject::StaticClass;
+			else VarProperty.MetaClass = UObject::StaticClass();
 		}
 	}
 	else if( (Field=FindField( Scope, VarType.Identifier ))!=NULL )
 	{
 		// In-scope enumeration or struct.
-		if( Field->GetClass()==UEnum::StaticClass )
+		if( Field->GetClass()==UEnum::StaticClass() )
 			VarProperty = FPropertyBase( CastChecked<UEnum>(Field) );
-		else if( Field->GetClass()==UStruct::StaticClass )
+		else if( Field->GetClass()==UStruct::StaticClass() )
 			VarProperty = FPropertyBase( CastChecked<UStruct>(Field) );
 		else
 		{
@@ -3196,7 +3322,7 @@ UBOOL FScriptCompiler::GetVarType
 				UngetToken( VarType );
 				return 0;
 			}
-			else appThrowf( "Unrecognized type '%s'", VarType.Identifier );
+			else appThrowf( TEXT("Unrecognized type '%s'"), VarType.Identifier );
 		}
 	}
 	else if( !Thing )
@@ -3205,14 +3331,14 @@ UBOOL FScriptCompiler::GetVarType
 		UngetToken( VarType );
 		return 0;
 	}
-	else appThrowf( "Unrecognized type '%s'", VarType.Identifier );
+	else appThrowf( TEXT("Unrecognized type '%s'"), VarType.Identifier );
 
 	// Set FPropertyBase info.
 	VarProperty.PropertyFlags |= Flags;
 
 	// Make sure the overrides are allowed here.
 	if( VarProperty.PropertyFlags & Disallow )
-		appThrowf( "Specified type modifiers not allowed here" );
+		appThrowf( TEXT("Specified type modifiers not allowed here") );
 
 	return 1;
 	unguard;
@@ -3225,8 +3351,8 @@ UProperty* FScriptCompiler::GetVarNameAndDim
 	DWORD			ObjectFlags,
 	UBOOL			NoArrays,
 	UBOOL			IsFunction,
-	const char*		HardcodedName,
-	const char*		Thing,
+	const TCHAR*	HardcodedName,
+	const TCHAR*	Thing,
 	FName			Category,
 	UBOOL			Skip
 )
@@ -3243,92 +3369,108 @@ UProperty* FScriptCompiler::GetVarNameAndDim
 		appStrcpy( VarToken.Identifier, HardcodedName );
 	}
 	else if( !GetIdentifier(VarToken) ) 
-		appThrowf( "Missing variable name" );
+		appThrowf( TEXT("Missing variable name") );
 
 	// Make sure it doesn't conflict.
 	if( !Skip )
 	{
 		UField* Existing = FindField( Scope, VarToken.Identifier );
-		if( Existing && Existing->GetParent()==Scope )
-			appThrowf( "%s: '%s' already defined", Thing, VarToken.Identifier );
+		if( Existing && Existing->GetOuter()==Scope )
+			appThrowf( TEXT("%s: '%s' already defined"), Thing, VarToken.Identifier );
 	}
 
 	// Get optional dimension immediately after name.
-	if( MatchSymbol("[") )
+	if( MatchSymbol(TEXT("[")) )
 	{
 		if( NoArrays ) 
-			appThrowf( "Arrays aren't allowed in this context" );
+			appThrowf( TEXT("Arrays aren't allowed in this context") );
 
 		if( VarProperty.Type == CPT_Bool )
-			appThrowf( "Bool arrays are not allowed" );
+			appThrowf( TEXT("Bool arrays are not allowed") );
 
-		if( !GetConstInt(VarProperty.ArrayDim) )
-			appThrowf( "%s %s: Bad or missing array size", Thing, VarToken.Identifier );
+		// Default to dynamic array!!
+		if( !PeekSymbol(TEXT("]")) )
+		{
+			if( !GetConstInt(VarProperty.ArrayDim) )
+				appThrowf( TEXT("%s %s: Bad or missing array size"), Thing, VarToken.Identifier );
 
-		if( VarProperty.ArrayDim<=1 && VarProperty.ArrayDim>MAX_ARRAY_SIZE )
-			appThrowf( "%s %s: Illegal array size %i", Thing, VarToken.Identifier, VarProperty.ArrayDim );
+			if( VarProperty.ArrayDim<=1 && VarProperty.ArrayDim>MAX_ARRAY_SIZE )
+				appThrowf( TEXT("%s %s: Illegal array size %i"), Thing, VarToken.Identifier, VarProperty.ArrayDim );
+		}
 
-		if( !MatchSymbol("]") )
-			appThrowf( "%s %s: Missing ']'", Thing, VarToken.Identifier );
+		if( !MatchSymbol(TEXT("]")) )
+			appThrowf( TEXT("%s %s: Missing ']'"), Thing, VarToken.Identifier );
 	}
-	else if( MatchSymbol("(") )
+	else if( MatchSymbol(TEXT("(")) )
 	{
-		appThrowf( "Use [] for arrays, not ()" );
+		appThrowf( TEXT("Use [] for arrays, not ()") );
 	}
 
 	// Add property.
 	UProperty* NewProperty=NULL;
 	if( !Skip )
 	{
-		UProperty* Prev=NULL;
+		UProperty* Prev=NULL, *Array=NULL;
+		UObject* NewScope=Scope;
 		for( TFieldIterator<UProperty> It(Scope); It && It.GetStruct()==Scope; ++It )
 			Prev = *It;
+		if( VarProperty.ArrayDim==0 )
+		{
+			Array = new(Scope,VarToken.Identifier,ObjectFlags)UArrayProperty;
+			NewScope = Array;
+			VarProperty.ArrayDim = 1;
+			ObjectFlags = RF_Public;
+		}
 		if( VarProperty.Type==CPT_Byte )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UByteProperty;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UByteProperty;
 			Cast<UByteProperty>(NewProperty)->Enum = VarProperty.Enum;
 		}
 		else if( VarProperty.Type==CPT_Int )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UIntProperty;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UIntProperty;
 		}
 		else if( VarProperty.Type==CPT_Bool )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UBoolProperty;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UBoolProperty;
 		}
 		else if( VarProperty.Type==CPT_Float )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UFloatProperty;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UFloatProperty;
 		}
 		else if( VarProperty.Type==CPT_ObjectReference )
 		{
 			check(VarProperty.PropertyClass);
-			if( VarProperty.PropertyClass==UClass::StaticClass )
+			if( VarProperty.PropertyClass==UClass::StaticClass() )
 			{
-				NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UClassProperty;
+				NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UClassProperty;
 				Cast<UClassProperty>(NewProperty)->MetaClass = VarProperty.MetaClass;
 			}
 			else
 			{
-				NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UObjectProperty;
+				NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UObjectProperty;
 			}
 			Cast<UObjectProperty>(NewProperty)->PropertyClass = VarProperty.PropertyClass;
 		}
 		else if( VarProperty.Type==CPT_Name )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UNameProperty;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UNameProperty;
 		}
 		else if( VarProperty.Type==CPT_String )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UStringProperty;
-			Cast<UStringProperty>(NewProperty)->StringSize = VarProperty.StringSize;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UStrProperty;
 		}
 		else if( VarProperty.Type==CPT_Struct )
 		{
-			NewProperty = new(Scope,VarToken.Identifier,ObjectFlags)UStructProperty;
+			NewProperty = new(NewScope,VarToken.Identifier,ObjectFlags)UStructProperty;
 			Cast<UStructProperty>(NewProperty)->Struct = VarProperty.Struct;
 		}
-		else appErrorf( "Unknown property type %i", VarProperty.Type );
+		else appErrorf( TEXT("Unknown property type %i"), VarProperty.Type );
+		if( Array )
+		{
+			CastChecked<UArrayProperty>(Array)->Inner = NewProperty;
+			NewProperty = Array;
+		}
 		NewProperty->ArrayDim      = VarProperty.ArrayDim;
 		NewProperty->PropertyFlags = VarProperty.PropertyFlags;
 		NewProperty->Category      = Category;
@@ -3350,7 +3492,7 @@ UProperty* FScriptCompiler::GetVarNameAndDim
 //
 // Compile a variable assignment statement.
 //
-void FScriptCompiler::CompileAssignment( const char* Tag )
+void FScriptCompiler::CompileAssignment( const TCHAR* Tag )
 {
 	guard(FScriptCompiler::CompileAssignment);
 
@@ -3359,13 +3501,13 @@ void FScriptCompiler::CompileAssignment( const char* Tag )
 	FToken RequiredType, VarToken;
 
 	// Compile l-value expression.
-	CompileExpr( FPropertyBase(CPT_None), "Assignment", &RequiredType );
+	CompileExpr( FPropertyBase(CPT_None), TEXT("Assignment"), &RequiredType );
 	if( RequiredType.Type == CPT_None )
-		appThrowf( "%s assignment: Missing left value", Tag );
+		appThrowf( TEXT("%s assignment: Missing left value"), Tag );
 	else if( !(RequiredType.PropertyFlags & CPF_OutParm) )
-		appThrowf( "%s assignment: Left value is not a variable", Tag );
-	else if( !MatchSymbol("=") )
-		appThrowf( "%s: Missing '=' after %s", Tag );
+		appThrowf( TEXT("%s assignment: Left value is not a variable"), Tag );
+	else if( !MatchSymbol(TEXT("=")) )
+		appThrowf( TEXT("%s: Missing '=' after %s"), Tag );
 
 	// Emit let.
 	FRetryPoint HighRetry; InitRetry(HighRetry);
@@ -3399,43 +3541,49 @@ void FScriptCompiler::CompileAffector()
 	{
 		FToken Token;
 		GetToken(Token);
-		appThrowf( "'%s': Bad command or expression", Token.Identifier );
+		appThrowf( TEXT("'%s': Bad command or expression"), Token.Identifier );
 	}
 
 	// Did we get a function call or a varible assignment?
-	if( MatchSymbol("=") )
+	if( MatchSymbol(TEXT("=")) )
 	{
 		// Variable assignment.
 		if( !(ResultType.PropertyFlags & CPF_OutParm) )
-			appThrowf( "'=': Left value is not a variable" );
+			appThrowf( TEXT("'=': Left value is not a variable") );
 
 		// Compile right value.
 		RequiredType = ResultType;
 		RequiredType.PropertyFlags &= ~CPF_OutParm;
-		CompileExpr( RequiredType, "'='" );
+		CompileExpr( RequiredType, TEXT("'='") );
 
 		// Emit the let.
 		FRetryPoint HighRetry; InitRetry(HighRetry);
-		EmitLet( ResultType, "'='" );
+		EmitLet( ResultType, TEXT("'='") );
 		CodeSwitcheroo(LowRetry,HighRetry);
 	}
 	else if( GotAffector )
 	{
 		// Function call or operators with outparms.
+		if( ResultType.Type==CPT_String )
+		{
+			FRetryPoint HighRetry; InitRetry(HighRetry);
+			Writer << EX_EatString;
+			CodeSwitcheroo(LowRetry,HighRetry);
+		}
 	}
 	else if( ResultType.Type != CPT_None )
 	{
 		// Whatever expression we parsed had no effect.
 		FToken Token;
 		GetToken(Token);
-		appThrowf( "'%s': Expression has no effect", Token.Identifier );
+		appThrowf( TEXT("'%s': Expression has no effect"), Token.Identifier );
 	}
 	else
 	{
 		// Didn't get anything, so throw an error at the appropriate place.
 		FToken Token;
 		GetToken(Token);
-		appThrowf( "'%s': Bad command or expression", Token.Identifier );
+		appThrowf( TEXT("'%s': Bad command or expression"), Token.Identifier );
 	}
 	unguard;
 }
@@ -3454,41 +3602,72 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 	{
 		// Start of a class block.
 		guard(Class);
-		CheckAllow("'Class'",ALLOW_Class);
+		CheckAllow( TEXT("'class'"), ALLOW_Class );
 
 		// Class name.
 		if( !GetToken(Token) )
-			appThrowf( "Missing class name" );
+			appThrowf( TEXT("Missing class name") );
 		if( !Token.Matches(Class->GetName()) )
-			appThrowf( "Class must be named %s, not %s", Class->GetName(), Token.Identifier );
+			appThrowf( TEXT("Class must be named %s, not %s"), Class->GetName(), Token.Identifier );
 
 		// Get parent class.
-		if( MatchIdentifier("Expands") )
+		if( MatchIdentifier(NAME_Expands) || MatchIdentifier(NAME_Extends) )
 		{
 			// Set the superclass.
-			UClass* TempClass = GetQualifiedClass( "'expands'" );
+			UClass* TempClass = GetQualifiedClass( TEXT("'expands'") );
 			if( Class->GetSuperClass() == NULL )
 				Class->SuperField = TempClass;
 			else if( Class->GetSuperClass() != TempClass )
-				appThrowf( "%s's superclass must be %s, not %s", Class->GetPathName(), Class->GetSuperClass()->GetPathName(), TempClass->GetPathName() );
-
-			// Copy from parent if expanding a database.
-			Class->ClassRecordSize = Class->GetSuperClass()->ClassRecordSize;
+				appThrowf( TEXT("%s's superclass must be %s, not %s"), Class->GetPathName(), Class->GetSuperClass()->GetPathName(), TempClass->GetPathName() );
 		}
 		else if( Class->GetSuperClass() )
-			appThrowf( "Class: missing 'Expands %s'", Class->GetSuperClass()->GetName() );
+			appThrowf( TEXT("class: missing 'Expands %s'"), Class->GetSuperClass()->GetName() );
+
+		// Get outer class.
+		if( MatchIdentifier(NAME_Within) )
+		{
+			// Set the outer class.
+			UClass* TempClass = GetQualifiedClass( TEXT("'within'") );
+			if( Class->ClassWithin == NULL )
+				Class->ClassWithin = TempClass;
+			else if( Class->ClassWithin != TempClass )
+				appThrowf( TEXT("%s must be within %s, not %s"), Class->GetPathName(), Class->ClassWithin->GetPathName(), TempClass->GetPathName() );
+		}
+		UClass* ExpectedWithin = Class->GetSuperClass() ? Class->GetSuperClass()->ClassWithin : UObject::StaticClass();
+		if( !Class->ClassWithin->IsChildOf(ExpectedWithin) )
+			appThrowf( TEXT("'within': within %s is not a generalization of superclass within '%s'"), Class->ClassWithin->GetName(), ExpectedWithin->GetName() );
 
 		// Class attributes.
 		FToken Token;
 		for( ; ; )
 		{
 			GetToken(Token);
-			if( Token.Matches(NAME_Intrinsic) )
+			if( Token.Matches(NAME_Intrinsic) || Token.Matches(NAME_Native) )//oldver
 			{
 				// Note that this class has C++ code dependencies.
-				if( Class->GetSuperClass() && !(Class->GetSuperClass()->GetFlags() & RF_Intrinsic) )
-					appThrowf( "Intrinsic classes cannot expand non-intrinsic classes" );
-				Class->SetFlags(RF_Intrinsic);
+				if( Class->GetSuperClass() && !(Class->GetSuperClass()->GetFlags() & RF_Native) )
+					appThrowf( TEXT("Native classes cannot expand non-native classes") );
+				Class->SetFlags( RF_Native );
+			}
+			else if( Token.Matches(NAME_NoExport) )
+			{
+				// Don't export to C++ header.
+				Class->ClassFlags |= CLASS_NoExport;
+			}
+			else if( Token.Matches(NAME_NativeReplication) )
+			{
+				// Replication is native.
+				Class->ClassFlags |= CLASS_NativeReplication;
+			}
+			else if( Token.Matches(NAME_PerObjectConfig) )
+			{
+				// Don't export to C++ header.
+				Class->ClassFlags |= CLASS_PerObjectConfig;
+			}
+			else if( Token.Matches(NAME_NoUserCreate) )
+			{
+				// Can't create objects of this class in the editor.
+				Class->ClassFlags |= CLASS_NoUserCreate;
 			}
 			else if( Token.Matches(NAME_Abstract) )
 			{
@@ -3498,15 +3677,15 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			else if( Token.Matches(NAME_Guid) )
 			{
 				// Get the class's GUID.
-				RequireSymbol( "(", "'Guid'" );
+				RequireSymbol( TEXT("("), TEXT("'Guid'") );
 					GetConstInt(*(INT*)&Class->ClassGuid.A);
-				RequireSymbol( ",", "'Guid'" );
+				RequireSymbol( TEXT(","), TEXT("'Guid'") );
 					GetConstInt(*(INT*)&Class->ClassGuid.B);
-				RequireSymbol( ",", "'Guid'" );
+				RequireSymbol( TEXT(","), TEXT("'Guid'") );
 					GetConstInt(*(INT*)&Class->ClassGuid.C);
-				RequireSymbol( ",", "'Guid'" );
+				RequireSymbol( TEXT(","), TEXT("'Guid'") );
 					GetConstInt(*(INT*)&Class->ClassGuid.D);
-				RequireSymbol( ")", "'Guid'" );
+				RequireSymbol( TEXT(")"), TEXT("'Guid'") );
 			}
 			else if( Token.Matches(NAME_Transient) )
 			{
@@ -3515,13 +3694,21 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			}
 			else if( Token.Matches(NAME_Localized) )
 			{
-				// Transient class.
-				Class->ClassFlags |= CLASS_Localized;
+				// Localized class.
+				//oldver
+				appThrowf( TEXT("Class 'localized' keyword is no longer required") );
 			}
 			else if( Token.Matches(NAME_Config) )
 			{
 				// Transient class.
-				Class->ClassFlags |= CLASS_Config;
+				if( MatchSymbol(TEXT("(")) )
+				{
+					FToken Token;
+					if( !GetIdentifier(Token, 0) )
+						appThrowf( TEXT("config: Missing configuration name") );
+					Class->ClassConfigName = Token.Identifier;
+					RequireSymbol(TEXT(")"), TEXT("config") );
+				}
 			}
 			else if( Token.Matches(NAME_SafeReplace) )
 			{
@@ -3535,8 +3722,12 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			}
 		}
 
+		// Validate.
+		if( (Class->ClassFlags&CLASS_NoExport) && !(Class->GetFlags()&RF_Native) )
+			appThrowf( TEXT("'noexport': Only valid for native classes") );
+
 		// Get semicolon.
-		RequireSymbol( ";", "'Class'" );
+		RequireSymbol( TEXT(";"), TEXT("'Class'") );
 		NeedSemicolon=0;
 
 		// Init variables.
@@ -3544,25 +3735,24 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		Class->Children			= NULL;
 		Class->Next				= NULL;
 		Class->HashNext			= NULL;
-		Class->TextPos			= 0;
-		Class->Line				= 0;
 		Class->ProbeMask        = 0;
 		Class->IgnoreMask       = 0;
-		Class->VfHash           = NULL;
 		Class->StateFlags       = 0;
 		Class->LabelTableOffset = 0;
+		Class->NetFields.Empty();
 
 		// Make visible outside the package.
 		Class->ClearFlags( RF_Transient );
-		Class->SetFlags( RF_Public|RF_Standalone );
+		check(Class->GetFlags()&RF_Public);
+		check(Class->GetFlags()&RF_Standalone);
 
 		// Setup initial package imports to include the packages and the package imports
 		// of all base classes.
 		Class->PackageImports.Empty();
 		for( UClass* C = Class; C; C=C->GetSuperClass() )
 		{
-			Class->PackageImports.AddUniqueItem( C->GetParent()->GetFName() );
-			for( int i=0; i<C->PackageImports.Num(); i++ )
+			Class->PackageImports.AddUniqueItem( C->GetOuter()->GetFName() );
+			for( INT i=0; i<C->PackageImports.Num(); i++ )
 				Class->PackageImports.AddUniqueItem( C->PackageImports( i ) );
 		}
 
@@ -3588,20 +3778,20 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 	else if( Token.Matches(NAME_Import) )
 	{
 		guard(Uses);
-		CheckAllow("'Uses'",ALLOW_VarDecl);
+		CheckAllow( TEXT("'Uses'"), ALLOW_VarDecl );
 		if( TopNest->NestType != NEST_Class )
-			appThrowf( "'Uses' is are only allowed at class scope" );
+			appThrowf( TEXT("'Uses' is are only allowed at class scope") );
 
 		// Get thing to import.
 		FToken ImportThing;
 		GetToken( ImportThing );
 		if( !ImportThing.Matches(NAME_Enum) && !ImportThing.Matches(NAME_Package) )
-			appThrowf( "'import': Missing 'enum', 'struct', or 'package'" );
+			appThrowf( TEXT("'import': Missing 'enum', 'struct', or 'package'") );
 
 		// Get name to import.
 		FToken ImportName;
 		if( !GetIdentifier(ImportName) )
-			appThrowf( "'import': Missing package, enum, or struct name to import" );
+			appThrowf( TEXT("'import': Missing package, enum, or struct name to import") );
 
 		// Handle package, enum, or struct.
 		if( ImportThing.Matches(NAME_Package) )
@@ -3612,18 +3802,18 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		else if( ImportThing.Matches(NAME_Enum) )
 		{
 			// From package.
-			UPackage* Pkg = CastChecked<UPackage>(Class->GetParent());
-			if( MatchIdentifier("From") )
+			UPackage* Pkg = CastChecked<UPackage>(Class->GetOuter());
+			if( MatchIdentifier(NAME_From) )
 			{
 				FToken ImportPackage;
 				if(	GetIdentifier( ImportPackage ) )
 				{
 					Pkg = FindObject<UPackage>( NULL, ImportPackage.Identifier );
 					if( !Pkg )
-						appThrowf( "'Uses': Unrecognized package '%s'", ImportPackage.Identifier );
+						appThrowf( TEXT("'Uses': Unrecognized package '%s'"), ImportPackage.Identifier );
 				}
 			}
-			else appThrowf( "'Uses': Unrecognized '%s'", ImportThing.Identifier );
+			else appThrowf( TEXT("'Uses': Unrecognized '%s'"), ImportThing.Identifier );
 			new( Pkg, ImportName.Identifier )UEnum( NULL );
 		}
 
@@ -3634,7 +3824,8 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 	||	Token.Matches(NAME_Operator)
 	||	Token.Matches(NAME_PreOperator) 
 	||	Token.Matches(NAME_PostOperator) 
-	||	Token.Matches(NAME_Intrinsic) 
+	||	Token.Matches(NAME_Intrinsic) //oldver
+	||	Token.Matches(NAME_Native) 
 	||	Token.Matches(NAME_Final) 
 	||	Token.Matches(NAME_Private) 
 	||	Token.Matches(NAME_Latent)
@@ -3643,11 +3834,11 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 	||	Token.Matches(NAME_Static)
 	||	Token.Matches(NAME_Exec)
 	|| (Token.Matches(NAME_Event) && (TopNest->Allow & ALLOW_Function) )
-	|| (Token.Matches(NAME_Simulated) && !PeekIdentifier("State")) )
+	|| (Token.Matches(NAME_Simulated) && !PeekIdentifier(NAME_State)) )
 	{
 		// Function or operator.
 		guard(Function/Operator);
-		const char* NestName = NULL;
+		const TCHAR* NestName = NULL;
 		FRetryPoint FuncNameRetry;
 		FFuncInfo FuncInfo;
 
@@ -3658,65 +3849,65 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			if( Token.Matches(NAME_Function) )
 			{
 				// Get function name.
-				CheckAllow( "'Function'",ALLOW_Function);
-				NestName = "function";
+				CheckAllow( TEXT("'Function'"),ALLOW_Function);
+				NestName = TEXT("function");
 			}
 			else if( Token.Matches(NAME_Operator) )
 			{
 				// Get operator name or symbol.
-				CheckAllow("'Operator'",ALLOW_Function);
-				NestName = "operator";
+				CheckAllow( TEXT("'Operator'"), ALLOW_Function );
+				NestName = TEXT("operator");
 				FuncInfo.FunctionFlags |= FUNC_Operator;
 				FuncInfo.ExpectParms = 3;
 
-				if( !MatchSymbol("(") )
-					appThrowf( "Missing '(' and precedence after 'Operator'" );
+				if( !MatchSymbol(TEXT("(")) )
+					appThrowf( TEXT("Missing '(' and precedence after 'Operator'") );
 				else if( !GetConstInt(FuncInfo.Precedence) )
-					appThrowf( "Missing precedence value" );
+					appThrowf( TEXT("Missing precedence value") );
 				else if( FuncInfo.Precedence<0 || FuncInfo.Precedence>255 )
-					appThrowf( "Bad precedence value" );
-				else if( !MatchSymbol(")") )
-					appThrowf( "Missing ')' after operator precedence" );
+					appThrowf( TEXT("Bad precedence value") );
+				else if( !MatchSymbol(TEXT(")")) )
+					appThrowf( TEXT("Missing ')' after operator precedence") );
 			}
 			else if( Token.Matches(NAME_PreOperator) )
 			{
 				// Get operator name or symbol.
-				CheckAllow("'PreOperator'",ALLOW_Function);
-				NestName = "preoperator";
+				CheckAllow( TEXT("'PreOperator'"), ALLOW_Function );
+				NestName = TEXT("preoperator");
 				FuncInfo.ExpectParms = 2;
 				FuncInfo.FunctionFlags |= FUNC_Operator | FUNC_PreOperator;
 			}
 			else if( Token.Matches(NAME_PostOperator) )
 			{
 				// Get operator name or symbol.
-				CheckAllow("'PostOperator'",ALLOW_Function);
-				NestName = "postoperator";
+				CheckAllow( TEXT("'PostOperator'"), ALLOW_Function );
+				NestName = TEXT("postoperator");
 				FuncInfo.FunctionFlags |= FUNC_Operator;
 				FuncInfo.ExpectParms = 2;
 			}
-			else if( Token.Matches(NAME_Intrinsic) )
+			else if( Token.Matches(NAME_Intrinsic) || Token.Matches(NAME_Native) )//oldver
 			{
 				// Get internal id.
-				FuncInfo.FunctionFlags |= FUNC_Intrinsic;
-				if( MatchSymbol("(") )
+				FuncInfo.FunctionFlags |= FUNC_Native;
+				if( MatchSymbol(TEXT("(")) )
 				{
-					if( !GetConstInt(FuncInfo.iIntrinsic) )
-						appThrowf( "Missing intrinsic id" );
-					else if( !MatchSymbol(")") )
-						appThrowf( "Missing ')' after internal id" );
+					if( !GetConstInt(FuncInfo.iNative) )
+						appThrowf( TEXT("Missing native id") );
+					else if( !MatchSymbol(TEXT(")")) )
+						appThrowf( TEXT("Missing ')' after internal id") );
 				}
 			}
 			else if( Token.Matches(NAME_Event) )
 			{
-				CheckAllow( "'Function'",ALLOW_Function);
-				NestName = "event";
+				CheckAllow( TEXT("'Function'"), ALLOW_Function );
+				NestName = TEXT("event");
 				FuncInfo.FunctionFlags |= FUNC_Event;
 			}
 			else if( Token.Matches(NAME_Static) )
 			{
 				FuncInfo.FunctionFlags |= FUNC_Static;
-				if( TopNode->GetClass()==UState::StaticClass )
-					appThrowf( "Static functions cannot exist in a state" );
+				if( TopNode->GetClass()==UState::StaticClass() )
+					appThrowf( TEXT("Static functions cannot exist in a state") );
 			}
 			else if( Token.Matches(NAME_Simulated) )
 			{
@@ -3750,24 +3941,24 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 
 		// Make sure we got a function.
 		if( !NestName )
-			appThrowf( "Missing 'function'" );
+			appThrowf( TEXT("Missing 'function'") );
 
-		// Warn if intrinsic doesn't actually exist.
-#if CHECK_INTRINSIC_MATCH
-		if( FuncInfo.iIntrinsic!=0 )
-			if( FuncInfo.iIntrinsic<EX_FirstIntrinsic || FuncInfo.iIntrinsic>EX_Max || GIntrinsics[FuncInfo.iIntrinsic]==execUndefined )
-				appThrowf( "Warning: Bad intrinsic id %i\r\n",FuncInfo.iIntrinsic);
+		// Warn if native doesn't actually exist.
+#if CHECK_NATIVE_MATCH
+		if( FuncInfo.iNative!=0 )
+			if( FuncInfo.iNative<EX_FirstNative || FuncInfo.iNative>EX_Max || GNatives[FuncInfo.iNative]==execUndefined )
+				appThrowf( TEXT("Bad native function id %i\r\n"),FuncInfo.iNative);
 #endif
 
 		// Get return type.
 		FRetryPoint Start; InitRetry(Start);
-		DWORD ObjectFlags;
+		DWORD ObjectFlags = 0;
 		FPropertyBase ReturnType( CPT_None );
 		FToken TestToken;
 		UBOOL HasReturnValue = 0;
 		if( GetIdentifier(TestToken,1) )
 		{
-			if( !PeekSymbol("(") )
+			if( !PeekSymbol(TEXT("(")) )
 			{
 				PerformRetry( Start );
 				HasReturnValue = GetVarType( TopNode, ReturnType, ObjectFlags, ~0, NULL );
@@ -3777,49 +3968,49 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 
 		// Get function or operator name.
 		if( !GetIdentifier(FuncInfo.Function) && (!(FuncInfo.FunctionFlags&FUNC_Operator) || !GetSymbol(FuncInfo.Function)) )
-			appThrowf( "Missing %s name", NestName );
-		if( !MatchSymbol("(") )
-			appThrowf( "Bad %s definition", NestName );
+			appThrowf( TEXT("Missing %s name"), NestName );
+		if( !MatchSymbol(TEXT("(")) )
+			appThrowf( TEXT("Bad %s definition"), NestName );
 
 		// Validate flag combinations.
-		if( FuncInfo.FunctionFlags & FUNC_Intrinsic )
+		if( FuncInfo.FunctionFlags & FUNC_Native )
 		{
-			if( FuncInfo.iIntrinsic && !(FuncInfo.FunctionFlags & FUNC_Final) )
-				appThrowf( "Numbered intrinsics must be final" );
+			if( FuncInfo.iNative && !(FuncInfo.FunctionFlags & FUNC_Final) )
+				appThrowf( TEXT("Numbered native functions must be final") );
 		}
 		else
 		{
 			if( FuncInfo.FunctionFlags & FUNC_Latent )
-				appThrowf( "Only intrinsic functions may use 'Latent'" );
+				appThrowf( TEXT("Only native functions may use 'Latent'") );
 			if( FuncInfo.FunctionFlags & FUNC_Iterator )
-				appThrowf( "Only intrinsic functions may use 'Iterator'" );
+				appThrowf( TEXT("Only native functions may use 'Iterator'") );
 		}
 
 		// If operator, figure out the function signature.
-		char Signature[NAME_SIZE]="";
+		TCHAR Signature[NAME_SIZE]=TEXT("");
 		if( FuncInfo.FunctionFlags & FUNC_Operator )
 		{
 			// Name.
-			const char* In = FuncInfo.Function.Identifier;
+			const TCHAR* In = FuncInfo.Function.Identifier;
 			while( *In )
 				appStrncat( Signature, CppTags[*In++-32], NAME_SIZE );
 
 			// Parameter signature.
 			FRetryPoint Retry;
 			InitRetry( Retry );
-			if( !MatchSymbol(")") )
+			if( !MatchSymbol(TEXT(")")) )
 			{
 				// Parameter types.
-				appStrncat( Signature, "_", NAME_SIZE );
+				appStrncat( Signature, TEXT("_"), NAME_SIZE );
 				if( FuncInfo.FunctionFlags & FUNC_PreOperator )
-					appStrncat( Signature, "Pre", NAME_SIZE );
+					appStrncat( Signature, TEXT("Pre"), NAME_SIZE );
 				do
 				{
 					// Get parameter type.
 					FPropertyBase Property(CPT_None);
 					DWORD ObjectFlags;
-					GetVarType( TopNode, Property, ObjectFlags, ~CPF_ParmFlags, "Function parameter" );
-					GetVarNameAndDim( TopNode, Property, ObjectFlags, 0, 1, NULL, "Function parameter", NAME_None, 1 );
+					GetVarType( TopNode, Property, ObjectFlags, ~CPF_ParmFlags, TEXT("Function parameter") );
+					GetVarNameAndDim( TopNode, Property, ObjectFlags, 0, 1, NULL, TEXT("Function parameter"), NAME_None, 1 );
 
 					// Add to signature.
 					if
@@ -3830,14 +4021,14 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 					}
 					else
 					{
-						char Temp[NAME_SIZE];
+						TCHAR Temp[NAME_SIZE];
 						appStrcpy( Temp, *FName((EName)Property.Type) );
-						if( appStrstr( Temp, "Property" ) )
-							*appStrstr( Temp, "Property" ) = 0;
+						if( appStrstr( Temp, TEXT("Property") ) )
+							*appStrstr( Temp, TEXT("Property") ) = 0;
 						appStrncat( Signature, Temp, NAME_SIZE );
 					}
-				} while( MatchSymbol(",") );
-				RequireSymbol( ")", "parameter list" );
+				} while( MatchSymbol(TEXT(",")) );
+				RequireSymbol( TEXT(")"), TEXT("parameter list") );
 			}
 			PerformRetry( Retry, 1, 1 );
 		}
@@ -3852,11 +4043,11 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		UFunction* TopFunction = CastChecked<UFunction>(TopNode);
 		TopFunction->FunctionFlags  |= FuncInfo.FunctionFlags;
 		TopFunction->OperPrecedence  = FuncInfo.Precedence;
-		TopFunction->iIntrinsic      = FuncInfo.iIntrinsic;
+		TopFunction->iNative         = FuncInfo.iNative;
 		TopFunction->FriendlyName    = FName( FuncInfo.Function.Identifier, FNAME_Add );
 
 		// Get parameter list.
-		if( !MatchSymbol(")") )
+		if( !MatchSymbol(TEXT(")")) )
 		{
 			UBOOL Optional=0;
 			do
@@ -3864,42 +4055,47 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 				// Get parameter type.
 				FPropertyBase Property(CPT_None);
 				DWORD ObjectFlags;
-				GetVarType( TopNode, Property, ObjectFlags, ~CPF_ParmFlags, "Function parameter" );
+				GetVarType( TopNode, Property, ObjectFlags, ~CPF_ParmFlags, TEXT("Function parameter") );
 				Property.PropertyFlags |= CPF_Parm;
-				GetVarNameAndDim( TopNode, Property, ObjectFlags, 0, 1, NULL, "Function parameter", NAME_None, 0 );
+				UProperty* Prop = GetVarNameAndDim( TopNode, Property, ObjectFlags, 0, 1, NULL, TEXT("Function parameter"), NAME_None, 0 );
 				TopFunction->NumParms++;
 
 				// Check parameters.
 				if( (FuncInfo.FunctionFlags & FUNC_Operator) && (Property.PropertyFlags & ~CPF_ParmFlags) )
-					appThrowf( "Operator parameters may not have modifiers" );
+					appThrowf( TEXT("Operator parameters may not have modifiers") );
 				else if( Property.Type==CPT_Bool && (Property.PropertyFlags & CPF_OutParm) )
-					appThrowf( "Booleans may not be out parameters" );
+					appThrowf( TEXT("Booleans may not be out parameters") );
 				else if
 				(	(Property.PropertyFlags & CPF_SkipParm)
-				&&	(!(TopFunction->FunctionFlags&FUNC_Intrinsic) || !(TopFunction->FunctionFlags&FUNC_Operator) || TopFunction->NumParms!=2) )
-					appThrowf( "Only parameter 2 of intrinsic operators may be 'Skip'" );
-				if( Property.PropertyFlags & CPF_OptionalParm )
+				&&	(!(TopFunction->FunctionFlags&FUNC_Native) || !(TopFunction->FunctionFlags&FUNC_Operator) || TopFunction->NumParms!=2) )
+					appThrowf( TEXT("Only parameter 2 of native operators may be 'Skip'") );
+
+				// Default value.
+				if( MatchSymbol( TEXT("=") ) )
 				{
-					if( Property.PropertyFlags & CPF_OutParm )
-						appThrowf( "Out parameters may not be optional" );
-					Optional = 1;
+					Prop->PropertyFlags |= CPF_OptionalParm;
 				}
-				else if( Optional ) appThrowf( "After an optional parameters, all other parmeters must be optional" );
-			} while( MatchSymbol(",") );
-			RequireSymbol( ")", "parameter list" );
+
+				// Handle optionality.
+				if( Prop->PropertyFlags & CPF_OptionalParm )
+					Optional = 1;
+				else if( Optional )
+					appThrowf( TEXT("After an optional parameters, all other parmeters must be optional") );
+			} while( MatchSymbol(TEXT(",")) );
+			RequireSymbol( TEXT(")"), TEXT("parameter list") );
 		}
 
 		// Get return type, if any.
 		if( HasReturnValue )
 		{
 			ReturnType.PropertyFlags |= CPF_Parm | CPF_OutParm | CPF_ReturnParm;
-			UProperty* ReturnProperty = GetVarNameAndDim( TopNode, ReturnType, ObjectFlags, 1, 1, "ReturnValue", "Function return type", NAME_None, 0 );
+			GetVarNameAndDim( TopNode, ReturnType, ObjectFlags, 1, 1, TEXT("ReturnValue"), TEXT("Function return type"), NAME_None, 0 );
 			TopFunction->NumParms++;
 		}
 
 		// Check overflow.
 		if( TopFunction->NumParms > MAX_FUNC_PARMS )
-			appThrowf( "'%s': too many parameters", TopNode->GetName() );
+			appThrowf( TEXT("'%s': too many parameters"), TopNode->GetName() );
 
 		// For operators, verify that: the operator is either binary or unary, there is
 		// a return value, and all parameters have the same type as the return value.
@@ -3907,17 +4103,17 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		{
 			INT n = TopFunction->NumParms;
 			if( n != FuncInfo.ExpectParms )
-				appThrowf( "%s must have %i parameters", NestName, FuncInfo.ExpectParms-1 );
+				appThrowf( TEXT("%s must have %i parameters"), NestName, FuncInfo.ExpectParms-1 );
 
 			if( !TopFunction->GetReturnProperty() )
-				appThrowf( "Operator must have a return value" );
+				appThrowf( TEXT("Operator must have a return value") );
 
 			if( !(FuncInfo.FunctionFlags & FUNC_Final) )
-				appThrowf( "Operators must be declared as 'Final'" );
+				appThrowf( TEXT("Operators must be declared as 'Final'") );
 		}
 
 		// Detect whether the function is being defined or declared.
-		if( PeekSymbol(";") )
+		if( PeekSymbol(TEXT(";")) )
 		{
 			// Function is just being declared, not defined.
 			check( (TopFunction->FunctionFlags & FUNC_Defined)==0 );
@@ -3926,17 +4122,16 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		{
 			// Function is being defined.
 			TopFunction->FunctionFlags |= FUNC_Defined;
-			if( TopFunction->FunctionFlags & FUNC_Intrinsic )
-				appThrowf( "Intrinsic functions may only be declared, not defined" );
+			if( TopFunction->FunctionFlags & FUNC_Native )
+				appThrowf( TEXT("Native functions may only be declared, not defined") );
 
 			// Require bracket.
-			RequireSymbol( "{", NestName );
+			RequireSymbol( TEXT("{"), NestName );
 			NeedSemicolon=0;
 		}
 
 		// Verify parameter list and return type compatibility within the 
 		// function, if any, that it overrides.
-		//!!tfieldit
 		for( INT i=NestLevel-2; i>=1; i-- )
 		{
 			for( TFieldIterator<UFunction> Function(Nest[i].Node); Function; ++Function )
@@ -3949,13 +4144,13 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 				{
 					// Check precedence.
 					if( Function->OperPrecedence!=TopFunction->OperPrecedence && Function->NumParms==TopFunction->NumParms )
-						appThrowf( "Overloaded operator differs in precedence" );
+						appThrowf( TEXT("Overloaded operator differs in precedence") );
 
 					// See if all parameters match.
 					if
 					(	TopFunction->NumParms!=Function->NumParms
 					||	(!TopFunction->GetReturnProperty())!=(!Function->GetReturnProperty()) )
-						appThrowf( "Redefinition of '%s %s' differs from original", NestName, FuncInfo.Function.Identifier );
+						appThrowf( TEXT("Redefinition of '%s %s' differs from original"), NestName, FuncInfo.Function.Identifier );
 
 					// Check all individual parameters.
 					INT Count=0;
@@ -3964,9 +4159,9 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 						if( !FPropertyBase(*It1).MatchesType(FPropertyBase(*It2), 1) )
 						{
 							if( It1->PropertyFlags & CPF_ReturnParm )
-								appThrowf( "Redefinition of %s %s differs only by return type", NestName, FuncInfo.Function.Identifier );
+								appThrowf( TEXT("Redefinition of %s %s differs only by return type"), NestName, FuncInfo.Function.Identifier );
 							else if( !(FuncInfo.FunctionFlags & FUNC_Operator) )
-								appThrowf( "Redefinition of '%s %s' differs from original", NestName, FuncInfo.Function.Identifier );
+								appThrowf( TEXT("Redefinition of '%s %s' differs from original"), NestName, FuncInfo.Function.Identifier );
 							break;
 						}
 					}
@@ -3978,14 +4173,14 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 
 					// Balk if required specifiers differ.
 					if( (Function->FunctionFlags&FUNC_FuncOverrideMatch) != (FuncInfo.FunctionFlags&FUNC_FuncOverrideMatch) )
-						appThrowf( "Function '%s' specifiers differ from original", Function->GetName() );
+						appThrowf( TEXT("Function '%s' specifiers differ from original"), Function->GetName() );
 
 					// Are we overriding a function?
-					if( TopNode==Function->GetParent() )
+					if( TopNode==Function->GetOuter() )
 					{
 						// Duplicate.
 						PerformRetry( FuncNameRetry );
-						appThrowf( "Duplicate function '%s'", Function->GetName() );
+						appThrowf( TEXT("Duplicate function '%s'"), Function->GetName() );
 					}
 					else
 					{
@@ -3993,7 +4188,7 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 						if( Function->FunctionFlags & FUNC_Final )
 						{
 							PerformRetry(FuncNameRetry);
-							appThrowf( "%s: Can't override a 'final' function", Function->GetName() );
+							appThrowf( TEXT("%s: Can't override a 'final' function"), Function->GetName() );
 						}
 					}
 
@@ -4029,24 +4224,24 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		if( Token.Matches(NAME_Var) )
 		{
 			// Declaring per-object variables.
-			CheckAllow("'Var'",ALLOW_VarDecl);
+			CheckAllow( TEXT("'Var'"), ALLOW_VarDecl );
 			if( TopNest->NestType != NEST_Class )
-				appThrowf( "Instance variables are only allowed at class scope (use 'local'?)" );
+				appThrowf( TEXT("Instance variables are only allowed at class scope (use 'local'?)") );
 			Disallow = CPF_ParmFlags;
 		}
 		else
 		{
 			// Declaring local variables.
-			CheckAllow("'Local'",ALLOW_VarDecl);
+			CheckAllow( TEXT("'Local'"), ALLOW_VarDecl );
 			if( TopNest->NestType == NEST_Class )
-				appThrowf( "Local variables are only allowed in functions" );
+				appThrowf( TEXT("Local variables are only allowed in functions") );
 			Disallow	= ~0;
 		}
 
 		// Get category, if any.
 		FName EdCategory = NAME_None;
 		DWORD EdFlags    = 0;
-		if( MatchSymbol("(") )
+		if( MatchSymbol(TEXT("(")) )
 		{
 			// Get optional property editing category.
 			EdFlags |= CPF_Edit;
@@ -4054,14 +4249,14 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			if( GetIdentifier( Category, 1 ) )	EdCategory = FName( Category.Identifier );
 			else								EdCategory = Class->GetFName();
 			
-			if( !MatchSymbol(")") )
-				appThrowf( "Missing ')' after editable category" );
+			if( !MatchSymbol(TEXT(")")) )
+				appThrowf( TEXT("Missing ')' after editable category") );
 		}
 
 		// Compile the variable type.		
 		FPropertyBase OriginalProperty(CPT_None);
 		DWORD ObjectFlags=0;
-		GetVarType( TopNode, OriginalProperty, ObjectFlags, Disallow, "Variable declaration" );
+		GetVarType( TopNode, OriginalProperty, ObjectFlags, Disallow, TEXT("Variable declaration") );
 		OriginalProperty.PropertyFlags |= EdFlags;
 
 		// If editable but no category was specified, the category name is our class name.
@@ -4069,24 +4264,24 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			EdCategory = Class->GetFName();
 
 		// Validate combinations.
-		if( (OriginalProperty.PropertyFlags & (CPF_Transient|CPF_Intrinsic)) && TopNest->NestType!=NEST_Class )
-			appThrowf( "Static and local variables may not be transient or intrinsic" );
+		if( (OriginalProperty.PropertyFlags & (CPF_Transient|CPF_Native)) && TopNest->NestType!=NEST_Class )
+			appThrowf( TEXT("Static and local variables may not be transient or native") );
 		if( OriginalProperty.PropertyFlags & CPF_ParmFlags )
-			appThrowf( "Illegal type modifiers in variable" );
+			appThrowf( TEXT("Illegal type modifiers in variable") );
 
 		// Process all variables of this type.
 		do
 		{
 			FPropertyBase Property = OriginalProperty;
-			GetVarNameAndDim( TopNode, Property, ObjectFlags, 0, 0, NULL, "Variable declaration", EdCategory, 0 );
-		} while( MatchSymbol(",") );
+			GetVarNameAndDim( TopNode, Property, ObjectFlags, 0, 0, NULL, TEXT("Variable declaration"), EdCategory, 0 );
+		} while( MatchSymbol(TEXT(",")) );
 		unguard;
 	}
 	else if( Token.Matches(NAME_Enum) )
 	{
 		// Enumeration definition.
 		guard(Enum);
-		CheckAllow("'Enum'",ALLOW_VarDecl);
+		CheckAllow( TEXT("'Enum'"), ALLOW_VarDecl );
 
 		// Compile enumeration.
 		CompileEnum( Class );
@@ -4097,7 +4292,7 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 	{
 		// Struct definition.
 		guard(Struct);
-		CheckAllow( "'struct'", ALLOW_VarDecl );
+		CheckAllow( TEXT("'struct'"), ALLOW_VarDecl );
 
 		// Compile struct.
 		CompileStruct( Class );
@@ -4112,7 +4307,7 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		// State block.
 		guard(State);
 		check(TopNode!=NULL);
-		CheckAllow("'State'",ALLOW_State);
+		CheckAllow( TEXT("'State'"), ALLOW_State );
 		DWORD StateFlags=0, GotState=0;
 
 		// Process all specifiers.
@@ -4121,9 +4316,9 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			if( Token.Matches(NAME_State) )
 			{
 				GotState=1;
-				if( MatchSymbol("(") )
+				if( MatchSymbol(TEXT("(")) )
 				{
-					RequireSymbol( ")", "'State'" );
+					RequireSymbol( TEXT(")"), TEXT("'State'") );
 					StateFlags |= STATE_Editable;
 				}
 			}
@@ -4143,27 +4338,27 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			GetToken(Token);
 		}
 		if( !GotState )
-			appThrowf( "Missing 'State'" );
+			appThrowf( TEXT("Missing 'State'") );
 
 		// Get name and default parent state.
 		FToken NameToken;
 		if( !GetIdentifier(NameToken) )
-			appThrowf( "Missing state name" );
-		UState* ParentState = Cast<UState>(FindField( TopNode, NameToken.Identifier, UState::StaticClass, "'state'" ));
+			appThrowf( TEXT("Missing state name") );
+		UState* ParentState = Cast<UState>(FindField( TopNode, NameToken.Identifier, UState::StaticClass(), TEXT("'state'") ));
 		if( ParentState && ParentState->GetOwnerClass()==Class )
-			appThrowf( "Duplicate state '%s'", NameToken.Identifier );
+			appThrowf( TEXT("Duplicate state '%s'"), NameToken.Identifier );
 
 		// Check for 'expands' keyword.
-		if( MatchIdentifier("Expands") )
+		if( MatchIdentifier(NAME_Expands) || MatchIdentifier(NAME_Extends) )
 		{
 			FToken ParentToken;
 			if( ParentState )
-				appThrowf( "'Expands' not allowed here: state '%s' overrides version in parent class", NameToken.Identifier );
+				appThrowf( TEXT("'Expands' not allowed here: state '%s' overrides version in parent class"), NameToken.Identifier );
 			if( !GetIdentifier(ParentToken) )
-				appThrowf( "Missing parent state name" );
-			ParentState = Cast<UState>(FindField( TopNode, ParentToken.Identifier, UState::StaticClass, "'state'" ));
+				appThrowf( TEXT("Missing parent state name") );
+			ParentState = Cast<UState>(FindField( TopNode, ParentToken.Identifier, UState::StaticClass(), TEXT("'state'") ));
 			if( !ParentState )
-				appThrowf( "'expands': Parent state '%s' not found", ParentToken.Identifier );
+				appThrowf( TEXT("'expands': Parent state '%s' not found"), ParentToken.Identifier );
 		}
 
 		// Begin the state block.
@@ -4171,7 +4366,7 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		UState* State = CastChecked<UState>( TopNode );
 		State->StateFlags |= StateFlags;
 		State->SuperField = ParentState;
-		RequireSymbol( "{", "'State'" );
+		RequireSymbol( TEXT("{"), TEXT("'State'") );
 		NeedSemicolon=0;
 
 		unguard;
@@ -4180,12 +4375,12 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 	{
 		// Probes to ignore in this state.
 		guard(Ignores);
-		CheckAllow("'Ignores'",ALLOW_Ignores);
+		CheckAllow( TEXT("'Ignores'"), ALLOW_Ignores );
 		for( ; ; )
 		{
 			FToken IgnoreFunction;
 			if( !GetToken(IgnoreFunction) )
-				appThrowf( "'Ignores': Missing probe function name" );
+				appThrowf( TEXT("'Ignores': Missing probe function name") );
 			if
 			(	IgnoreFunction.TokenName==NAME_None
 			||	IgnoreFunction.TokenName.GetIndex() <  NAME_PROBEMIN
@@ -4199,7 +4394,7 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 						{
 							// Verify that function is ignoreable.
 							if( Function->FunctionFlags & FUNC_Final )
-								appThrowf( "'%s': Cannot ignore final functions", Function->GetName() );
+								appThrowf( TEXT("'%s': Cannot ignore final functions"), Function->GetName() );
 
 							// Insert empty function definition to intercept the call.
 							PushNest( NEST_Function, Function->GetName(), NULL );
@@ -4214,49 +4409,48 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 							for( TFieldIterator<UProperty> It(*Function); It && (It->PropertyFlags & CPF_Parm); ++It )
 							{
 								UProperty* NewProperty=NULL;
-								if( It->IsA(UByteProperty::StaticClass) )
+								if( It->IsA(UByteProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UByteProperty;
 									Cast<UByteProperty>(NewProperty)->Enum = Cast<UByteProperty>(*It)->Enum;
 								}
-								else if( It->IsA(UIntProperty::StaticClass) )
+								else if( It->IsA(UIntProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UIntProperty;
 								}
-								else if( It->IsA(UBoolProperty::StaticClass) )
+								else if( It->IsA(UBoolProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UBoolProperty;
 								}
-								else if( It->IsA(UFloatProperty::StaticClass) )
+								else if( It->IsA(UFloatProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UFloatProperty;
 								}
-								else if( It->IsA(UClassProperty::StaticClass) )
+								else if( It->IsA(UClassProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UClassProperty;
 									Cast<UObjectProperty>(NewProperty)->PropertyClass = Cast<UObjectProperty>(*It)->PropertyClass;
 									Cast<UClassProperty>(NewProperty)->MetaClass = Cast<UClassProperty>(*It)->MetaClass;
 								}
-								else if( It->IsA(UObjectProperty::StaticClass) )
+								else if( It->IsA(UObjectProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UObjectProperty;
 									Cast<UObjectProperty>(NewProperty)->PropertyClass = Cast<UObjectProperty>(*It)->PropertyClass;
 								}
-								else if( It->IsA(UNameProperty::StaticClass) )
+								else if( It->IsA(UNameProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UNameProperty;
 								}
-								else if( It->IsA(UStringProperty::StaticClass) )
+								else if( It->IsA(UStrProperty::StaticClass()) )
 								{
-									NewProperty = new(TopFunction,It->GetName(),RF_Public)UStringProperty;
-									Cast<UStringProperty>(NewProperty)->StringSize = Cast<UStringProperty>(*It)->StringSize;
+									NewProperty = new(TopFunction,It->GetName(),RF_Public)UStrProperty;
 								}
-								else if( It->IsA(UStructProperty::StaticClass) )
+								else if( It->IsA(UStructProperty::StaticClass()) )
 								{
 									NewProperty = new(TopFunction,It->GetName(),RF_Public)UStructProperty;
 									Cast<UStructProperty>(NewProperty)->Struct = Cast<UStructProperty>(*It)->Struct;
 								}
-								else appErrorf( "Unknown property type %s", It->GetClassName() );
+								else appErrorf( TEXT("Unknown property type %s"), It->GetClass()->GetName() );
 								NewProperty->ArrayDim = It->ArrayDim;
 								NewProperty->PropertyFlags = It->PropertyFlags;
 								*PrevLink              = NewProperty;
@@ -4264,12 +4458,12 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 							}
 
 							// Finish up.
-							PopNest( NEST_Function, "Ignores" );
+							PopNest( NEST_Function, TEXT("Ignores") );
 							goto FoundIgnore;
 						}
 					}
 				}
-				appThrowf( "'Ignores': '%s' is not a function", IgnoreFunction.Identifier );
+				appThrowf( TEXT("'Ignores': '%s' is not a function"), IgnoreFunction.Identifier );
 				FoundIgnore:;
 			}
 			else
@@ -4280,7 +4474,7 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 			}
 
 			// More?
-			if( !MatchSymbol(",") )
+			if( !MatchSymbol(TEXT(",")) )
 				break;
 		}
 		unguard;
@@ -4290,16 +4484,16 @@ INT FScriptCompiler::CompileDeclaration( FToken& Token, UBOOL& NeedSemicolon )
 		// Network replication definition.
 		guard(Replication);
 		if( TopNest->NestType != NEST_Class )
-			appThrowf( "'Replication' is not allowed here" );
-		RequireSymbol( "{", "'Replication'" );
+			appThrowf( TEXT("'Replication' is not allowed here") );
+		RequireSymbol( TEXT("{"), TEXT("'Replication'") );
 		TopNode->TextPos = InputPos;
 		TopNode->Line    = InputLine;
-		SkipStatements( 1, "'Replication'" );
+		SkipStatements( 1, TEXT("'Replication'") );
 
 		NeedSemicolon=0;
 		unguard;
 	}
-	else if( Token.Matches("#") )
+	else if( Token.Matches(TEXT("#")) )
 	{
 		// Compiler directive.
 		guard(Directive);
@@ -4323,35 +4517,26 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 {
 	guard(FScriptCompiler::CompileCommand);
 	check(Pass==1);
-
 	if( Token.Matches(NAME_Switch) )
 	{
 		// Switch.
 		guard(Switch);
-		CheckAllow("'Switch'",ALLOW_Cmd);
-		PushNest(NEST_Switch,"",NULL);
+		CheckAllow( TEXT("'Switch'"), ALLOW_Cmd );
+		PushNest( NEST_Switch, TEXT(""), NULL );
 
 		// Compile the select-expression.
 		Writer << EX_Switch;
 		FRetryPoint LowRetry; InitRetry(LowRetry);
-		CompileExpr( FPropertyBase(CPT_None), "'Switch'", &TopNest->SwitchType );
+		CompileExpr( FPropertyBase(CPT_None), TEXT("'Switch'"), &TopNest->SwitchType );
 		if( TopNest->SwitchType.ArrayDim != 1 )
-			appThrowf( "Can't switch on arrays" );
+			appThrowf( TEXT("Can't switch on arrays") );
 		FRetryPoint HighRetry; InitRetry(HighRetry);
-		if( TopNest->SwitchType.Type == CPT_String )
-		{
-			BYTE B=0;
-			Writer << B;
-		}
-		else
-		{
-			EmitSize( TopNest->SwitchType.GetScriptFormatSize(), "'Switch'" );
-		}
+		EmitSize( TopNest->SwitchType.GetSize(), TEXT("'Switch'") );//!!hardcoded size
 		CodeSwitcheroo(LowRetry,HighRetry);
 		TopNest->SwitchType.PropertyFlags &= ~(CPF_OutParm);
 
 		// Get bracket.
-		RequireSymbol( "{", "'Switch'" );
+		RequireSymbol( TEXT("{"), TEXT("'Switch'") );
 		NeedSemicolon=0;
 
 		unguard;
@@ -4359,7 +4544,7 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 	else if( Token.Matches(NAME_Case) )
 	{
 		guard(Case);
-		CheckAllow("'Class'",ALLOW_Case);
+		CheckAllow( TEXT("'Class'"), ALLOW_Case );
 
 		// Update previous Case's chain address.
 		EmitChainUpdate(TopNest);
@@ -4367,18 +4552,18 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 		// Insert this case statement and prepare to chain it to the next one.
 		Writer << EX_Case;
 		EmitAddressToChainLater(TopNest);
-		CompileExpr( TopNest->SwitchType,"'Case'");
-		RequireSymbol(":","'Case'");
+		CompileExpr( TopNest->SwitchType, TEXT("'Case'") );
+		RequireSymbol( TEXT(":"), TEXT("'Case'") );
 		NeedSemicolon=0;
 
 		TopNest->Allow |= ALLOW_Cmd | ALLOW_Label | ALLOW_Break;
 		unguard;
 	}
-	else if( Token.Matches(NAME_Default) )
+	else if( Token.Matches(NAME_Default) && (TopNest->Allow & ALLOW_Case) )
 	{
 		// Default case.
 		guard(Default);
-		CheckAllow("'Default'",ALLOW_Case);
+		CheckAllow( TEXT("'Default'"), ALLOW_Case );
 
 		// Update previous Case's chain address.
 		EmitChainUpdate(TopNest);
@@ -4386,7 +4571,7 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 		// Emit end-of-case marker.
 		Writer << EX_Case;
 		_WORD W=MAXWORD; Writer << W;
-		RequireSymbol(":","'Default'");
+		RequireSymbol( TEXT(":"), TEXT("'Default'") );
 		NeedSemicolon=0;
 
 		// Don't allow additional Cases after Default.
@@ -4398,7 +4583,7 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 	{
 		// Only valid from within a function or operator.
 		guard(Return);
-		CheckAllow( "'Return'", ALLOW_Return );
+		CheckAllow( TEXT("'Return'"), ALLOW_Return );
 		INT i;
 		for( i=NestLevel-1; i>0; i-- )
 		{
@@ -4408,60 +4593,55 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 				Writer << EX_IteratorPop;
 		}
 		if( i <= 0 )
-			appThrowf( "Internal consistency error on 'Return'" );
+			appThrowf( TEXT("Internal consistency error on 'Return'") );
 		UFunction* Function = CastChecked<UFunction>(Nest[i].Node);
 		UProperty* Return = Function->GetReturnProperty();
+		Writer << EX_Return;
 		if( Return )
 		{
-			// Emit an assignment to the variable.
-			EmitLet( FPropertyBase(Return), "'Return'" );
-
-			// Emit variable info.
-			if( Return->IsA(UBoolProperty::StaticClass) )
-				Writer << EX_BoolVariable;
-			Writer << EX_LocalVariable;
-			Writer << Return;
-
 			// Return expression.
-			FPropertyBase Property = FPropertyBase(Return);
+			FPropertyBase Property(Return);
 			Property.PropertyFlags &= ~CPF_OutParm;
-			CompileExpr( Property, "'Return'" );
+			CompileExpr( Property, TEXT("'Return'") );
 		}
-
-		// Emit the return.
-		Writer << EX_Return;
+		else 
+		{
+			// No return value.
+			Writer << EX_Nothing;
+		}
 		unguard;
 	}
 	else if( Token.Matches(NAME_If) )
 	{
 		// If.
 		guard(If);
-		CheckAllow( "'If'", ALLOW_Cmd );
-		PushNest( NEST_If, "", NULL );
+		CheckAllow( TEXT("'If'"), ALLOW_Cmd );
+		PushNest( NEST_If, TEXT(""), NULL );
 
 		// Jump to next evaluator if expression is false.
 		Writer << EX_JumpIfNot;
 		EmitAddressToChainLater(TopNest);
 
 		// Compile boolean expr.
-		RequireSymbol( "(", "'If'" );
-		CompileExpr( FPropertyBase(CPT_Bool), "'If'" );
-		RequireSymbol( ")", "'If'" );
+		RequireSymbol( TEXT("("), TEXT("'If'") );
+		CompileExpr( FPropertyBase(CPT_Bool), TEXT("'If'") );
+		RequireSymbol( TEXT(")"), TEXT("'If'") );
 
 		// Handle statements.
 		NeedSemicolon = 0;
-		if( !MatchSymbol( "{" ) )
+		if( !MatchSymbol( TEXT("{") ) )
 		{
 			CompileStatements();
-			PopNest( NEST_If, "'If'" );
+			PopNest( NEST_If, TEXT("'If'") );
 		}
 		unguard;
 	}
 	else if( Token.Matches(NAME_While) )
 	{
 		guard(While);
-		CheckAllow( "'While'", ALLOW_Cmd );
-		PushNest( NEST_Loop, "", NULL );
+		CheckAllow( TEXT("'While'"), ALLOW_Cmd );
+		PushNest( NEST_Loop, TEXT(""), NULL );
+		TopNest->Allow |= ALLOW_InWhile;
 
 		// Here is the start of the loop.
 		TopNest->SetFixup(FIXUP_LoopStart,TopNode->Script.Num());
@@ -4471,16 +4651,16 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 		EmitAddressToFixupLater(TopNest,FIXUP_LoopEnd,NAME_None);
 
 		// Compile boolean expr.
-		RequireSymbol("(","'While'");
-		CompileExpr( FPropertyBase(CPT_Bool), "'While'" );
-		RequireSymbol(")","'While'");
+		RequireSymbol( TEXT("("), TEXT("'While'") );
+		CompileExpr( FPropertyBase(CPT_Bool), TEXT("'While'") );
+		RequireSymbol( TEXT(")"), TEXT("'While'") );
 
 		// Handle statements.
 		NeedSemicolon=0;
-		if( !MatchSymbol("{") )
+		if( !MatchSymbol(TEXT("{")) )
 		{
 			CompileStatements();
-			PopNest( NEST_Loop, "'While'" );
+			PopNest( NEST_Loop, TEXT("'While'") );
 		}
 
 		unguard;
@@ -4488,17 +4668,17 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 	else if(Token.Matches(NAME_Do))
 	{
 		guard(Do);
-		CheckAllow( "'Do'", ALLOW_Cmd );
-		PushNest( NEST_Loop, "", NULL );
+		CheckAllow( TEXT("'Do'"), ALLOW_Cmd );
+		PushNest( NEST_Loop, TEXT(""), NULL );
 
 		TopNest->SetFixup(FIXUP_LoopStart,TopNode->Script.Num());
 
 		// Handle statements.
 		NeedSemicolon=0;
-		if( !MatchSymbol("{") )
+		if( !MatchSymbol(TEXT("{")) )
 		{
 			CompileStatements();
-			PopNest( NEST_Loop, "'Do'" );
+			PopNest( NEST_Loop, TEXT("'Do'") );
 		}
 
 		unguard;
@@ -4506,7 +4686,7 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 	else if( Token.Matches(NAME_Break) )
 	{
 		guard(Break);
-		CheckAllow( "'Break'", ALLOW_Break );
+		CheckAllow( TEXT("'Break'"), ALLOW_Break );
 		
 		// Find the nearest For or Loop.
 		INT iNest = FindNest(NEST_Loop);
@@ -4524,87 +4704,113 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 
 		unguard;
 	}
+	else if( Token.Matches(NAME_Continue) )
+	{
+		guard(Break);
+		CheckAllow( TEXT("'Continue'"), ALLOW_Continue );
+
+		// Find the nearest For or Loop.
+		INT iNest = FindNest(NEST_Loop);
+		iNest     = Max(iNest,FindNest(NEST_For    ));
+		iNest     = Max(iNest,FindNest(NEST_ForEach));
+		check(iNest>0);
+
+		// Jump to the loop's start.
+		if( Nest[iNest].NestType == NEST_Loop )
+		{
+			Writer << EX_Jump;
+			EmitAddressToFixupLater( &Nest[iNest], FIXUP_LoopPostCond, NAME_None );
+		}
+		else if( Nest[iNest].NestType == NEST_For )
+		{
+			Writer << EX_Jump;
+			EmitAddressToFixupLater( &Nest[iNest], FIXUP_ForInc, NAME_None );
+		}
+		else if( Nest[iNest].NestType == NEST_ForEach )
+		{
+			Writer << EX_IteratorNext;
+			Writer << EX_Jump;
+			EmitAddressToFixupLater( &Nest[iNest], FIXUP_IteratorEnd, NAME_None );
+		}
+
+		unguard;
+	}
 	else if(Token.Matches(NAME_For))
 	{
 		guard(For);
-		CheckAllow( "'For'", ALLOW_Cmd );
-		PushNest( NEST_For, "", NULL );
+		CheckAllow( TEXT("'For'"), ALLOW_Cmd );
+		PushNest( NEST_For, TEXT(""), NULL );
 
 		// Compile for parms.
-		RequireSymbol("(","'For'");
-			CompileAssignment("'For'");
-		RequireSymbol(";","'For'");
+		RequireSymbol( TEXT("("), TEXT("'For'") );
+			CompileAssignment( TEXT("'For'") );
+		RequireSymbol( TEXT(";"), TEXT("'For'") );
 			TopNest->SetFixup(FIXUP_ForStart,TopNode->Script.Num());
 			Writer << EX_JumpIfNot; 
 			EmitAddressToFixupLater(TopNest,FIXUP_ForEnd,NAME_None);
-			CompileExpr( FPropertyBase(CPT_Bool), "'For'" );
-		RequireSymbol(";","'For'");
+			CompileExpr( FPropertyBase(CPT_Bool), TEXT("'For'") );
+		RequireSymbol( TEXT(";"), TEXT("'For'") );
 			// Skip the increment expression text but not code.
 			InitRetry(TopNest->ForRetry);
 			CompileAffector();
 			PerformRetry(TopNest->ForRetry,1,0);
-		RequireSymbol(")","'For'");
+		RequireSymbol( TEXT(")"), TEXT("'For'") );
 
 		// Handle statements.
 		NeedSemicolon=0;
-		if( !MatchSymbol("{") )
+		if( !MatchSymbol(TEXT("{")) )
 		{
 			CompileStatements();
-			PopNest( NEST_For, "'If'" );
+			PopNest( NEST_For, TEXT("'If'") );
 		}
 		unguard;
 	}
 	else if( Token.Matches(NAME_ForEach) )
 	{
 		guard(ForEach);
-		CheckAllow( "'ForEach'", ALLOW_Cmd );
-		PushNest( NEST_ForEach, "", NULL );
-
-		// Compile iterator function call.
-		AllowIterator = 1;
-		GotIterator   = 0;
+		CheckAllow( TEXT("'ForEach'"), ALLOW_Cmd );
+		PushNest( NEST_ForEach, TEXT(""), NULL );
 
 		// Emit iterator token.
 		Writer << EX_Iterator;
 
 		// Compile the iterator expression.
 		FToken TypeToken;
-		CompileExpr( FPropertyBase(CPT_None), "'ForEach'" );
-		if( !GotIterator )
-			appThrowf( "'ForEach': An iterator expression is required" );
-		AllowIterator = 0;
+		CompileExpr( FPropertyBase(CPT_None), TEXT("'ForEach'") );
+		if( TopNest->Allow & ALLOW_Iterator )
+			appThrowf( TEXT("'ForEach': An iterator expression is required") );
 
 		// Emit end offset.
 		EmitAddressToFixupLater( TopNest, FIXUP_IteratorEnd, NAME_None );
 
 		// Handle statements.
 		NeedSemicolon = 0;
-		if( !MatchSymbol("{") )
+		if( !MatchSymbol(TEXT("{")) )
 		{
 			CompileStatements();
-			PopNest( NEST_ForEach, "'ForEach'" );
+			PopNest( NEST_ForEach, TEXT("'ForEach'") );
 		}
 		unguard;
 	}
 	else if( Token.Matches(NAME_Assert) )
 	{
 		guard(Assert);
-		CheckAllow( "'Assert'", ALLOW_Cmd );
+		CheckAllow( TEXT("'Assert'"), ALLOW_Cmd );
 		_WORD wLine = InputLine;
 		Writer << EX_Assert;
 		Writer << wLine;
-		CompileExpr( FPropertyBase(CPT_Bool), "'Assert'" );
+		CompileExpr( FPropertyBase(CPT_Bool), TEXT("'Assert'") );
 		unguard;
 	}
 	else if( Token.Matches(NAME_Goto) )
 	{
 		guard(Goto);
-		CheckAllow( "'Goto'", ALLOW_Label );
+		CheckAllow( TEXT("'Goto'"), ALLOW_Label );
 		if( TopNest->Allow & ALLOW_StateCmd )
 		{
 			// Emit virtual state goto.
 			Writer << EX_GotoLabel;
-			CompileExpr( FPropertyBase(CPT_Name), "'Goto'" );
+			CompileExpr( FPropertyBase(CPT_Name), TEXT("'Goto'") );
 		}
 		else
 		{
@@ -4614,17 +4820,17 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 				if( Nest[iNest].NestType==NEST_State || Nest[iNest].NestType==NEST_Function || Nest[iNest].NestType==NEST_ForEach )
 					break;
 			if( iNest < 2 )
-				appThrowf( "Goto is not allowed here" );
+				appThrowf( TEXT("Goto is not allowed here") );
 			FNestInfo* LabelNest = &Nest[iNest];
 
 			// Get label.
 			FToken Label;
 			if( !GetToken(Label) )
-				appThrowf( "Goto: Missing label" );
+				appThrowf( TEXT("Goto: Missing label") );
 			if( Label.TokenName == NAME_None )
 				Label.TokenName = FName( Label.Identifier );
 			if( Label.TokenName == NAME_None )
-				appThrowf( "Invalid label '%s'", Label.Identifier );
+				appThrowf( TEXT("Invalid label '%s'"), Label.Identifier );
 
 			// Emit final goto.
 			Writer << EX_Jump;
@@ -4635,40 +4841,40 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 	else if( Token.Matches(NAME_Stop) )
 	{
 		guard(Stop);
-		CheckAllow( "'Stop'", ALLOW_StateCmd );
+		CheckAllow( TEXT("'Stop'"), ALLOW_StateCmd );
 		Writer << EX_Stop;
 		unguard;
 	}
-	else if( Token.Matches("}") )
+	else if( Token.Matches(TEXT("}")) )
 	{
 		// End of block.
 		guard(EndBracket);
 		if( TopNest->NestType==NEST_Class )
-			appThrowf( "Unexpected '}' at class scope" );
+			appThrowf( TEXT("Unexpected '}' at class scope") );
 		else if( TopNest->NestType==NEST_None )
-			appThrowf( "Unexpected '}' at global scope" );
-		PopNest( NEST_None, "'}'" );
+			appThrowf( TEXT("Unexpected '}' at global scope") );
+		PopNest( NEST_None, TEXT("'}'") );
 		NeedSemicolon=0;
 		unguard;
 	}
-	else if( Token.Matches(";") )
+	else if( Token.Matches(TEXT(";")) )
 	{
 		// Extra semicolon.
 		guard(Semicolon);
 		NeedSemicolon=0;
 		unguard;
 	}
-	else if( MatchSymbol(":") )
+	else if( MatchSymbol(TEXT(":")) )
 	{
 		// A label.
 		guard(Label);
-		CheckAllow( "Label", ALLOW_Label );
+		CheckAllow( TEXT("Label"), ALLOW_Label );
 
 		// Validate label name.
 		if( Token.TokenName == NAME_None )
 			Token.TokenName = FName( Token.Identifier );
 		if( Token.TokenName == NAME_None )
-			appThrowf( "Invalid label name '%s'", Token.Identifier );
+			appThrowf( TEXT("Invalid label name '%s'"), Token.Identifier );
 
 		// Handle first label in a state.
 		if( !(TopNest->Allow & ALLOW_Cmd ) )
@@ -4685,13 +4891,13 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 			if( Nest[iNest].NestType==NEST_State || Nest[iNest].NestType==NEST_Function || Nest[iNest].NestType==NEST_ForEach )
 				break;
 		if( iNest < 2 )
-			appThrowf( "Labels are not allowed here" );
+			appThrowf( TEXT("Labels are not allowed here") );
 		FNestInfo *LabelNest = &Nest[iNest];
 
 		// Make sure the label is unique here.
 		for( FLabelRecord *LabelRec = LabelNest->LabelList; LabelRec; LabelRec=LabelRec->Next )
 			if( LabelRec->Name == Token.TokenName )
-				appThrowf( "Duplicate label '%s'", *Token.TokenName );
+				appThrowf( TEXT("Duplicate label '%s'"), *Token.TokenName );
 
 		// Add label.
 		LabelNest->LabelList = new(GMem)FLabelRecord( Token.TokenName, TopNode->Script.Num(), LabelNest->LabelList );
@@ -4702,7 +4908,7 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 	else
 	{
 		guard(Unknown);
-		CheckAllow( "Expression", ALLOW_Cmd );
+		CheckAllow( TEXT("Expression"), ALLOW_Cmd );
 		UngetToken(Token);
 
 		// Try to compile an affector expression or assignment.
@@ -4717,7 +4923,7 @@ void FScriptCompiler::CompileCommand( FToken& Token, UBOOL& NeedSemicolon )
 // Compile a statement: Either a declaration or a command.
 // Returns 1 if success, 0 if end of file.
 //
-int FScriptCompiler::CompileStatement()
+UBOOL FScriptCompiler::CompileStatement()
 {
 	guard(FScriptCompiler::CompileStatement);
 	UBOOL NeedSemicolon = 1;
@@ -4735,7 +4941,7 @@ int FScriptCompiler::CompileStatement()
 		{
 			// Skip this and subsequent commands so we can hit them on next pass.
 			if( NestLevel < 3 )
-				appThrowf("Unexpected '%s'",Token.Identifier);
+				appThrowf( TEXT("Unexpected '%s'"), Token.Identifier );
 			UngetToken(Token);
 			PopNest( TopNest->NestType, NestTypeName(TopNest->NestType) );
 			SkipStatements( 1, NestTypeName(TopNest->NestType) );
@@ -4751,10 +4957,12 @@ int FScriptCompiler::CompileStatement()
 	// Make sure no junk is left over.
 	if( NeedSemicolon )
 	{
-		if( !MatchSymbol(";") )
+		if( !MatchSymbol(TEXT(";")) )
 		{
-			if( GetToken(Token) )	appThrowf( "Missing ';' before '%s'", Token.Identifier );
-			else					appThrowf( "Missing ';'" );
+			if( GetToken(Token) )
+				appThrowf( TEXT("Missing ';' before '%s'"), Token.Identifier );
+			else
+				appThrowf( TEXT("Missing ';'") );
 		}
 	}
 	return 1;
@@ -4791,7 +4999,7 @@ void FScriptCompiler::PostParse( UStruct* Node )
 	if( ThisClass )
 		ThisClass->Defaults.AddZeroed( ThisClass->GetPropertiesSize() - ThisClass->Defaults.Num() );
 
-	// Handle function.
+	// Handle functions.
 	UFunction* ThisFunction = Cast<UFunction>( Node );
 	if( ThisFunction )
 	{
@@ -4833,17 +5041,17 @@ void FScriptCompiler::PostParse( UStruct* Node )
 //
 // Skip over code, honoring { and } pairs.
 //
-void FScriptCompiler::SkipStatements( int SubCount, const char* ErrorTag  )
+void FScriptCompiler::SkipStatements( int SubCount, const TCHAR* ErrorTag  )
 {
 	guard(FScriptCompiler::SkipStatements);
 	FToken Token;
 	while( SubCount>0 && GetToken( Token, NULL, 1 ) )
 	{
-		if		( Token.Matches("{") ) SubCount++;
-		else if	( Token.Matches("}") ) SubCount--;
+		if		( Token.Matches(TEXT("{")) ) SubCount++;
+		else if	( Token.Matches(TEXT("}")) ) SubCount--;
 	}
 	if( SubCount > 0 )
-		appThrowf( "Unexpected end of file at end of %s", ErrorTag );
+		appThrowf( TEXT("Unexpected end of file at end of %s"), ErrorTag );
 	unguard;
 }
 
@@ -4863,15 +5071,16 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 
 	// Push this new nesting level.
 	ENestType NewNest=NEST_None;
-	if( Node->IsA(UFunction::StaticClass) )
+	if( Node->IsA(UFunction::StaticClass()) )
 		NewNest = NEST_Function;
 	else if( Node == Class )
 		NewNest = NEST_Class;
-	else if( Node->IsA(UState::StaticClass) )
+	else if( Node->IsA(UState::StaticClass()) )
 		NewNest = NEST_State;
 	check(NewNest!=NEST_None);
 	PushNest( NewNest, Node->GetName(), Node );
 	check(TopNode==Node);
+	TopNode->Script.Empty();
 
 	// Propagate function replication flags down, since they aren't known until the second pass.
 	UFunction* TopFunction = Cast<UFunction>( TopNode );
@@ -4882,7 +5091,7 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 	}
 
 	// If compiling the class node and an input line is specified, it's the replication defs.
-	if( Node==Class && Node->Line!=MAXWORD )
+	if( Node==Class && Node->Line!=INDEX_NONE )
 	{
 		// Remember input positions.
 		InputPos  = PrevPos  = Node->TextPos;
@@ -4896,31 +5105,25 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 			DWORD FunctionFlags = FUNC_Net;
 			FToken Token;
 			GetToken( Token );
-			if( Token.Matches( "}" ) )
+			if( Token.Matches( TEXT("}") ) )
 			{
 				break;
 			}
 			else if( Token.Matches(NAME_Reliable) )
 			{
-				PropertyFlags |= CPF_NetReliable;
 				FunctionFlags |= FUNC_NetReliable;
 			}
 			else if( !Token.Matches(NAME_Unreliable) )
 			{
-				appThrowf( "Missing 'Reliable' or 'Unreliable'" );
-			}
-			if( MatchIdentifier("Always") )
-			{
-				PropertyFlags |= CPF_NetAlways;
+				appThrowf( TEXT("Missing 'Reliable' or 'Unreliable'") );
 			}
 
-			// Compile optional conditional expression.
-			_WORD RepOffset = MAXWORD;
-			RequireIdentifier( "if", "Replication statement" );
-			RequireSymbol( "(", "Replication condition" );
-			RepOffset = TopNode->Script.Num();
-			CompileExpr( FPropertyBase(CPT_Bool), "Replication condition" );
-			RequireSymbol( ")", "Replication condition" );
+			// Compile conditional expression.
+			RequireIdentifier( NAME_If, TEXT("Replication statement") );
+			RequireSymbol( TEXT("("), TEXT("Replication condition") );
+			_WORD RepOffset = TopNode->Script.Num();
+			CompileExpr( FPropertyBase(CPT_Bool), TEXT("Replication condition") );
+			RequireSymbol( TEXT(")"), TEXT("Replication condition") );
 
 			// Compile list of variables defined in this class and hook them into the
 			// replication conditions.
@@ -4929,10 +5132,10 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 				// Get variable name.
 				FToken VarToken;
 				if( !GetIdentifier(VarToken) )
-					appThrowf( "Missing variable name in replication definition" );
+					appThrowf( TEXT("Missing variable name in replication definition") );
 				FName VarName = FName( VarToken.Identifier, FNAME_Find );
 				if( VarName == NAME_None )
-					appThrowf( "Unrecognized variable '%s' name in replication definition", VarToken.Identifier );
+					appThrowf( TEXT("Unrecognized variable '%s' name in replication definition"), VarToken.Identifier );
 
 				// Find variable.
 				UBOOL Found=0;
@@ -4942,7 +5145,7 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 					{
 						// Found it, so make sure it's replicatable.
 						if( It->PropertyFlags & CPF_Net )
-							appThrowf( "Variable '%s' already has a replication definition", *VarName );
+							appThrowf( TEXT("Variable '%s' already has a replication definition"), *VarName );
 
 						// Set its properties.
 						It->PropertyFlags |= PropertyFlags;
@@ -4960,11 +5163,14 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 						{
 							// Found it, so make sure it's replicable.
 							if( Function->GetSuperFunction() )
-								appThrowf( "Function '%s' is defined in base class '%s'", *VarName, Function->GetSuperFunction()->GetOwnerClass()->GetName() );
+								appThrowf( TEXT("Function '%s' is defined in base class '%s'"), *VarName, Function->GetSuperFunction()->GetOwnerClass()->GetName() );
 							if( Function->FunctionFlags & FUNC_Net )
-								appThrowf( "Function '%s' already has a replication definition", *VarName );
-							if( (Function->FunctionFlags&FUNC_Intrinsic) && (Function->FunctionFlags&FUNC_Final) )
-								appThrowf( "Intrinsic final functions may not be replicated" );
+								appThrowf( TEXT("Function '%s' already has a replication definition"), *VarName );
+							if( (Function->FunctionFlags&FUNC_Native) && (Function->FunctionFlags&FUNC_Final) )
+								appThrowf( TEXT("Native final functions may not be replicated") );
+							/* reasonable? for( TFieldIterator<UProperty> It(*Function); It; ++It )
+								if( (It->PropertyFlags & CPF_ReturnParm) && (q++>0) )
+									appThrowf( TEXT("Functions that return a value may not be replicated") ); */
 
 							// Set its properties.
 							Function->FunctionFlags  |= FunctionFlags;
@@ -4975,70 +5181,44 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 					}
 				}
 				if( !Found )
-					appThrowf( "Bad variable or function '%s' in replication definition", *VarName );
-			} while( MatchSymbol( "," ) );
+					appThrowf( TEXT("Bad variable or function '%s' in replication definition"), *VarName );
+			} while( MatchSymbol( TEXT(",") ) );
 
 			// Semicolon.
-			RequireSymbol( ";", "Replication definition" );
+			RequireSymbol( TEXT(";"), TEXT("Replication definition") );
 		}
 	}
 
 	// Compile all child functions in this class or state.
 	for( TFieldIterator<UStruct> Child(Node); Child && Child.GetStruct()==Node; ++Child )
-		if( Child->GetClass() != UStruct::StaticClass )
+		if( Child->GetClass() != UStruct::StaticClass() )
 			CompileSecondPass( *Child );
 	check(TopNode==Node);
 
 	// Prepare for function or state compilation.
 	UBOOL DoCompile=0;
-	if( Node->Line!=MAXWORD && Node!=Class )
+	if( Node->Line!=INDEX_NONE && Node!=Class )
 	{
 		// Remember input positions.
 		InputPos  = PrevPos  = Node->TextPos;
-		InputLine = PrevLine = Node->Line;
+		PrevLine  = Node->Line;
+		InputLine = Node->Line;
 
 		// Emit function parms info into code stream.
 		UFunction* TopFunction = Cast<UFunction>( TopNode );
 		UState*    TopState    = Cast<UState   >( TopNode );
-		if( TopFunction && !(TopFunction->FunctionFlags & FUNC_Intrinsic) )
+		if( TopFunction && !(TopFunction->FunctionFlags & FUNC_Native) )
 		{
-			Writer << EX_BeginFunction;
-			for( TFieldIterator<UProperty> It(TopFunction); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
-			{
-				// Emit parm size into code stream: the parameter's span up to the next one, in the script
-				// format's 32-bit layout on every host -- the runtime lays parameters out from the linked
-				// properties (CallFunction) and only counts these.
-				UProperty* Property = *It;
-				INT Alignment;
-				INT Size = ScriptFormatElementSize( Property, Alignment ) * Property->ArrayDim;
-				TFieldIterator<UProperty> Next(It);
-				++Next;
-				if( Next && (Next->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm )
-					Size = ScriptFormatOffset( *Next ) - ScriptFormatOffset( Property );
-				BYTE bSize = Size;
-				if( bSize != Size )
-					appThrowf( "Parameter '%s' is too large", Property->GetName() );
-				check(bSize!=0);
-				Writer << bSize;
-
-				// Emit outparm flag into code stream.
-				BYTE bOutParm = (Property->PropertyFlags & CPF_OutParm) ? 1 : 0;
-				Writer << bOutParm;
-			}
-			BYTE bEnd = 0;
-			Writer << bEnd;
-
 			// Should we compile any code?
-			if( TopFunction )
-				DoCompile = (TopFunction->FunctionFlags & FUNC_Defined);
+			DoCompile = (TopFunction->FunctionFlags & FUNC_Defined);
 		}
 		else if( TopFunction )
 		{
-			// Inject intrinsic function parameter offsets.
+			// Inject native function parameters.
 			for( TFieldIterator<UProperty> It(TopFunction); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
 			{
 				UProperty* Property = *It;
-				Writer << EX_IntrinsicParm;
+				Writer << EX_NativeParm;
 				Writer << Property;
 			}
 		}
@@ -5049,21 +5229,22 @@ void FScriptCompiler::CompileSecondPass( UStruct* Node )
 		}
 	}
 
+	// Compile code.
 	if( DoCompile )
 	{
 		// Compile statements until we get back to our original nest level.
 		LinesCompiled -= InputLine;
 		while( NestLevel > StartNestLevel )
 			if( !CompileStatement() )
-				appThrowf( "Unexpected end of code in %s", Node->GetClassName() );
+				appThrowf( TEXT("Unexpected end of code in %s"), Node->GetClass()->GetName() );
 		LinesCompiled += InputLine;
 	}
 	else if( Node!=Class )
 	{
 		// Pop the nesting.
-		PopNest( NewNest, Node->GetClassName() );
+		PopNest( NewNest, Node->GetClass()->GetName() );
 	}
-	unguardf(( "(%s)", Node->GetFullName() ));
+	unguardf(( TEXT("(%s)"), Node->GetFullName() ));
 }
 
 void InitReplication( UClass* Class, UStruct* Node )
@@ -5101,24 +5282,23 @@ UBOOL FScriptCompiler::CompileScript
 	Mem           = InMem;
 	UBOOL Success  = 0;
 	FMemMark Mark(*Mem);
+	Warn->SetContext( this );
 
 	// Save directory and switch into package directory.
-	char SavedDir[256], NewDir[256];
-	appSprintf( NewDir, "%s/Source/%s",appBaseDir(), InClass->GetParent()->GetName() );
-	appGetcwd( SavedDir, ARRAY_COUNT(SavedDir) );
-	appChdir( NewDir );
+	FString NewDir = FString::Printf( TEXT("..") PATH_SEPARATOR TEXT("%s"), InClass->GetOuter()->GetName() );
+	FString SavedDir = GFileManager->GetDefaultDirectory();
+	GFileManager->SetDefaultDirectory( *NewDir );
 
 	// Message.
 	guard(InitMessage);
-	GSystem->StatusUpdatef( 0, 0, "%s %s...", Pass ? "Compiling" : "Parsing", Class->GetName() );
-	debugf( NAME_Log, "%s %s...", Pass ? "Compiling" : "Parsing", Class->GetName() );
+	Warn->Logf( NAME_Log, TEXT("%s %s"), Pass ? TEXT("Compiling") : TEXT("Parsing"), Class->GetName() );
 	unguard;
 
 	// Make sure our parent classes is parsed.
 	guard(CheckParsed);
-	for( UClass *Temp = Class->GetSuperClass(); Temp; Temp=Temp->GetSuperClass() )
+	for( UClass* Temp = Class->GetSuperClass(); Temp; Temp=Temp->GetSuperClass() )
 		if( !(Temp->ClassFlags & CLASS_Parsed) )
-			appThrowf( "'%s' can't be compiled: Parent class '%s' has errors", Class->GetName(), Temp->GetName() );
+			appThrowf( TEXT("'%s' can't be compiled: Parent class '%s' has errors"), Class->GetName(), Temp->GetName() );
 	unguard;
 
 	// Init class.
@@ -5130,13 +5310,20 @@ UBOOL FScriptCompiler::CompileScript
 		Class->Script.Empty();
 		Class->Defaults.Empty();
 		Class->Dependencies.Empty();
-		Class->PropertiesSize=0;
+		Class->PropertiesSize = 0;
 
-		// Set class flags.
-		Class->ClassFlags &= ~CLASS_Inherit;
+		// Set class flags and within.
+		Class->ClassFlags &= ~CLASS_RecompilerClear;
 		if( Class->GetSuperClass() )
+		{
 			Class->ClassFlags |= (Class->GetSuperClass()->ClassFlags) & CLASS_Inherit;
+			Class->ClassConfigName = Class->GetSuperClass()->ClassConfigName;
+			check(Class->GetSuperClass()->ClassWithin);
+			if( !Class->ClassWithin )
+				Class->ClassWithin = Class->GetSuperClass()->ClassWithin;
+		}
 
+		check(Class->ClassWithin);
 		unguard;
 	}
 	else
@@ -5150,7 +5337,7 @@ UBOOL FScriptCompiler::CompileScript
 		// Init the replication defs.
 		for( TFieldIterator<UProperty> It(Class); It && It.GetStruct()==Class; ++It )
 		{
-			It->PropertyFlags &= ~(CPF_NetFlags);
+			It->PropertyFlags &= ~CPF_Net;
 			It->RepOffset = MAXWORD;
 		}
 		InitReplication( Class, Class );
@@ -5160,19 +5347,19 @@ UBOOL FScriptCompiler::CompileScript
 	// Init compiler variables.
 	guard(InitCompiler);
 	OriginalPropertiesSize = Class->GetPropertiesSize();
-	AllowIterator = 0;
 	Input		  = *Class->ScriptText->Text;
+	InputLen	  = appStrlen(Input);
 	InputPos	  = 0;
-	InputLine	  = 1;
 	PrevPos		  = 0;
 	PrevLine	  = 1;
+	InputLine     = 1;
 	unguard;
 
 	// Init nesting.
 	guard(InitNesting);
 	NestLevel	= 0;
 	TopNest		= &Nest[-1];
-	PushNest( NEST_None, "", NULL );
+	PushNest( NEST_None, TEXT(""), NULL );
 	unguard;
 
 	// Try to compile it, and catch any errors.
@@ -5207,10 +5394,10 @@ UBOOL FScriptCompiler::CompileScript
 		}
 
 		// Make sure the compilation ended with valid nesting.
-		if     ( NestLevel==0 )	appThrowf ( "Internal nest inconsistency" );
-		else if( NestLevel==1 )	appThrowf ( "Missing 'Class' definition" );
-		else if( NestLevel==2 ) PopNest( NEST_Class, "'Class'" );
-		else if( NestLevel >2 ) appThrowf ( "Unexpected end of script in '%s' block", NestTypeName(TopNest->NestType) );
+		if     ( NestLevel==0 )	appThrowf ( TEXT("Internal nest inconsistency") );
+		else if( NestLevel==1 )	appThrowf ( TEXT("Missing 'Class' definition") );
+		else if( NestLevel==2 ) PopNest( NEST_Class, TEXT("'Class'") );
+		else if( NestLevel >2 ) appThrowf ( TEXT("Unexpected end of script in '%s' block"), NestTypeName(TopNest->NestType) );
 
 		// Cleanup after first pass.
 		if( Pass == 0 )
@@ -5222,41 +5409,54 @@ UBOOL FScriptCompiler::CompileScript
 			Class->Defaults.Shrink();
 			check(Class->GetPropertiesSize()==Class->Defaults.Num());
 
-			// Check intrinsic size.
+			// Check native size.
 			guard(FirstPassCleanup);
 			if
-			(  (Class->GetFlags() & RF_Intrinsic)
+			(  (Class->GetFlags() & RF_Native)
 			&&	OriginalPropertiesSize
 			&&	Align(Class->Defaults.Num(),4)!=OriginalPropertiesSize
-			&&	GCheckIntrinsics )
+			&&	GCheckNatives )
 			{
-				GSystem->Warnf( "Intrinsic class %s size mismatch (script %i, C++ %i)", Class->GetName(), Class->Defaults.Num(), OriginalPropertiesSize );
-				GCheckIntrinsics = 0;
+				Warn->Logf( NAME_Warning, TEXT("Native class %s size mismatch (script %i, C++ %i)"), Class->GetName(), Class->Defaults.Num(), OriginalPropertiesSize );
+				GCheckNatives = 0;
+			}
+
+			// Set config and localized flags.
+			for( TFieldIterator<UProperty> It(Class); It && It->GetOuter()==Class; ++It )
+			{
+				if( It->PropertyFlags & CPF_Localized )
+					Class->ClassFlags |= CLASS_Localized;
+				if( It->PropertyFlags & CPF_Config )
+					Class->ClassFlags |= CLASS_Config;
 			}
 
 			// First-pass success.
-			Class->GetDefaultObject()->SetClass( Class );
+			Class->GetDefaultObject()->InitClassDefaultObject( Class );
 			unguard;
 		}
 		if( Pass==0 || GEditor->Bootstrapping )
 		{
 			// Update the default object.
+			//!!weird order, may be incorrect. Initial pass only?
 			guard(RestoreProperties);
-			if( Class->DefaultPropText )
-				ImportProperties( Class, &Class->Defaults(0), (ULevel*)NULL, *Class->DefaultPropText->Text, Class->GetParent() );
+			Class->GetDefaultObject()->InitClassDefaultObject( Class );
+			ImportProperties( Class, &Class->Defaults(0), (ULevel*)NULL, *Class->DefaultPropText, Class->GetOuter(), Warn );
 			unguard;
 		}
 		Success = 1;
 	}
-	catch( char* ErrorMsg )
+	catch( TCHAR* ErrorMsg )
 	{
 		// All errors are critical when booting.
 		guard(CompileError);
 		if( GEditor->Bootstrapping )
-			appErrorf( "Error in %s, Line %i: %s", Class->GetName(), InputLine, ErrorMsg );
+		{
+			Warn->Log( NAME_Error, ErrorMsg );
+			appErrorf( TEXT("Failed due to errors.") );
+		}
 
 		// Handle compiler error.
-		AddResultText( "Error in %s, Line %i: %s\r\n", Class->GetName(), InputLine, ErrorMsg );
+		AddResultText( TEXT("Error in %s, Line %i: %s\r\n"), Class->GetName(), InputLine, ErrorMsg );
 
 		// Invalidate this class and scrap its dependencies.
 		Class->ClassFlags &= ~(CLASS_Parsed | CLASS_Compiled);
@@ -5271,11 +5471,12 @@ UBOOL FScriptCompiler::CompileScript
 	guard(Cleanup);
 	Class->Bind();
 	Mark.Pop();
-	appChdir( SavedDir );
+	GFileManager->SetDefaultDirectory( *SavedDir );
+	Warn->SetContext( NULL );
 	unguard;
 
 	return Success;
-	unguardf(( "(%s, Pass %i, Line %i)", Class->GetFullName(), InPass, InputLine ));
+	unguardf(( TEXT("(%s, Pass %i, Line %i)"), Class->GetFullName(), InPass, InputLine ));
 }
 
 /*-----------------------------------------------------------------------------
@@ -5285,10 +5486,10 @@ UBOOL FScriptCompiler::CompileScript
 //
 // Print a formatted debugging message (same format as printf).
 //
-void VARARGS FScriptCompiler::AddResultText( char* Fmt, ... )
+void VARARGS FScriptCompiler::AddResultText( TCHAR* Fmt, ... )
 {
-	char TempStr[4096];
-	GET_VARARGS(TempStr,Fmt);
+	TCHAR TempStr[4096];
+	GET_VARARGS( TempStr, ARRAY_COUNT(TempStr), Fmt );
 	debugf( NAME_Log, TempStr );
 	if( ErrorText )
 		ErrorText->Log( TempStr );
@@ -5318,8 +5519,8 @@ static UBOOL ParseScripts( TArray<UClass*>& AllClasses, FScriptCompiler& Compile
 	check(Class->ClassFlags & CLASS_Parsed);
 
 	// First-pass compile subclasses.
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
-		if( It->GetSuperClass()==Class && !ParseScripts( AllClasses, Compiler, *It, MakeAll, Booting ) )
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
+		if( (*It)->GetSuperClass()==Class && !ParseScripts( AllClasses, Compiler, *It, MakeAll, Booting ) )
 			return 0;
 
 	// Success.
@@ -5344,8 +5545,8 @@ static UBOOL CompileScripts( TArray<UClass*>& AllClasses, FScriptCompiler& Compi
 	}
 
 	// Compile subclasses.
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
-		if( It->GetSuperClass()==Class && !CompileScripts( AllClasses, Compiler, *It ) )
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
+		if( (*It)->GetSuperClass()==Class && !CompileScripts( AllClasses, Compiler, *It ) )
 			return 0;
 
 	// Success.
@@ -5354,16 +5555,30 @@ static UBOOL CompileScripts( TArray<UClass*>& AllClasses, FScriptCompiler& Compi
 }
 
 //
+// Save fields transactionally.
+//
+static void SaveRecursiveFields( FTransactionBase* Tr, UField* Field )
+{
+	guard(SaveRecursiveFields);
+	Tr->SaveObject( Field );
+	UStruct* ThisStruct = Cast<UStruct>( Field );
+	if( ThisStruct )
+		for( TFieldIterator<UField> It(ThisStruct); It && It.GetStruct()==ThisStruct; ++It )
+			SaveRecursiveFields( Tr, *It );
+	unguard;
+}
+
+//
 // Make all scripts.
 // Returns 1 if success, 0 if errors.
 // Not recursive.
 //
-UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
+UBOOL UEditorEngine::MakeScripts( FFeedbackContext* Warn, UBOOL MakeAll, UBOOL Booting )
 {
 	guard(UEditorEngine::MakeScripts);
 	FMemMark Mark(GMem);
-	FTransaction Transaction;
-	FScriptCompiler	Compiler;
+	FTransactionBase* Transaction = Trans ? Trans->CreateInternalTransaction() : NULL;
+	FScriptCompiler	Compiler( Warn );
 
 	// Make list of all classes.
 	TArray<UClass*> AllClasses;
@@ -5373,36 +5588,36 @@ UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
 	// Find any classes whose scripts have changed and mark them uncompiled and unlinked.
 	guard(DowngradeClasses);
 	if( Compiler.ShowDep )
-		debugf( NAME_DevCompile, "DowngradeClasses:" );
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
+		debugf( NAME_DevCompile, TEXT("DowngradeClasses:") );
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
 	{
 		if
-		(	It->ScriptText
-		&&	(It->Dependencies.Num()==0 || It->GetScriptTextCRC()!=It->Dependencies(0).ScriptTextCRC || MakeAll) )
+		(	(*It)->ScriptText
+		&&	((*It)->Dependencies.Num()==0 || (*It)->GetScriptTextCRC()!=(*It)->Dependencies(0).ScriptTextCRC || MakeAll) )
 		{
 			if( Compiler.ShowDep )
 			{
-				if( MakeAll ) debugf( NAME_DevCompile, "   MakeAll: %s", It->GetName() );
-				else          debugf( NAME_DevCompile, "   Uncompiled: %s", It->GetName() );
+				if( MakeAll ) debugf( NAME_DevCompile, TEXT("   MakeAll: %s"), (*It)->GetName() );
+				else          debugf( NAME_DevCompile, TEXT("   Uncompiled: %s"), (*It)->GetName() );
 			}
-			It->ClassFlags &= ~(CLASS_Compiled | CLASS_Parsed);
+			(*It)->ClassFlags &= ~(CLASS_Compiled | CLASS_Parsed);
 		}
 	}
 	unguard;
 
 	// Find any classes with unparsed parents and mark them unparsed.
 	guard(DowngradeParents);
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
 	{
-		if( It->ScriptText )
+		if( (*It)->ScriptText )
 		{
-			for( UClass* Parent=It->GetSuperClass(); Parent; Parent=Parent->GetSuperClass() )
+			for( UClass* Parent=(*It)->GetSuperClass(); Parent; Parent=Parent->GetSuperClass() )
 			{
 				if( Parent->ScriptText && !(Parent->ClassFlags & CLASS_Parsed) )
 				{
 					if( Compiler.ShowDep )
-						debugf( NAME_DevCompile, "   Parent unparsed: %s", It->GetName() );
-					It->ClassFlags &= ~(CLASS_Parsed|CLASS_Compiled);
+						debugf( NAME_DevCompile, TEXT("   Parent unparsed: %s"), (*It)->GetName() );
+					(*It)->ClassFlags &= ~(CLASS_Parsed|CLASS_Compiled);
 				}
 			}
 		}
@@ -5411,18 +5626,18 @@ UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
 
 	// Find any classes with unparsed dependencies and mark them as uncompiled.
 	guard(DowngradeDependencies);
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
 	{
 		// If this class has unparsed dependencies, mark it uncompiled.
-		if( It->ScriptText )
+		if( (*It)->ScriptText )
 		{
-			for( INT i=1; i<It->Dependencies.Num(); i++ )
+			for( INT i=1; i<(*It)->Dependencies.Num(); i++ )
 			{
-				if( !(It->Dependencies(i).Class->ClassFlags & CLASS_Parsed) )
+				if( !((*It)->Dependencies(i).Class->ClassFlags & CLASS_Parsed) )
 				{
 					if( Compiler.ShowDep )
-						debugf( NAME_DevCompile, "   Uncompiled due to dependency on %s: %s", It->Dependencies(i).Class->GetName(), It->GetName() );
-					It->ClassFlags &= ~CLASS_Compiled;
+						debugf( NAME_DevCompile, TEXT("   Uncompiled due to dependency on %s: %s"), (*It)->Dependencies(i).Class->GetName(), (*It)->GetName() );
+					(*It)->ClassFlags &= ~CLASS_Compiled;
 				}
 			}
 		}
@@ -5431,29 +5646,32 @@ UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
 
 	// Export properties of objects we're going to reparse.
 	guard(ExportObjects);
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
 	{
 		// Export properties.
 		if
-		(	It->ScriptText
-		&&	!(It->ClassFlags & CLASS_Parsed)
-		&&	!It->DefaultPropText
-		&&	It->Defaults.Num() )
+		(	(*It)->ScriptText
+		&&	!((*It)->ClassFlags & CLASS_Parsed) )
 		{
-			It->DefaultPropText = new UTextBuffer;
-			GObj.ExportProperties( *It, &It->Defaults(0), It->DefaultPropText, 0, It->GetSuperClass(), It->GetSuperClass() ? (BYTE*)It->GetSuperClass()->GetDefaultObject() : NULL );
+			if( (*It)->Defaults.Num() && (*It)->DefaultPropText==TEXT("") )
+			{
+				FStringOutputDevice Ar;
+				ExportProperties( Ar, *It, &(*It)->Defaults(0), 0, (*It)->GetSuperClass(), (*It)->GetSuperClass() ? (BYTE*)(*It)->GetSuperClass()->GetDefaultObject() : NULL );
+				(*It)->DefaultPropText = Ar;
+			}
 		}
 
 		// Save the class.
 		if
-		(	It->ScriptText
-		&&	(!(It->ClassFlags & CLASS_Parsed) || !(It->ClassFlags & CLASS_Compiled)) )
-			RecursiveSaveField( Transaction, *It );
+		(	Transaction
+		&&	(*It)->ScriptText
+		&&	(!((*It)->ClassFlags & CLASS_Parsed) || !((*It)->ClassFlags & CLASS_Compiled)) )
+			SaveRecursiveFields( Transaction, *It );
 	}
 	unguard;
 
 	// Do compiling.
-	Compiler.ShowDep            = ParseParam( appCmdLine(), "SHOWDEP" );
+	Compiler.ShowDep            = ParseParam( appCmdLine(), TEXT("SHOWDEP") );
 	Compiler.StatementsCompiled	= 0;
 	Compiler.LinesCompiled		= 0;
 	Compiler.ErrorText			= Results;
@@ -5464,8 +5682,8 @@ UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
 	UBOOL Success=0;
 	guard(DoScripts);
 	Success
-	=	ParseScripts( AllClasses, Compiler, UObject::StaticClass, MakeAll, Booting )
-	&&	CompileScripts( AllClasses, Compiler, UObject::StaticClass );
+	=	ParseScripts( AllClasses, Compiler, UObject::StaticClass(), MakeAll, Booting )
+	&&	CompileScripts( AllClasses, Compiler, UObject::StaticClass() );
 	unguard;
 
 	// Done with make.
@@ -5473,24 +5691,25 @@ UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
 	{
 		// Success.
 		if( Compiler.LinesCompiled )
-			Compiler.AddResultText( "Success: Compiled %i line(s), %i statement(s).\r\n", Compiler.LinesCompiled, Compiler.StatementsCompiled );
+			Compiler.AddResultText( TEXT("Success: Compiled %i line(s), %i statement(s).\r\n"), Compiler.LinesCompiled, Compiler.StatementsCompiled );
 		else
-			Compiler.AddResultText( "Success: Everything is up to date" );
+			Compiler.AddResultText( TEXT("Success: Everything is up to date") );
 	}
 	else
 	{
 		// Restore all classes after compile fails.
-		Transaction.Restore();
+		if( Transaction )
+			Transaction->Apply();
 	}
 	guard(CleanupPropText);
-	for( TPtrIterator<UClass> It(AllClasses); It; ++It )
+	for( TArray<UClass*>::TIterator It(AllClasses); It; ++It )
 	{
 		// Cleanup all exported property text.
-		if( It->DefaultPropText )
-			delete It->DefaultPropText;
-		It->DefaultPropText = NULL;
+		(*It)->DefaultPropText=TEXT("");
 	}
 	unguard;
+	if( Transaction )
+		delete Transaction;
 	Mark.Pop();
 	return Success;
 	unguard;
@@ -5500,10 +5719,10 @@ UBOOL UEditorEngine::MakeScripts( UBOOL MakeAll, UBOOL Booting )
 // Verify that all scripts are up to date.
 // Returns 1 if so, 0 if not.
 //
-int UEditorEngine::CheckScripts( UClass *Class, FOutputDevice &Out )
+UBOOL UEditorEngine::CheckScripts( FFeedbackContext* Warn, UClass* Class, FOutputDevice& Ar )
 {
 	guard(UEditorEngine::CheckScripts);
-	check(Class!=NULL);
+	check(Class);
 
 	// Skip if not a scripted class.
 	if( Class->Dependencies.Num()==0 )
@@ -5513,14 +5732,14 @@ int UEditorEngine::CheckScripts( UClass *Class, FOutputDevice &Out )
 	// Make sure this class is parsed.
 	if( !(Class->ClassFlags & CLASS_Parsed) )
 	{
-		Out.Logf( "Class %s is unparsed",Class->GetName() );
+		Ar.Logf( TEXT("Class %s is unparsed"), Class->GetName() );
 		return 0;
 	}
 
 	// Make sure this class is compiled.
 	if( !(Class->ClassFlags & CLASS_Compiled) )
 	{
-		Out.Logf( "Class %s is uncompiled", Class->GetName() );
+		Ar.Logf( TEXT("Class %s is uncompiled"), Class->GetName() );
 		return 0;
 	}
 
@@ -5530,23 +5749,23 @@ int UEditorEngine::CheckScripts( UClass *Class, FOutputDevice &Out )
 		if( !Class->Dependencies(i).IsUpToDate() )
 		{
 			if( i==0 )
-				Out.Logf( "Class %s is out of date", Class->GetName() );
+				Ar.Logf( TEXT("Class %s is out of date"), Class->GetName() );
 			else if( i==1 && Class->GetSuperClass() )
-				Out.Logf( "Class %s's parent is out of date", Class->GetName() );
+				Ar.Logf( TEXT("Class %s's parent is out of date"), Class->GetName() );
 			else
-				Out.Logf( "Class %s's dependency %s is out of date", Class->GetName(), Class->Dependencies(i).Class->GetName() );
+				Ar.Logf( TEXT("Class %s's dependency %s is out of date"), Class->GetName(), Class->Dependencies(i).Class->GetName() );
 			return 0;
 		}
 	}
 
 	// Check all child class scripts.
 	for( TObjectIterator<UClass> It; It; ++It )
-		if( It->GetSuperClass()==Class && !CheckScripts(*It,Out) )
+		if( It->GetSuperClass()==Class && !CheckScripts(Warn,*It,Ar) )
 			return 0;
 
 	// Everything here is up to date.
 	return 1;
-	unguardf(( "(%s)", Class->GetName() ));
+	unguardf(( TEXT("(%s)"), Class->GetName() ));
 }
 
 /*-----------------------------------------------------------------------------

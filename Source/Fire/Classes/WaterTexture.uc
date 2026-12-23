@@ -3,8 +3,9 @@
 //  This is a built-in Unreal class and it shouldn't be modified.
 //=======================================================================================
 
-class WaterTexture expands FractalTexture
-	intrinsic
+class WaterTexture extends FractalTexture
+	native
+	noexport
 	abstract;
 
 //

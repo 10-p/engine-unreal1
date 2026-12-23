@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnRoute.cpp: Unreal AI routing code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* ...
@@ -13,11 +13,15 @@ clear all temporary path variables used in routing
 */
 inline void APawn::clearPath(ANavigationPoint *node)
 {
+	//debugf("Clear %s",node->GetName());
 	node->visitedWeight = 10000000;
 	node->nextOrdered = NULL;
 	node->prevOrdered = NULL;
 	node->bEndPoint = 0;
-	node->cost = 0.0;
+	if ( node->bSpecialCost )
+		node->cost = node->eventSpecialCost(this);
+	else
+		node->cost = node->ExtraCost;
 }
 
 void APawn::clearPaths()
@@ -32,36 +36,30 @@ void APawn::clearPaths()
 	unguard;
 }
 
-
-inline int APawn::calcMoveFlags()
-{
-	guard(APawn::calcMoveFlags);
-	return ( bCanWalk * R_WALK + bCanFly * R_FLY + bCanSwim * R_SWIM + bCanJump * R_JUMP 
-				+ bCanOpenDoors * R_DOOR + bCanDoSpecial * R_SPECIAL + bIsPlayer * R_PLAYERONLY); 
-	unguard;
-}
-
 void FSortedPathList::FindVisiblePaths(APawn *Searcher, FVector Dest, FSortedPathList *DestPoints, INT bClearPaths,
 							 INT &startanchor, INT &endanchor)
 {
 	guard(FSortedPathList::FindVisiblePaths);
 
-	//uunclock(XLevel->FindPathCycles);
-	//debugf("Pre-Vis time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
+	//unclock(GetLevel()->FindPathCycles);
+	//debugf("Pre-Vis time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
 	//debugf("%d actors in level", GetLevel()->Num);
 	//if (startanchor) debugf("Start anchor");
 	//if (endanchor) debugf("End anchor");
-	//uclock(XLevel->FindPathCycles);
+	//clock(GetLevel()->FindPathCycles);
 
 	// find paths visible from this pawn
 	//FIXME - PVS check here
 	
-	if ( Searcher->MoveTarget && Searcher->MoveTarget->IsA(ANavigationPoint::StaticClass) 
+	if ( Searcher->MoveTarget && Searcher->MoveTarget->IsA(ANavigationPoint::StaticClass()) 
 		&& (Abs(Searcher->MoveTarget->Location.Z - Searcher->Location.Z) < Searcher->CollisionHeight) )
 	{
 		FVector TargDir = Searcher->MoveTarget->Location - Searcher->Location;
 		TargDir.Z = 0;
-		if ( (TargDir | TargDir) < Searcher->CollisionRadius * Searcher->CollisionRadius )
+		FLOAT MaxDist = Searcher->CollisionRadius * Searcher->CollisionRadius;
+		if ( Searcher->bIsPlayer && Searcher->MoveTarget->IsA(AInventorySpot::StaticClass()) )
+			MaxDist *= 2; //FIXME - not just for players
+		if ( (TargDir | TargDir) < MaxDist )
 		{
 			startanchor = 1;
 			Path[0] = Searcher->MoveTarget;
@@ -93,11 +91,11 @@ void FSortedPathList::FindVisiblePaths(APawn *Searcher, FVector Dest, FSortedPat
 		Nav = Nav->nextNavigationPoint;
 	}
 
-	//uunclock(XLevel->FindPathCycles);
-	//debugf("Vis time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
+	//unclock(GetLevel()->FindPathCycles);
+	//debugf("Vis time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
 	//if (startanchor) debugf("Start anchor");
 	//if (endanchor) debugf("End anchor");
-	//uclock(XLevel->FindPathCycles);
+	//clock(GetLevel()->FindPathCycles);
 
 	unguard;
 }
@@ -110,14 +108,13 @@ int FSortedPathList::findEndPoint(APawn *Searcher, INT &startanchor)
 	FVector	ViewPoint = Searcher->Location;
 	ViewPoint.Z += Searcher->BaseEyeHeight; //look from eyes
 	ULevel *MyLevel = Searcher->GetLevel();
-	FCheckResult Hit(1.0);
 
 	while (numPoints > 0)
 	{
-		MyLevel->SingleLineCheck(Hit, Searcher, Path[0]->Location, ViewPoint, TRACE_VisBlocking); 
-		if ( (Hit.Time == 1.0) && Searcher->pointReachable(Path[0]->Location, 1) )
+		if ( MyLevel->Model->FastLineCheck(Path[0]->Location, ViewPoint)
+			&& Searcher->pointReachable(Path[0]->Location, 1) )
 		{
-			Dist[0] = appSqrt(Dist[0]);
+			Dist[0] = (INT) appSqrt(Dist[0]);
 			if ( (Dist[0] < ::Max(48, (int)Searcher->CollisionRadius))
 				&& (Abs(Path[0]->Location.Z - Searcher->Location.Z) < Searcher->CollisionHeight) )
 				startanchor = 1;
@@ -142,11 +139,11 @@ int FSortedPathList::checkAnchorPath(APawn *Searcher, FVector Dest)
 
 	ULevel *MyLevel = Searcher->GetLevel();
 	FVector RealLocation = Searcher->Location;
-	FCheckResult Hit(1.0);
+
 	if ( (Dest - Path[0]->Location).SizeSquared() < 640000.f ) 
 	{	
-		MyLevel->SingleLineCheck(Hit, Searcher, Dest, Path[0]->Location, TRACE_VisBlocking); 
-		if( (Hit.Time == 1.0) && MyLevel->FarMoveActor(Searcher, Path[0]->Location, 1) )
+		if( MyLevel->Model->FastLineCheck(Path[0]->Location, Dest)
+			&& MyLevel->FarMoveActor(Searcher, Path[0]->Location, 1) )
 		{
 			if ( Searcher->pointReachable(Dest) ) //NOTE- reachable needs to do its own trace here always - to guarantee no error
 				return 1;
@@ -164,7 +161,7 @@ void FSortedPathList::expandAnchor(APawn *Searcher)
 
 	ULevel *MyLevel = Searcher->GetLevel();
 	ANavigationPoint *anchor = (ANavigationPoint *)Path[0];
-	anchor->cost = 1000000.f; //paths shouldn't go through anchor
+	anchor->cost = 1000000; //paths shouldn't go through anchor
 	INT j = 0;
 	FReachSpec *spec;
 	FCheckResult Hit;
@@ -182,7 +179,7 @@ void FSortedPathList::expandAnchor(APawn *Searcher)
 			if ( spec->supports(iRadius, iHeight, moveFlags) )
 			{
 				MyLevel->SingleLineCheck(Hit, Searcher, spec->End->Location, spec->Start->Location, TRACE_VisBlocking);
-				if ( !Hit.Actor || !Hit.Actor->IsA(AMover::StaticClass) 
+				if ( !Hit.Actor || !Hit.Actor->IsA(AMover::StaticClass()) 
 					|| (Searcher->bCanOpenDoors && (Searcher->bIsPlayer || !((AMover *)Hit.Actor)->bPlayerOnly)) )
 				{
 					//debugf("Expansion to %s successful",spec->End->GetName()); 
@@ -219,7 +216,7 @@ int APawn::CanMoveTo(AActor *Anchor, AActor *Dest)
 									calcMoveFlags()) )
 			{
 				MyLevel->SingleLineCheck(Hit, this, Dest->Location, Start->Location, TRACE_VisBlocking);
-				if ( !Hit.Actor || !Hit.Actor->IsA(AMover::StaticClass) 
+				if ( !Hit.Actor || !Hit.Actor->IsA(AMover::StaticClass()) 
 					|| (bCanOpenDoors && (bIsPlayer || !((AMover *)Hit.Actor)->bPlayerOnly)) )
 					return 1;
 			}
@@ -241,7 +238,7 @@ int APawn::CanMoveTo(AActor *Anchor, AActor *Dest)
 									calcMoveFlags()) )
 			{
 				MyLevel->SingleLineCheck(Hit, this, Dest->Location, Start->Location, TRACE_VisBlocking);
-				if ( !Hit.Actor || !Hit.Actor->IsA(AMover::StaticClass) 
+				if ( !Hit.Actor || !Hit.Actor->IsA(AMover::StaticClass()) 
 					|| (bCanOpenDoors && (bIsPlayer || !((AMover *)Hit.Actor)->bPlayerOnly)) )
 					return 1;
 			}
@@ -261,10 +258,9 @@ void FSortedPathList::findAltEndPoint(APawn *Searcher, AActor *&bestPath)
 	int bestDist = ((ANavigationPoint *)Path[0])->visitedWeight + Dist[0]; 
 	FSortedPathList AltEndPoints;
 	AltEndPoints.numPoints = 0;
-	int j;
-	for (j=1; j<numPoints; j++)
+	for (int j=1; j<numPoints; j++)
 	{
-		int newDist = appSqrt(Dist[j]);
+		int newDist = (INT) appSqrt(Dist[j]);
 		newDist += ((ANavigationPoint *)Path[j])->visitedWeight;
 		if ( (newDist < bestDist) && (Abs(Path[j]->Location.Z - Searcher->Location.Z) < 120)
 			&& ((((Path[j]->Location - Searcher->Location) | (bestPath->Location - Searcher->Location)) < 0)
@@ -274,12 +270,11 @@ void FSortedPathList::findAltEndPoint(APawn *Searcher, AActor *&bestPath)
 	FVector	ViewPoint = Searcher->Location;
 	ViewPoint.Z += Searcher->BaseEyeHeight; //look from eyes
 	ULevel *MyLevel = Searcher->GetLevel();
-	FCheckResult Hit(1.0);
 
-	for ( j=0; j<AltEndPoints.numPoints; j++ )
+	for ( INT j=0; j<AltEndPoints.numPoints; j++ )
 	{
-		MyLevel->SingleLineCheck(Hit, Searcher, AltEndPoints.Path[j]->Location, ViewPoint, TRACE_VisBlocking); 
-		if ( (Hit.Time == 1.0) && Searcher->pointReachable(AltEndPoints.Path[j]->Location, 1) )
+		if ( MyLevel->Model->FastLineCheck(AltEndPoints.Path[j]->Location, ViewPoint)
+			&& Searcher->pointReachable(AltEndPoints.Path[j]->Location, 1) )
 		{
 			bestPath = AltEndPoints.Path[j];
 			return;
@@ -304,12 +299,12 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 		return 0;
 	}
 
-	//uunclock(XLevel->FindPathCycles);
+	//unclock(GetLevel()->FindPathCycles);
 	//debugf(" %s FindPathToward %s", GetName(), goal->GetName());
-	//debugf("Start time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
-	//uclock(XLevel->FindPathCycles);
+	//debugf("Start time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
+	//clock(GetLevel()->FindPathCycles);
 
-	if ( (Physics != PHYS_Flying) && goal->IsA(APawn::StaticClass) && (goal->Physics == PHYS_Falling) )
+	if ( (Physics != PHYS_Flying) && goal->IsA(APawn::StaticClass()) && (goal->Physics == PHYS_Falling) )
 	{
 		FVector Dest = goal->Location;
 		((APawn *)goal)->jumpLanding(goal->Velocity, Dest);
@@ -325,7 +320,7 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 	INT startanchor = 0;
 	INT endanchor = 0;
 
-	if ( goal->IsA(ANavigationPoint::StaticClass) )
+	if ( goal->IsA(ANavigationPoint::StaticClass()) )
 	{
 		//debugf("found an end anchor");
 		endanchor = 1;
@@ -349,9 +344,9 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 	if ( startanchor )
 	{
 		//debugf("Start anchor is %s", EndPoints.Path[0]->GetName());
-		if ( (goal->IsA(ANavigationPoint::StaticClass) && CanMoveTo(EndPoints.Path[0], goal)) || EndPoints.checkAnchorPath(this, goal->Location) )
+		if ( (goal->IsA(ANavigationPoint::StaticClass()) && CanMoveTo(EndPoints.Path[0], goal)) || EndPoints.checkAnchorPath(this, goal->Location) )
 		{
-			if ( goal->IsA(ANavigationPoint::StaticClass) )
+			if ( goal->IsA(ANavigationPoint::StaticClass()) )
 				bestPath = goal;
 			else
 				bestPath = EndPoints.Path[0];
@@ -366,21 +361,22 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 	//now explore paths from destination
 	if ( !endanchor ) //find an end anchor
 	{
-		FCheckResult Hit(1.0);
 		FVector	ViewPoint = Location;
 		ViewPoint.Z += BaseEyeHeight; //look from eyes
 		INT j = 0;
 		while (j<DestPoints.numPoints)
 		{
-			GetLevel()->SingleLineCheck(Hit, this, goal->Location, DestPoints.Path[j]->Location, TRACE_VisBlocking);
-			if ( (Hit.Time == 1.0) && GetLevel()->FarMoveActor(this, DestPoints.Path[j]->Location, 1)
-				&& actorReachable(goal, 1) )
+			if ( GetLevel()->Model->FastLineCheck(goal->Location, DestPoints.Path[j]->Location)
+				&& GetLevel()->FarMoveActor(this, DestPoints.Path[j]->Location, 1) )
+			{
+				if ( actorReachable(goal, 1) )
 				{
 					endanchor = 1;
 					DestPoints.Path[0] = DestPoints.Path[j];
-					DestPoints.Dist[0] = appSqrt(DestPoints.Dist[j]);
+					DestPoints.Dist[0] = (INT) appSqrt(DestPoints.Dist[j]);
 					j = DestPoints.numPoints;
 				}
+			}
 			j++;
 		}
 	}
@@ -388,9 +384,9 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 	if ( !endanchor && bHunting )
 		endanchor = 1;
 
-	//uunclock(XLevel->FindPathCycles);
-	//debugf("Setup time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
-	//uclock(XLevel->FindPathCycles);
+	//unclock(GetLevel()->FindPathCycles);
+	//debugf("Setup time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
+	//clock(GetLevel()->FindPathCycles);
 	//if ( !endanchor )
 	//	debugf("No end anchor found");
 	if ( endanchor )
@@ -404,6 +400,7 @@ int APawn::findPathToward(AActor *goal, INT bSinglePath, AActor *&bestPath, INT 
 			GetLevel()->FarMoveActor(this, RealLocation, 1, 1);
 			if ( !startanchor && !bSinglePath )
 				EndPoints.findAltEndPoint(this, bestPath);
+			SetRouteCache((ANavigationPoint *)bestPath);
 			return 1;
 		}
 	}
@@ -431,10 +428,10 @@ FLOAT APawn::findPathTowardBestInventory(AActor *&bestPath, INT bClearPaths, FLO
 		return 0;
 	}
 
-	//uunclock(XLevel->FindPathCycles);
-	//debugf(" %s FindPathTowardBestInvnetory", GetName());
-	//debugf("Start time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
-	//uclock(XLevel->FindPathCycles);
+	//unclock(GetLevel()->FindPathCycles);
+	//debugf(" %s FindPathTowardBestInventory", GetName());
+	//debugf("Start time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
+	//clock(GetLevel()->FindPathCycles);
 
 	FVector RealLocation = Location;
 	FSortedPathList EndPoints;
@@ -459,23 +456,24 @@ FLOAT APawn::findPathTowardBestInventory(AActor *&bestPath, INT bClearPaths, FLO
 	{
 		bestPath = EndPoints.Path[0];
 		GetLevel()->FarMoveActor(this, RealLocation, 1, 1);
-		return 0.0005;
+		return 0.00005;
 	}
 
 	EndPoints.expandAnchor(this);
 
-	//uunclock(XLevel->FindPathCycles);
+	//unclock(GetLevel()->FindPathCycles);
 	//debugf(NAME_DevPath,"Setup time");
-	//uclock(XLevel->FindPathCycles);
+	//clock(GetLevel()->FindPathCycles);
 
 	AActor *newPath = NULL;
 	int moveFlags = calcMoveFlags();
-	((ANavigationPoint *)EndPoints.Path[0])->visitedWeight = ::Max(10, EndPoints.Dist[0]);
+	((ANavigationPoint *)EndPoints.Path[0])->visitedWeight = ::Max<INT>(10, EndPoints.Dist[0]);
 	FLOAT bestInventoryWeight = breadthPathToInventory(EndPoints.Path[0], newPath, moveFlags, MinWeight, bPredictRespawns);
 	//debugf(NAME_DevPath,"BestInv is %f compared to weight %f", bestInventoryWeight, MinWeight);
 	if ( bestInventoryWeight > MinWeight)
 	{
 		bestPath = newPath;
+		SetRouteCache((ANavigationPoint *)bestPath);
 		GetLevel()->FarMoveActor(this, RealLocation, 1, 1);
 		return bestInventoryWeight;
 	}
@@ -489,9 +487,9 @@ int APawn::findPathTo(FVector Dest, INT bSinglePath, AActor *&bestPath, INT bCle
 {
 	guard(APawn::findPathTo);
 
-	//uunclock(XLevel->FindPathCycles);
-	//debugf("Start time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
-	//uclock(XLevel->FindPathCycles);
+	//unclock(GetLevel()->FindPathCycles);
+	//debugf("Start time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
+	//clock(GetLevel()->FindPathCycles);
 	bestPath = NULL;
 	if ( !GetLevel()->GetLevelInfo()->NavigationPointList || !GetLevel()->ReachSpecs.Num() )
 	{
@@ -534,29 +532,28 @@ int APawn::findPathTo(FVector Dest, INT bSinglePath, AActor *&bestPath, INT bCle
 	//now explore paths from destination
 	if ( !endanchor ) //find an end anchor
 	{
-		FCheckResult Hit(1.0);
 		FVector	ViewPoint = Location;
 		ViewPoint.Z += BaseEyeHeight; //look from eyes
 		INT j = 0;
 		while (j<DestPoints.numPoints)
 		{
-			GetLevel()->SingleLineCheck(Hit, this, Dest, DestPoints.Path[j]->Location, TRACE_VisBlocking);
-			if ( (Hit.Time == 1.0) && GetLevel()->FarMoveActor(this, DestPoints.Path[j]->Location, 1)
+			if ( GetLevel()->Model->FastLineCheck(Dest, DestPoints.Path[j]->Location)
+				&& GetLevel()->FarMoveActor(this, DestPoints.Path[j]->Location, 1)
 				&& pointReachable(Dest, 1))
 				{
 					endanchor = 1;
 					DestPoints.Path[0] = DestPoints.Path[j];
-					DestPoints.Dist[0] = appSqrt(DestPoints.Dist[j]);
+					DestPoints.Dist[0] = (INT) appSqrt(DestPoints.Dist[j]);
 					j = DestPoints.numPoints;
 				}
 			j++;
 		}
 	}
 
-	//uunclock(XLevel->FindPathCycles);
-	//debugf("Setup time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
+	//unclock(GetLevel()->FindPathCycles);
+	//debugf("Setup time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
 	//debugf("Dest point is %s",DestPoints.Path[0]->GetName());
-	//uclock(XLevel->FindPathCycles);
+	//clock(GetLevel()->FindPathCycles);
 
 	if (endanchor)
 	{
@@ -565,13 +562,14 @@ int APawn::findPathTo(FVector Dest, INT bSinglePath, AActor *&bestPath, INT bCle
 		((ANavigationPoint *)DestPoints.Path[0])->visitedWeight = DestPoints.Dist[0];
 		if (breadthPathFrom(DestPoints.Path[0], newPath, bSinglePath, moveFlags))
 		{
-			//uunclock(XLevel->FindPathCycles);
-			//debugf("BFS time was %f", XLevel->FindPathCycles * GSystem->MSecPerCycle);
-			//uclock(XLevel->FindPathCycles);
+			//unclock(GetLevel()->FindPathCycles);
+			//debugf("BFS time was %f", GetLevel()->FindPathCycles * GSys->MSecPerCycle);
+			//clock(GetLevel()->FindPathCycles);
 			bestPath = newPath;
 			GetLevel()->FarMoveActor(this, RealLocation, 1, 1);
 			if ( !startanchor && !bSinglePath )
 				EndPoints.findAltEndPoint(this, bestPath);
+			SetRouteCache((ANavigationPoint *)bestPath);
 			return 1;
 		}
 	}
@@ -590,14 +588,13 @@ int APawn::findRandomDest(AActor *&bestPath)
 	guard(APawn::findRandomDest);
 	int result = 0;
 	ULevel *MyLevel = GetLevel();
-	if ( !GetLevel()->GetLevelInfo()->NavigationPointList || !GetLevel()->ReachSpecs.Num() )
+	if ( MyLevel->GetLevelInfo()->NavigationPointList || !GetLevel()->ReachSpecs.Num() )
 	{
 		//debugf("No Paths Defined for findrandomdest for %s in state %s",GetName(), GetMainStack()->Describe() );
 		return 0;
 	}
 	FSortedPathList EndPoints;
 	EndPoints.numPoints = 0;
-	FCheckResult Hit(1.0);
 
 	// find paths visible from this pawn
 	FVector	ViewPoint = Location;
@@ -608,8 +605,7 @@ int APawn::findRandomDest(AActor *&bestPath)
 	{
 		if ( (Location - Actor->Location).SizeSquared() < 250000 )
 		{
-			MyLevel->SingleLineCheck(Hit, this, Actor->Location, ViewPoint, TRACE_VisBlocking); 
-			if (Hit.Time == 1.0)
+			if ( MyLevel->Model->FastLineCheck(Actor->Location, ViewPoint) )
 			{ 	
 				FVector dir = Actor->Location - Location;
 				FLOAT dist = dir.Size();
@@ -635,7 +631,7 @@ int APawn::findRandomDest(AActor *&bestPath)
 		return 0;
 
 	//pick a random path node from among those reachable
-	Actor = GetLevel()->GetLevelInfo()->NavigationPointList;
+	Actor = MyLevel->GetLevelInfo()->NavigationPointList;
 	bestPath = NULL;
 	while (Actor)
 	{
@@ -676,7 +672,7 @@ int APawn::TraverseFrom(AActor *start, int moveFlags)
 		else
 		{
 			spec = &MyLevel->ReachSpecs(node->Paths[i]);
-			ANavigationPoint *nextNode = spec->End->IsA(ANavigationPoint::StaticClass) ? (ANavigationPoint *)spec->End : NULL;
+			ANavigationPoint *nextNode = spec->End->IsA(ANavigationPoint::StaticClass()) ? (ANavigationPoint *)spec->End : NULL;
 
 			if (nextNode && !nextNode->bEndPoint && (!nextNode->bPlayerOnly || bIsPlayer) )
 				if (spec->supports(iRadius, iHeight, moveFlags))
@@ -691,6 +687,7 @@ int APawn::TraverseFrom(AActor *start, int moveFlags)
 /* breadthPathFrom()
 Breadth First Search through navigation network
 startnode is the starting path
+end when we find a pathnode marked as an end point (bEndpoint == 1)
 */
 int APawn::breadthPathFrom(AActor *start, AActor *&bestPath, int bSinglePath, int moveFlags)
 {
@@ -710,6 +707,8 @@ int APawn::breadthPathFrom(AActor *start, AActor *&bestPath, int bSinglePath, in
 	{
 		if ( currentnode->bEndPoint )
 		{
+			//debugf("best path is %s", currentnode->GetName());
+			((ANavigationPoint *)start)->previousPath = NULL;
 			bestPath = currentnode;
 			return 1;
 		}
@@ -729,7 +728,7 @@ int APawn::breadthPathFrom(AActor *start, AActor *&bestPath, int bSinglePath, in
 						ANavigationPoint* startnode = (ANavigationPoint* )spec->Start;
 						int nextweight = spec->distance + startnode->cost;
 						int newVisit = nextweight + currentnode->visitedWeight + startnode->bEndPoint * startnode->bestPathWeight; 
-						//debugf("Path from %s to %s costs %d total %d", spec->Start->GetName(), spec->End->GetName(), nextweight, newVisit);
+						//debugf("Path from %s to %s costs %d total %d versus %d", spec->Start->GetName(), spec->End->GetName(), nextweight, newVisit, startnode->visitedWeight);
 						if ( startnode->visitedWeight > newVisit )
 						{
 							if ( startnode->prevOrdered ) //remove from old position
@@ -751,6 +750,7 @@ int APawn::breadthPathFrom(AActor *start, AActor *&bestPath, int bSinglePath, in
 							else
 								realSplit--;
 							//debugf("find spot for %s with BinTree = %s",startnode->GetName(), BinTree->GetName());
+							startnode->previousPath = currentnode;
 							startnode->visitedWeight = newVisit;
 							if (  BinTree->visitedWeight < startnode->visitedWeight )
 								nextnode = BinTree;
@@ -763,7 +763,7 @@ int APawn::breadthPathFrom(AActor *start, AActor *&bestPath, int bSinglePath, in
 								numList++;
 								if ( numList > 500 )
 								{
-									//debugf("Breadth path list overflow");
+									debugf( TEXT("Breadth path list overflow from %s"), start->GetName() );
 									return 0;
 								}
 								nextnode = nextnode->nextOrdered;
@@ -799,18 +799,21 @@ int APawn::breadthPathFrom(AActor *start, AActor *&bestPath, int bSinglePath, in
 			return 0;
 		if ( n > 1000 )
 		{
-			//debugf(NAME_DevPath,"2000 navigation nodes searched!");
+			debugf(NAME_DevPath, TEXT("1000 navigation nodes searched from %s!"), start->GetName() );
 			return 0;
 		}
 		//debugf("Done with %s",currentnode->GetName());
 		currentnode = currentnode->nextOrdered;
-		//nextnode = currentnode;
-		//while (nextnode)
-		//{
-		//	debugf("Next %s",nextnode->GetName());
-		//	nextnode = nextnode->nextOrdered;
-		//}
+		/*
+		nextnode = currentnode;
+		while (nextnode)
+		{
+			debugf("Next %s",nextnode->GetName());
+			nextnode = nextnode->nextOrdered;
+		}
+		*/
 	}
+	//debugf("No path found");
 	return 0;
 	
 	unguard;
@@ -849,7 +852,7 @@ inline void FSortedPathList::addPath(AActor * node, INT dist)
 			AActor *afterPath = Path[n];
 			FLOAT afterDist = Dist[n];
 			Path[n] = nextPath;
-			Dist[n] = nextDist;
+			Dist[n] = (INT) nextDist;
 			nextPath = afterPath;
 			nextDist = afterDist;
 			n++;
@@ -884,6 +887,7 @@ FLOAT APawn::breadthPathToInventory(AActor *start, AActor *&bestPath, int moveFl
 	ANavigationPoint* currentnode = (ANavigationPoint *)start;
 	ANavigationPoint* nextnode;
 	ANavigationPoint* BinTree = currentnode;
+	ANavigationPoint* BestDest = NULL;
 
 	int iRadius = (int)CollisionRadius;
 	int iHeight = (int)CollisionHeight;
@@ -899,105 +903,120 @@ FLOAT APawn::breadthPathToInventory(AActor *start, AActor *&bestPath, int moveFl
 		{
 			//debugf("start path is %s",currentnode->GetName());
 			currentnode->startPath = currentnode;
+			currentnode->previousPath = NULL;
 		}
 
-		if ( currentnode->IsA(AInventorySpot::StaticClass) )
+		if ( currentnode->IsA(AInventorySpot::StaticClass()) )
 		{
 			AInventory* item = ((AInventorySpot *)currentnode)->markedItem;
+			//if ( item )
+			//	debugf(NAME_DevPath,"looking at %s with weight %f (dist %d) (and touch %d with latent %f)", item->GetName(), item->eventBotDesireability(this)/currentnode->visitedWeight, currentnode->visitedWeight, item->IsProbing(NAME_Touch), item->LatentFloat );
 			if ( item && (item->IsProbing(NAME_Touch) || (bPredictRespawns && (item->LatentFloat < 5.0))) 
 					&& (item->MaxDesireability/currentnode->visitedWeight > bestInventoryWeight) )
 			{
 				FLOAT thisItemWeight = item->eventBotDesireability(this)/currentnode->visitedWeight;
-				//debugf(NAME_DevPath,"looking at %s with weight %f (dist %d) (and touch %d with latent %f)", item->GetName(), thisItemWeight, currentnode->visitedWeight, item->IsProbing(NAME_Touch), item->LatentFloat );
+				// debugf(NAME_DevPath,"looking at %s with weight %f (dist %d) (and touch %d with latent %f)", item->GetName(), thisItemWeight, currentnode->visitedWeight, item->IsProbing(NAME_Touch), item->LatentFloat );
 				if ( thisItemWeight > bestInventoryWeight )
 				{
 					bestInventoryWeight = thisItemWeight;
 					bestPath = currentnode->startPath;
+					BestDest = currentnode;
 				}
 			} 
 		}
 
-			int i = 0;
-			while ( i<16 )
+		int i = 0;
+		int nextweight = 0;
+		while ( i<16 )
+		{
+			ANavigationPoint* endnode = NULL;
+			if ( currentnode->Paths[i] == -1 )
+				i = 16;
+			else
 			{
-				if (currentnode->Paths[i] == -1)
-					i = 16;
-				else
+				spec = &GetLevel()->ReachSpecs(currentnode->Paths[i]);
+				//debugf(NAME_DevPath,"check path from %s to %s with %d, %d",spec->Start->GetName(), spec->End->GetName(), spec->CollisionRadius, spec->CollisionHeight);
+				if (spec->supports(iRadius, iHeight, moveFlags))
 				{
-					spec = &GetLevel()->ReachSpecs(currentnode->Paths[i]);
-					//debugf(NAME_DevPath,"check path from %s to %s with %f, %f",spec->Start->GetName(), spec->End->GetName(), spec->CollisionRadius, spec->CollisionHeight);
-					if (spec->supports(iRadius, iHeight, moveFlags))
+					endnode = (ANavigationPoint* )spec->End;
+					nextweight = spec->distance;
+				}
+				i++;
+			}
+			if ( endnode )
+			{
+				nextweight += endnode->cost;
+				int newVisit = nextweight + currentnode->visitedWeight; // + endnode->bEndPoint * endnode->bestPathWeight; 
+				//debugf(NAME_DevPath,"Path from %s to %s costs %d total %d", spec->Start->GetName(), spec->End->GetName(), nextweight, newVisit);
+				if ( endnode->visitedWeight > newVisit )
+				{
+					endnode->startPath = currentnode->startPath;
+					endnode->previousPath = currentnode;
+					if ( endnode->prevOrdered ) //remove from old position
 					{
-						ANavigationPoint* endnode = (ANavigationPoint* )spec->End;
-						int nextweight = spec->distance + endnode->cost;
-						int newVisit = nextweight + currentnode->visitedWeight; // + endnode->bEndPoint * endnode->bestPathWeight; 
-						//debugf(NAME_DevPath,"Path from %s to %s costs %d total %d", spec->Start->GetName(), spec->End->GetName(), nextweight, newVisit);
-						if ( endnode->visitedWeight > newVisit )
+						endnode->prevOrdered->nextOrdered = endnode->nextOrdered;
+						if (endnode->nextOrdered)
+							endnode->nextOrdered->prevOrdered = endnode->prevOrdered;
+						if ( BinTree == endnode )
 						{
-							endnode->startPath = currentnode->startPath;
-							if ( endnode->prevOrdered ) //remove from old position
-							{
-								endnode->prevOrdered->nextOrdered = endnode->nextOrdered;
-								if (endnode->nextOrdered)
-									endnode->nextOrdered->prevOrdered = endnode->prevOrdered;
-								if ( BinTree == endnode )
-								{
-									if ( endnode->prevOrdered->visitedWeight > newVisit )
-										BinTree = endnode->prevOrdered;
-								}
-								else if ( (endnode->visitedWeight > BinTree->visitedWeight)
-									&& (newVisit < BinTree->visitedWeight) )
-									realSplit--;	
-							}
-							else if ( newVisit > BinTree->visitedWeight )
-								realSplit++;
-							else
-								realSplit--;
-							//debugf(NAME_DevPath,"find spot for %s with BinTree = %s",endnode->GetName(), BinTree->GetName());
-							endnode->visitedWeight = newVisit;
-							if (  BinTree->visitedWeight < endnode->visitedWeight )
-								nextnode = BinTree;
-							else
-								nextnode = currentnode;
-							//debugf(NAME_DevPath," start at %s with %d to place %s with %d",nextnode->GetName(),nextnode->visitedWeight, endnode->GetName(), endnode->visitedWeight);
-							int numList = 0; //TEMP FIXME
-							while ( nextnode->nextOrdered && (nextnode->nextOrdered->visitedWeight < endnode->visitedWeight) )
-							{
-								numList++;
-								if ( numList > 500 )
-								{
-									//debugf("Breadth path list %d", numList);
-									return 0;
-								}
-								nextnode = nextnode->nextOrdered;
-							}
-							if (nextnode->nextOrdered != endnode)
-							{
-								if (nextnode->nextOrdered)
-									nextnode->nextOrdered->prevOrdered = endnode;
-								endnode->nextOrdered = nextnode->nextOrdered;
-								nextnode->nextOrdered = endnode;
-								endnode->prevOrdered = nextnode;
-							}
+							if ( endnode->prevOrdered->visitedWeight > newVisit )
+								BinTree = endnode->prevOrdered;
 						}
+						else if ( (endnode->visitedWeight > BinTree->visitedWeight)
+							&& (newVisit < BinTree->visitedWeight) )
+							realSplit--;	
 					}
-					i++;
+					else if ( newVisit > BinTree->visitedWeight )
+						realSplit++;
+					else
+						realSplit--;
+					//debugf(NAME_DevPath,"find spot for %s with BinTree = %s",endnode->GetName(), BinTree->GetName());
+					endnode->visitedWeight = newVisit;
+					if (  BinTree->visitedWeight < endnode->visitedWeight )
+						nextnode = BinTree;
+					else
+						nextnode = currentnode;
+					//debugf(NAME_DevPath," start at %s with %d to place %s with %d",nextnode->GetName(),nextnode->visitedWeight, endnode->GetName(), endnode->visitedWeight);
+					int numList = 0; //TEMP FIXME
+					while ( nextnode->nextOrdered && (nextnode->nextOrdered->visitedWeight < endnode->visitedWeight) )
+					{
+						numList++;
+						if ( numList > 500 )
+						{
+							//debugf("Breadth path list %d", numList);
+							return 0;
+						}
+						nextnode = nextnode->nextOrdered;
+					}
+					if (nextnode->nextOrdered != endnode)
+					{
+						if (nextnode->nextOrdered)
+							nextnode->nextOrdered->prevOrdered = endnode;
+						endnode->nextOrdered = nextnode->nextOrdered;
+						nextnode->nextOrdered = endnode;
+						endnode->prevOrdered = nextnode;
+					}
 				}
 			}
-			realSplit++;
-			int move = (int)(0.5 * realSplit);
-			while ( p < move )
-			{
-				p++;
-				if (BinTree->nextOrdered)
-					BinTree = BinTree->nextOrdered;
-			}
+		}
+		realSplit++;
+		int move = (int)(0.5 * realSplit);
+		while ( p < move )
+		{
+			p++;
+			if (BinTree->nextOrdered)
+				BinTree = BinTree->nextOrdered;
+		}
 
 		n++;
 		if ( n > 250 )
 		{
+			// debugf("exceeded 250 nodes!");
 			if ( bestInventoryWeight > 0 )
+			{
+				ReverseRouteFor(BestDest);
 				return bestInventoryWeight;
+			}
 			else
 				n = 200;
 		}
@@ -1006,7 +1025,54 @@ FLOAT APawn::breadthPathToInventory(AActor *start, AActor *&bestPath, int moveFl
 		//debugf(NAME_DevPath,"Done with %s",currentnode->GetName());
 		currentnode = currentnode->nextOrdered;
 	}
+	ReverseRouteFor(BestDest);
 	return bestInventoryWeight;
 	
+	unguard;
+}
+
+/* SetRouteCache() puts the first 16 navigationpoints in the best route found in the 
+Pawn's RouteCache[].  
+*/
+void APawn::SetRouteCache(ANavigationPoint *BestPath)
+{
+	guard(APawn::SetRouteCache);
+
+	for ( int i=0; i<16; i++ )
+	{
+		RouteCache[i] = BestPath;
+		if ( BestPath )
+		{
+			//debugf("route %s", BestPath->GetName());
+			BestPath = BestPath->previousPath;
+		}
+	}
+	//debugf("------------------------------------");
+
+	unguard;
+}
+
+/* ReverseRouteFor() changes the direction that the previousPath linked list enumerates the route.
+*/
+void APawn::ReverseRouteFor(ANavigationPoint *BestDest)
+{
+	guard(APawn::ReverseRouteFor);
+
+	if ( !BestDest )
+		return;
+	//debugf("BestDest is %s at %f",BestDest->GetName(), GetLevel()->TimeSeconds);
+	ANavigationPoint *RoutePath = BestDest;
+	ANavigationPoint *NextRoutePath = NULL;
+	ANavigationPoint *LastRoutePath = NULL;
+
+	while ( RoutePath->previousPath )
+	{
+		//debugf("Reverse from %s",RoutePath->GetName());
+		LastRoutePath = RoutePath->previousPath;
+		RoutePath->previousPath = NextRoutePath;
+		NextRoutePath = RoutePath;
+		RoutePath = LastRoutePath;
+	}
+	RoutePath->previousPath = NextRoutePath;
 	unguard;
 }

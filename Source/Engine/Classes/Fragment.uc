@@ -1,7 +1,7 @@
 //=============================================================================
 // Fragment.
 //=============================================================================
-class Fragment expands Projectile;
+class Fragment extends Projectile;
 
 var() MESH Fragments[11];
 var int numFragmentTypes;
@@ -177,5 +177,6 @@ defaultproperties
 	 bCollideActors=false
      LifeSpan=+00020.000000
      RemoteRole=ROLE_SimulatedProxy
-     NetPriority=+00002.000000
+     NetPriority=+00001.400000
+	 bNetTemporary=false
 }

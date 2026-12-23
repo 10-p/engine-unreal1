@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEdClick.cpp: Editor click-detection code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -17,22 +17,27 @@ void UEditorEngine::AddActor( ULevel* Level, UClass* Class, FVector V )
 {
 	guard(AddActor);
 	check(Class);
-	debugf(NAME_Log,"addactor");
+	debugf( NAME_Log, TEXT("addactor") );
 
 	// Validate everything.
 	if( Class->ClassFlags & CLASS_Abstract )
 	{
-		GSystem->Warnf( "Class %s is abstract.  You can't add actors of this class to the world.", Class->GetName() );
+		GWarn->Logf( TEXT("Class %s is abstract.  You can't add actors of this class to the world."), Class->GetName() );
+		return;
+	}
+	if( Class->ClassFlags & CLASS_NoUserCreate )
+	{
+		GWarn->Logf( TEXT("You can't add actors of this class to the world."), Class->GetName() );
 		return;
 	}
 	else if( Class->ClassFlags & CLASS_Transient )
 	{
-		GSystem->Warnf( "Class %s is transient.  You can't add actors of this class in UnrealEd.", Class->GetName() );
+		GWarn->Logf( TEXT("Class %s is transient.  You can't add actors of this class in UnrealEd."), Class->GetName() );
 		return;
 	}
 
 	// Transactionally add the actor.
-	Trans->Begin( Level, "Add Actor" );
+	Trans->Begin( TEXT("Add Actor") );
 	SelectNone( Level, 0 );
 	Level->Modify();
 	AActor* Actor = Level->SpawnActor( Class, NAME_None, NULL, NULL, V );
@@ -42,15 +47,15 @@ void UEditorEngine::AddActor( ULevel* Level, UClass* Class, FVector V )
 		Actor->bSelected     = 1;
 		if( !Level->FarMoveActor( Actor, V ) )//necessary??!!
 		{
-			GSystem->Warnf( "Actor doesn't fit there" );
+			GWarn->Logf( TEXT("Actor doesn't fit there") );
 			Level->DestroyActor( Actor );
 		}
-		else debugf( NAME_Log, "Added actor successfully" );
+		else debugf( NAME_Log, TEXT("Added actor successfully") );
 		if( Class->GetDefaultActor()->IsBrush() )
 			csgCopyBrush( (ABrush*)Actor, (ABrush*)Class->GetDefaultActor(), 0, 0, 1 );
 		Actor->PostEditMove();
 	}
-	else GSystem->Warnf( "Actor doesn't fit there" );
+	else GWarn->Logf( TEXT("Actor doesn't fit there") );
 	Trans->End();
 
 	NoteSelectionChange( Level );
@@ -82,14 +87,14 @@ void HBackdrop::Click( const FHitCause& Cause )
 	{
 		if( GEditor->CurrentClass )
 		{
-			char Cmd[256];
-			appSprintf( Cmd, "ACTOR ADD CLASS=%s", GEditor->CurrentClass->GetName() );
+			TCHAR Cmd[256];
+			appSprintf( Cmd, TEXT("ACTOR ADD CLASS=%s"), GEditor->CurrentClass->GetName() );
 			GEditor->Exec( Cmd );
 		}
 	}
 	else if( (Cause.Buttons&MOUSE_Left) && Cause.Viewport->Input->KeyDown(IK_L) )
 	{
-		GEditor->Exec( "ACTOR ADD CLASS=LIGHT" );
+		GEditor->Exec( TEXT("ACTOR ADD CLASS=LIGHT") );
 	}
 	else if( Cause.Buttons & MOUSE_Right )
 	{
@@ -103,8 +108,8 @@ void HBackdrop::Click( const FHitCause& Cause )
 	{
 		if( !(Cause.Buttons & MOUSE_Ctrl) )
 		{
-			GEditor->Trans->Begin( Cause.Viewport->Actor->XLevel, "Select None" );
-			GEditor->SelectNone( Cause.Viewport->Actor->XLevel, 1 );
+			GEditor->Trans->Begin( TEXT("Select None") );
+			GEditor->SelectNone( Cause.Viewport->Actor->GetLevel(), 1 );
 			GEditor->Trans->End();
 		}
 	}
@@ -115,17 +120,20 @@ void HBackdrop::Click( const FHitCause& Cause )
 	FEditorHitObserver implementation.
 -----------------------------------------------------------------------------*/
 
+#if 1 //LEGEND
+static FBspSurf GSaveSurf;
+#endif
 void FEditorHitObserver::Click( const FHitCause& Cause, const struct HBspSurf& Hit )
 {
 	guard(FEditorHitObserver::ClickHBspSurf);
-	UModel*   Model = Cause.Viewport->Actor->XLevel->Model;
-	FBspSurf& Surf  = Model->Surfs->Element(Hit.iSurf);
+	UModel*   Model = Cause.Viewport->Actor->GetLevel()->Model;
+	FBspSurf& Surf  = Model->Surfs(Hit.iSurf);
 
 	// Adding actor.
 	check(Hit.Parent);
-	check(Hit.Parent->IsA("HCoords"));
+	check(Hit.Parent->IsA(TEXT("HCoords")));
 	HCoords* HitCoords     = (HCoords*)Hit.Parent;
-	FPlane	Plane		   = FPlane(Model->Points->Element(Surf.pBase),Model->Vectors->Element(Surf.vNormal));
+	FPlane	Plane		   = FPlane(Model->Points(Surf.pBase),Model->Vectors(Surf.vNormal));
 	GEditor->ClickLocation = FLinePlaneIntersection( HitCoords->Coords.Origin, HitCoords->Coords.Origin + HitCoords->Direction, Plane );
 	GEditor->ClickPlane    = Plane;
 
@@ -134,31 +142,34 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HBspSurf& H
 	{
 		if( GEditor->CurrentClass )
 		{
-			char Cmd[256];
-			appSprintf( Cmd, "ACTOR ADD CLASS=%s", GEditor->CurrentClass->GetName() );
+			TCHAR Cmd[256];
+			appSprintf( Cmd, TEXT("ACTOR ADD CLASS=%s"), GEditor->CurrentClass->GetName() );
 			GEditor->Exec( Cmd );
 		}
 	}
 	else if( (Cause.Buttons&MOUSE_Left) && Cause.Viewport->Input->KeyDown(IK_L) )
 	{
-		GEditor->Exec( "ACTOR ADD CLASS=LIGHT" );
+		GEditor->Exec( TEXT("ACTOR ADD CLASS=LIGHT") );
 	}
 	else if( (Cause.Buttons&MOUSE_Alt) && (Cause.Buttons&MOUSE_Right) )
 	{
 		// Grab the texture.
 		GEditor->CurrentTexture = Surf.Texture;
+#if 1 //LEGEND
+		GSaveSurf = Surf;
+#endif
 		GEditor->EdCallback( EDC_CurTexChange, 0 );
 	}
 	else if( (Cause.Buttons & MOUSE_Shift) && (Cause.Buttons&MOUSE_Left) )
 	{
 		// Apply texture to all selected.
-		GEditor->Trans->Begin( Cause.Viewport->Actor->XLevel, "apply texture to selected surfaces" );
-		for( INT i=0; i<Model->Surfs->Num(); i++ )
+		GEditor->Trans->Begin( TEXT("apply texture to selected surfaces") );
+		for( INT i=0; i<Model->Surfs.Num(); i++ )
 		{
-			if( Model->Surfs->Element(i).PolyFlags & PF_Selected )
+			if( Model->Surfs(i).PolyFlags & PF_Selected )
 			{
-				Model->Surfs->ModifyItem( i, 1 );
-				Model->Surfs->Element(i).Texture = GEditor->CurrentTexture;
+				Model->ModifySurf( i, 1 );
+				Model->Surfs(i).Texture = GEditor->CurrentTexture;
 				GEditor->polyUpdateMaster( Model, i, 0, 0 );
 			}
 		}
@@ -167,32 +178,55 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HBspSurf& H
 	else if( (Cause.Buttons&MOUSE_Alt) && (Cause.Buttons&MOUSE_Left) )
 	{
 		// Apply texture to the one polygon clicked on.
-		GEditor->Trans->Begin( Cause.Viewport->Actor->XLevel, "apply texture to surface" );
-		Model->Surfs->ModifyItem( Hit.iSurf, 0 );
+		GEditor->Trans->Begin( TEXT("apply texture to surface") );
+		Model->ModifySurf( Hit.iSurf, 1 );
 		Surf.Texture = GEditor->CurrentTexture;
+#if 1 //LEGEND
+		if( Cause.Buttons & MOUSE_Ctrl )
+		{
+			if( Surf.vNormal == GSaveSurf.vNormal )
+			{
+				Surf.vTextureU	= GSaveSurf.vTextureU;
+				Surf.vTextureV	= GSaveSurf.vTextureV;
+			}
+			else
+			{
+				GLog->Logf( TEXT("WARNING: Can't map texture coordinates for non-parallel surfaces.") );
+			}
+			Surf.PolyFlags	= GSaveSurf.PolyFlags;
+			Surf.PanU		= GSaveSurf.PanU;
+			Surf.PanV		= GSaveSurf.PanV;
+			GEditor->polyUpdateMaster( Model, Hit.iSurf, 1, 1 );
+		}
+		else
+		{
+			GEditor->polyUpdateMaster( Model, Hit.iSurf, 0, 0 );
+		}
+#else
 		GEditor->polyUpdateMaster( Model, Hit.iSurf, 0, 0 );
+#endif
 		GEditor->Trans->End();
 	}
 	else if( Cause.Buttons & MOUSE_Right ) 
 	{
 		// Edit surface properties.
-		GEditor->Trans->Begin( Cause.Viewport->Actor->XLevel, "select surface for editing" );
-		Model->Surfs->ModifyItem( Hit.iSurf, 0 );
+		GEditor->Trans->Begin( TEXT("select surface for editing") );
+		Model->ModifySurf( Hit.iSurf, 0 );
 		Surf.PolyFlags |= PF_Selected;
-		GEditor->NoteSelectionChange( Cause.Viewport->Actor->XLevel );
+		GEditor->NoteSelectionChange( Cause.Viewport->Actor->GetLevel() );
 		GEditor->EdCallback( EDC_RtClickPoly, 0 );
 		GEditor->Trans->End();
 	}
 	else
 	{
 		// Select or deselect surfaces.
-		GEditor->Trans->Begin( Cause.Viewport->Actor->XLevel, "select surfaces" );
+		GEditor->Trans->Begin( TEXT("select surfaces") );
 		DWORD SelectMask = Surf.PolyFlags & PF_Selected;
 		if( !(Cause.Buttons & MOUSE_Ctrl) )
-			GEditor->SelectNone( Cause.Viewport->Actor->XLevel, 0 );
-		Model->Surfs->ModifyItem( Hit.iSurf, 0 );
+			GEditor->SelectNone( Cause.Viewport->Actor->GetLevel(), 0 );
+		Model->ModifySurf( Hit.iSurf, 0 );
 		Surf.PolyFlags = (Surf.PolyFlags & ~PF_Selected) | (SelectMask ^ PF_Selected);
-		GEditor->NoteSelectionChange( Cause.Viewport->Actor->XLevel );
+		GEditor->NoteSelectionChange( Cause.Viewport->Actor->GetLevel() );
 		GEditor->Trans->End();
 	}
 	unguard;
@@ -202,23 +236,23 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HActor& Hit
 	guard(FEditorHitObserver::ClickHActor);
 
 	// Handle selection.
-	GEditor->Trans->Begin(Cause.Viewport->Actor->XLevel,"clicking on actors");
+	GEditor->Trans->Begin( TEXT("clicking on actors") );
 	if( Cause.Buttons & MOUSE_Right )
 	{
 		// Bring up properties of this actor and other selected actors.
 		Hit.Actor->Modify();
 		Hit.Actor->bSelected = 1;
-		GEditor->NoteSelectionChange( Cause.Viewport->Actor->XLevel );
+		GEditor->NoteSelectionChange( Cause.Viewport->Actor->GetLevel() );
 		GEditor->EdCallback( EDC_RtClickActor, 0 );
 	}
 	else if( Cause.Buttons & MOUSE_LeftDouble )
 	{
 		if( !(Cause.Buttons & MOUSE_Ctrl) )
-			GEditor->SelectNone( Cause.Viewport->Actor->XLevel, 0 );
+			GEditor->SelectNone( Cause.Viewport->Actor->GetLevel(), 0 );
 		Hit.Actor->Modify();
 		Hit.Actor->bSelected = 1;
-		GEditor->NoteSelectionChange( Cause.Viewport->Actor->XLevel );
-		GEditor->Exec( "HOOK ACTORPROPERTIES" );
+		GEditor->NoteSelectionChange( Cause.Viewport->Actor->GetLevel() );
+		GEditor->Exec( TEXT("HOOK ACTORPROPERTIES") );
 	}
 	else
 	{
@@ -230,10 +264,10 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HActor& Hit
 		}
 		else
 		{
-			GEditor->SelectNone( Cause.Viewport->Actor->XLevel, 0 );
+			GEditor->SelectNone( Cause.Viewport->Actor->GetLevel(), 0 );
 			Hit.Actor->bSelected = 1;
 		}
-		GEditor->NoteSelectionChange( Cause.Viewport->Actor->XLevel );
+		GEditor->NoteSelectionChange( Cause.Viewport->Actor->GetLevel() );
 	}
 	GEditor->Trans->End();
 	unguard;
@@ -243,7 +277,7 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HBrushVerte
 	guard(FEditorHitObserver::ClickHBrushVertex);
 
 	// Set new pivot point.
-	GEditor->Trans->Begin( GEditor->Level, "brush vertex selection" );
+	GEditor->Trans->Begin( TEXT("brush vertex selection") );
 	GEditor->SetPivot( Hit.Location, (Cause.Buttons&MOUSE_Right)!=0, 1 );
 	GEditor->Trans->End();
 
@@ -254,7 +288,7 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HGlobalPivo
 	guard(FEditorHitObserver::ClickHGlobalPivot);
 
 	// Set new pivot point.
-	GEditor->Trans->Begin( GEditor->Level, "brush vertex selection" );
+	GEditor->Trans->Begin( TEXT("brush vertex selection") );
 	GEditor->SetPivot( Hit.Location, (Cause.Buttons&MOUSE_Right)!=0, 1 );
 	GEditor->Trans->End();
 
@@ -266,10 +300,10 @@ void FEditorHitObserver::Click( const FHitCause& Cause, const struct HBrowserTex
 	if( Cause.Buttons==MOUSE_Left )
 	{
 		// Select textures.
-		char Temp[256];
-		appSprintf( Temp, "POLY DEFAULT TEXTURE=%s", Hit.Texture->GetName() );
+		TCHAR Temp[256];
+		appSprintf( Temp, TEXT("POLY DEFAULT TEXTURE=%s"), Hit.Texture->GetName() );
 		GEditor->Exec( Temp );
-		appSprintf( Temp, "POLY SET TEXTURE=%s", Hit.Texture->GetName() );
+		appSprintf( Temp, TEXT("POLY SET TEXTURE=%s"), Hit.Texture->GetName() );
 		GEditor->Exec( Temp );
 		GEditor->EdCallback( EDC_CurTexChange, 0 );
 	}

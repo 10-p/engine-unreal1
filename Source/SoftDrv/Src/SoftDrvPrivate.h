@@ -1,6 +1,6 @@
 /*=============================================================================
 	SoftDrvPrivate.h: Rendering package private header.
-	Copyright 1997 Epic MegaGames, Inc.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 /*------------------------------------------------------------------------------------
@@ -9,8 +9,8 @@
 
 #include "RenderPrivate.h"
 
-// The Win32 headers reached through RenderPrivate.h define IN and OUT as empty parameter-annotation
-// macros, which would delete DrawSurf.cpp's local `IN`. Nothing in this engine uses the annotations.
+// The Win32 headers define IN and OUT as empty parameter annotations, which would delete DrawSurf.cpp's local
+// named `IN`; nothing here uses the annotations.
 #ifdef PLATFORM_WIN32
 #undef IN
 #undef OUT
@@ -20,17 +20,16 @@
 	Software rendering private definitions.
 ------------------------------------------------------------------------------------*/
 
-// If ASM is disabled but we're on x86, also force-disable MMX.
+// Built with -DASM=0 through the portable #if !ASM paths. Without ASM on x86, MMX is off too, so the portable
+// Pentium path is taken.
 #if !ASM && __INTEL__
 #define GIsMMX false
 #endif
 
-// Maximum supported sizes.
-// The per-scanline arrays (DrawPoly Setup/MMXSetup/SpanIndex, DrawTile SpanIndex) are indexed by
-// Viewport->SizeY and the per-pixel ones (DrawSurf Photon/FogPhoton, DrawTile UCoordTable) by SizeX; the
-// default covers 4K in any orientation. Above the Y ceiling DrawGouraudPolygon skips and DrawTile spans
-// only the rows that fit; nothing guards X, so the bound must cover the widest viewport. These are static
-// arrays that cost their full size in .bss at every resolution; -DSOFTDRV_MAX_SCREEN=n changes the bound.
+// Maximum supported sizes: the bounds of the SizeY-indexed span tables (Setup/MMXSetup/SpanIndex) and the
+// SizeX-indexed ones (UCoordTable/Photon). Static arrays, so overridable at build time
+// (-DSOFTDRV_MAX_SCREEN=n). A viewport above the ceiling degrades rather than corrupting: SetRes clamps the
+// width, DrawPoly skips the frame above MaximumYScreenSize, and DrawTile clamps its span-fill.
 #ifndef SOFTDRV_MAX_SCREEN
 #define SOFTDRV_MAX_SCREEN 4096
 #endif
@@ -45,24 +44,23 @@ extern FLOAT FastSqrtTbl[2<<FASTAPPROX_MAN_BITS];
 void SetupFastSqrt();
 
 //
-// _rotl and _rotr alternatives for non-MSVC platforms.
+// _rotl / _rotr for non-MSVC platforms.
 //
 #ifdef PLATFORM_WIN32
 #include <stdlib.h> // for _rotl and _rotr
 #elif defined(PLATFORM_X86)
 #include <x86intrin.h> // for _rotl and _rotr
 #else
-// no intrinsics or only rotr
 inline unsigned int _rotl( unsigned int a, int s )
 {
 	s &= 31;
-	if( s == 0 ) return a;
+	if( s == 0 ) return a; // a shift by 32 would be undefined
 	return (a << s) | (a >> (32 - s));
 }
 inline unsigned int _rotr( unsigned int a, int s )
 {
 	s &= 31;
-	if( s == 0 ) return a;
+	if( s == 0 ) return a; // a shift by 32 would be undefined
 	return (a >> s) | (a << (32 - s));
 }
 #endif
@@ -163,53 +161,51 @@ class DLL_EXPORT USoftwareRenderDevice : public URenderDevice
 
 	// Temp statistics.
 	INT SurfPalBuilds;
-	// Which filter to use once HighRes/LowResTextureSmooth have enabled smoothing for this resolution:
-	// False = the 2x2 knight's-move coordinate dither (one texel), True = bilinear (four texels and a
-	// blend). With smoothing off both settings point-sample.
-	UBOOL			BilinearFiltering;
 
 	// Preference variables.
-	UBOOL FastTranslucency;
-	UBOOL HighResTextureSmooth;
-	UBOOL LowResTextureSmooth;
-	FLOAT DetailBias;
-	UBOOL RAM32Mode;
+	BITFIELD		FastTranslucency;
+	BITFIELD		HighResTextureSmooth;
+	BITFIELD		LowResTextureSmooth;
+	// Which filtering to use when HighRes/LowResTextureSmooth have already enabled it for this
+	// resolution: False = the original 2x2 knight's-move coordinate dither (one texel, ~free),
+	// True = true bilinear (four texels and a blend). Smoothing off is point sampling either way,
+	// so this knob only ever picks between the two filtered modes.
+	BITFIELD		BilinearFiltering;
+	BITFIELD		RAM32Mode;
+	BITFIELD		TextureSmooth;
+	FLOAT			DetailBias;
 
-	// Current texture smoothing status (per-frame)
-	UBOOL TextureSmooth;
-
-
-	// Master Screen Destination variables.
 	// Variables.
-	DWORD RenderMode;  // 
-	DWORD ColorMode;   //
+	DWORD			RenderMode;
+	DWORD			ColorMode;
+	INT				FrameLocksCounter;
+	INT				GByteStride;
+	FVector			FlashScale, FlashFog;
+	FLOAT			PerspError;
+	FLOAT			GMasterScale;
+	FVector			GFloatScale, GFloatFog, GMaxColor, GFloatRange;
+	TArray<BYTE>	HitStack;
+	BYTE*			HitData;
+	INT*			HitSize;
+	INT				HitCount;
 
-	INT FrameLocksCounter;
-	INT GByteStride;
-	FVector FlashScale, FlashFog;
-	FLOAT  PerspError;
-	FLOAT  GMasterScale;
-	FVector GFloatScale, GFloatFog, GMaxColor, GFloatRange;
-	TArray<BYTE> HitStack;
-	BYTE* HitData;
-	INT* HitSize;
-	INT HitCount;
-	
+	// Constructors.	
+	void StaticConstructor();
 
 	// URenderDevice interface.
-	static void InternalClassInitializer( UClass* Class );
-	UBOOL Init( UViewport* InViewport );
+	UBOOL Init( UViewport* InViewport, INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen );
+	UBOOL SetRes( INT NewX, INT NewY, INT NewColorBytes, UBOOL Fullscreen );
 	void Exit();
-	void Flush();
-	UBOOL Exec( const char* Cmd, FOutputDevice* Out );
+	void Flush(	UBOOL );
+	UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar );
 	void Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClear, DWORD RenderLockFlags, BYTE* InHitData, INT* InHitSize );
 	void Unlock( UBOOL Blit );
 	void DrawComplexSurface( FSceneNode* Frame, FSurfaceInfo& Surface, FSurfaceFacet& Facet );
 	void DrawGouraudPolygon( FSceneNode* Frame, FTextureInfo& Texture, FTransTexture** Pts, INT NumPts, DWORD PolyFlags, FSpanBuffer* SpanBuffer );
 	void DrawTile( FSceneNode* Frame, FTextureInfo& Texture, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U, FLOAT V, FLOAT UL, FLOAT VL, FSpanBuffer* Span, FLOAT Z, FPlane Light, FPlane Fog, DWORD PolyFlags );
-	void GetStats( char* Result );
+	void GetStats( TCHAR* Result );
 	void Draw2DLine( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FVector P1, FVector P2 );
-	void Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2 );
+	void Draw2DPoint( FSceneNode* Frame, FPlane Color, DWORD LineFlags, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z );
 	void PushHit( const BYTE* Data, INT Count );
 	void PopHit( INT Count, UBOOL bForce );
 	void ReadPixels( FColor* Pixels );
@@ -228,14 +224,18 @@ private:
 	void InitColorTables( FLOAT Brightness, INT ColorBytes, DWORD Caps);
 	void InitDepthFogTable();
 
-	void InnerGouraudMMX32(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmap* Mip,FSpanBuffer* SpanBuffer);
-    void InnerGouraudMMX16(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmap* Mip,FSpanBuffer* SpanBuffer);
-	void InnerGouraudMMX15(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmap* Mip,FSpanBuffer* SpanBuffer);
+	void InnerGouraudMMX32(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmapBase* Mip,FSpanBuffer* SpanBuffer);
+    void InnerGouraudMMX16(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmapBase* Mip,FSpanBuffer* SpanBuffer);
+	void InnerGouraudMMX15(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmapBase* Mip,FSpanBuffer* SpanBuffer);
 
 	void BlitTile32(FSpanBuffer* Span);
 	void BlitMask32(FSpanBuffer* Span);
+	void BlitAlpha32(FSpanBuffer* Span);
+
 	void BlitTile1516(FSpanBuffer* Span);
 	void BlitMask1516(FSpanBuffer* Span);
+	void BlitAlpha15(FSpanBuffer* Span);
+	void BlitAlpha16(FSpanBuffer* Span);
 
 	void ClearScreenFast16(_WORD* Dest, DWORD Color);
 	void ClearScreenFast32(DWORD* Dest, DWORD Color);

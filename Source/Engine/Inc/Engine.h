@@ -1,6 +1,6 @@
 /*=============================================================================
 	Engine.h: Unreal engine public header file.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
 #ifndef _INC_ENGINE
@@ -10,10 +10,8 @@
 	API.
 ----------------------------------------------------------------------------*/
 
-#ifdef ENGINE_EXPORTS
-#define ENGINE_API DLL_EXPORT
-#else
-#define ENGINE_API DLL_IMPORT
+#ifndef ENGINE_API
+	#define ENGINE_API DLL_IMPORT
 #endif
 
 /*-----------------------------------------------------------------------------
@@ -29,32 +27,40 @@
 // The local player's pawn while its move stick sets its speed, and the share of full speed the stick asks for.
 ENGINE_API extern class APawn* GMoveStickPawn;
 ENGINE_API extern FLOAT GMoveStickSpeed;
-ENGINE_API extern class FMemStack	GDynMem, GSceneMem;
-ENGINE_API extern class FGlobalMath	GMath;
+ENGINE_API extern class FMemStack	GEngineMem;
+ENGINE_API extern class FMemCache	GCache;
+
+/*-----------------------------------------------------------------------------
+	Engine compiler specific includes.
+-----------------------------------------------------------------------------*/
+
+#if __GNUG__
+	#include "UnEngineGnuG.h"
+#endif
 
 /*-----------------------------------------------------------------------------
 	Engine public includes.
 -----------------------------------------------------------------------------*/
 
-#include "UnMath.h"			// Vector math functions.
-#include "UnParams.h"		// Parameter parsing routines.
-#include "UnObj.h"			// Standard object definitions.
-#include "UnTex.h"			// Texture and palette.
-#include "UnPrim.h"			// Primitive class.
-#include "UnModel.h"		// Model class.
-#include "EngineClasses.h"	// All actor classes.
-#include "UnReach.h"		// Reach specs.
-#include "UnURL.h"			// Uniform resource locators.
-#include "UnLevel.h"		// Level object.
-#include "UnIn.h"			// Input system.
-#include "UnPlayer.h"		// Player class.
-#include "UnEngine.h"		// Unreal engine.
-#include "UnGame.h"			// Unreal game engine.
-#include "UnCamera.h"		// Viewport subsystem.
-#include "UnMesh.h"			// Mesh objects.
-#include "UnActor.h"		// Actor inlines.
-#include "UnAudio.h"		// Audio code.
-#include "UnDynBsp.h"	    // Dynamic Bsp objects.
+#include "UnObj.h"				// Standard object definitions.
+#include "UnPrim.h"				// Primitive class.
+#include "UnModel.h"			// Model class.
+#include "UnTex.h"				// Texture and palette.
+#include "EngineClasses.h"		// All actor classes.
+#include "UnReach.h"			// Reach specs.
+#include "UnURL.h"				// Uniform resource locators.
+#include "UnLevel.h"			// Level object.
+#include "UnIn.h"				// Input system.
+#include "UnPlayer.h"			// Player class.
+#include "UnEngine.h"			// Unreal engine.
+#include "UnGame.h"				// Unreal game engine.
+#include "UnCamera.h"			// Viewport subsystem.
+#include "UnMesh.h"				// Mesh objects.
+#include "UnActor.h"			// Actor inlines.
+#include "UnAudio.h"			// Audio code.
+#include "UnDynBsp.h"			// Dynamic Bsp objects.
+#include "UnScrTex.h"			// Scripted textures.
+#include "UnRenderIterator.h"	// Enhanced Actor Render Interface
 
 /*-----------------------------------------------------------------------------
 	The End.

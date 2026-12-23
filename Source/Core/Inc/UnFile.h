@@ -1,9 +1,8 @@
 /*=============================================================================
 	UnFile.h: General-purpose file utilities.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
 
-#include <stdarg.h>
 /*-----------------------------------------------------------------------------
 	Global variables.
 -----------------------------------------------------------------------------*/
@@ -16,82 +15,79 @@ CORE_API extern DWORD GCRCTable[];
 ----------------------------------------------------------------------------*/
 
 // Bitfields.
-#if __INTEL_BYTE_ORDER__
-	#define NEXT_BITFIELD(b) ((b)<<1)
-	#define FIRST_BITFIELD   (1)
+#ifndef NEXT_BITFIELD
+	#if __INTEL_BYTE_ORDER__
+		#define NEXT_BITFIELD(b) ((b)<<1)
+		#define FIRST_BITFIELD   (1)
+		#define INTEL_ORDER(x)   (x)
+	#else
+		#define NEXT_BITFIELD(b) ((b)>>1)
+		#define FIRST_BITFIELD   (0x80000000)
+		#define INTEL_ORDER(x)   (((x)>>24) + (((x)>>8)&0xff00) + (((x)<<8)&0xff0000) + ((x)<<24))
+	#endif
+#endif
+
+/*-----------------------------------------------------------------------------
+	Stats.
+-----------------------------------------------------------------------------*/
+
+#if STATS
+	#define STAT(x) x
 #else
-	#define NEXT_BITFIELD(b) ((b)>>1)
-	#define FIRST_BITFIELD   (0x80000000)
+	#define STAT(x)
 #endif
 
 /*-----------------------------------------------------------------------------
 	Global init and exit.
 -----------------------------------------------------------------------------*/
 
-CORE_API void appInit();
+CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* InMalloc, FOutputDevice* InLog, FOutputDeviceError* InError, FFeedbackContext* InWarn, FFileManager* InFileManager, FConfigCache*(*ConfigFactory)(), UBOOL RequireConfig );
+CORE_API void appPreExit();
 CORE_API void appExit();
 
 /*-----------------------------------------------------------------------------
 	Logging and critical errors.
 -----------------------------------------------------------------------------*/
 
-CORE_API void appRequestExit();
-CORE_API void appForceExit();
+CORE_API void appRequestExit( UBOOL Force );
 
-CORE_API void VARARGS appErrorf( const char* Fmt, ... );
-CORE_API void VARARGS appUnwindf( const char* Fmt, ... );
+CORE_API void VARARGS appFailAssert( const ANSICHAR* Expr, const ANSICHAR* File, INT Line );
+CORE_API void VARARGS appUnwindf( const TCHAR* Fmt, ... );
+CORE_API const TCHAR* appGetSystemErrorMessage( INT Error=0 );
+CORE_API const void appDebugMessagef( const TCHAR* Fmt, ... );
+
+#define debugf				GLog->Logf
+#define appErrorf			GError->Logf
+
+#if DO_GUARD_SLOW
+	#define debugfSlow		GLog->Logf
+	#define appErrorfSlow	GError->Logf
+#else
+	#define debugfSlow		GNull->Logf
+	#define appErrorfSlow	GNull->Logf
+#endif
 
 /*-----------------------------------------------------------------------------
 	Misc.
 -----------------------------------------------------------------------------*/
 
-CORE_API void* appGetDllHandle( const char* DllName );
+CORE_API void* appGetDllHandle( const TCHAR* DllName );
 CORE_API void appFreeDllHandle( void* DllHandle );
-CORE_API void* appGetDllExport( void* DllHandle, const char* ExportName );
-CORE_API void appLaunchURL( const char* URL, const char* Parms, char* Error256=NULL );
+CORE_API void* appGetDllExport( void* DllHandle, const TCHAR* ExportName );
+CORE_API void appLaunchURL( const TCHAR* URL, const TCHAR* Parms=NULL, FString* Error=NULL );
+CORE_API void appCreateProc( const TCHAR* URL, const TCHAR* Parms );
 CORE_API void appEnableFastMath( UBOOL Enable );
 CORE_API class FGuid appCreateGuid();
-CORE_API void appCreateTempFilename( const char* Path, char* Result256 );
-CORE_API UBOOL appMoveFile( const char* Src, const char* Dest );
-CORE_API UBOOL appCopyFile( const char* Src, const char* Dest );
+CORE_API void appCreateTempFilename( const TCHAR* Path, TCHAR* Result256 );
 CORE_API void appCleanFileCache();
-CORE_API UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out );
-CORE_API void appHandleSuspendResume( UBOOL bIsSuspending );
-
-/*-----------------------------------------------------------------------------
-	Config.
------------------------------------------------------------------------------*/
-
-CORE_API const char* ConfigFilename();
-CORE_API UBOOL GetConfigBool( const char* Section, const char* Key, UBOOL& Value, const char* FileName=NULL );
-CORE_API UBOOL GetConfigInt( const char* Section, const char* Key, INT& Value, const char* FileName=NULL );
-CORE_API UBOOL GetConfigFloat( const char* Section, const char* Key, FLOAT& Value, const char* FileName=NULL );
-CORE_API UBOOL GetConfigString( const char* Section, const char* Key, char* Value, INT Size, const char* FileName=NULL );
-CORE_API const char* GetConfigStr( const char* Section, const char* Key, const char* FileName=NULL );
-CORE_API UBOOL GetConfigSection( const char* Section, char* Value, INT Size, const char* FileName=NULL );
-CORE_API void SetConfigBool( const char* Section, const char* Key, UBOOL Value, const char* FileName=NULL );
-CORE_API void SetConfigInt( const char* Section, const char* Key, INT Value, const char* FileName=NULL );
-CORE_API void SetConfigFloat( const char* Section, const char* Key, const FLOAT Value, const char* FileName=NULL );
-CORE_API void SetConfigString( const char* Section, const char* Key, const char* Value, const char* FileName=NULL );
+CORE_API UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out );
 
 /*-----------------------------------------------------------------------------
 	Clipboard.
 -----------------------------------------------------------------------------*/
 
-CORE_API void ClipboardCopy( const char* Str );
-CORE_API void ClipboardPaste( class FString& Str );
-
-/*-----------------------------------------------------------------------------
-	Convenience macros.
------------------------------------------------------------------------------*/
-
-#define debugf GSystem->Logf
-#define warnf GSystem->Warnf
-#if DO_SLOW_GUARD
-	#define debugfSlow GSystem->Logf
-#else
-	#define debugfSlow //
-#endif
+CORE_API void appClipboardCopy( const TCHAR* Str );
+CORE_API FString appClipboardPaste();
 
 /*-----------------------------------------------------------------------------
 	Guard macros for call stack display.
@@ -103,13 +99,13 @@ CORE_API void ClipboardPaste( class FString& Str );
 // Meant to be enabled in release builds.
 //
 #if defined(_DEBUG) || !DO_GUARD
-	#define guard(func)			{static const char __FUNC_NAME__[]=#func;
+	#define guard(func)			{static const TCHAR __FUNC_NAME__[]=TEXT(#func);
 	#define unguard				}
 	#define unguardf(msg)		}
 #else
-	#define guard(func)			{static const char __FUNC_NAME__[]=#func; try{
-	#define unguard				}catch(char*Err){throw Err;}catch(...){appUnwindf("%s",__FUNC_NAME__); throw;}}
-	#define unguardf(msg)		}catch(char*Err){throw Err;}catch(...){appUnwindf("%s",__FUNC_NAME__); appUnwindf msg; throw;}}
+	#define guard(func)			{static const TCHAR __FUNC_NAME__[]=TEXT(#func); try{
+	#define unguard				}catch(TCHAR*Err){throw Err;}catch(...){appUnwindf(TEXT("%s"),__FUNC_NAME__); throw;}}
+	#define unguardf(msg)		}catch(TCHAR*Err){throw Err;}catch(...){appUnwindf(TEXT("%s"),__FUNC_NAME__); appUnwindf msg; throw;}}
 #endif
 
 //
@@ -117,8 +113,8 @@ CORE_API void ClipboardPaste( class FString& Str );
 // For showing calling stack when errors occur in performance-critical functions.
 // Meant to be disabled in release builds.
 //
-#if defined(_DEBUG) || !DO_GUARD || !DO_SLOW_GUARD
-	#define guardSlow(func)		{static const char __FUNC_NAME__[]=#func;
+#if defined(_DEBUG) || !DO_GUARD || !DO_GUARD_SLOW
+	#define guardSlow(func)		{
 	#define unguardfSlow(msg)	}
 	#define unguardSlow			}
 	#define unguardfSlow(msg)	}
@@ -131,7 +127,7 @@ CORE_API void ClipboardPaste( class FString& Str );
 //
 // For throwing string-exceptions which safely propagate through guard/unguard.
 //
-CORE_API void VARARGS appThrowf( const char* Fmt, ... );
+CORE_API void VARARGS appThrowf( const TCHAR* Fmt, ... );
 
 /*-----------------------------------------------------------------------------
 	Check macros for assertions.
@@ -141,9 +137,9 @@ CORE_API void VARARGS appThrowf( const char* Fmt, ... );
 // "check" expressions are only evaluated if enabled.
 // "verify" expressions are always evaluated, but only cause an error if enabled.
 //
-#if !CHECK_NONE
-	#define check(expr)  {if(!(expr)) appErrorf( LocalizeError("Assert","Core"), #expr, __FILE__, __LINE__ );}
-	#define verify(expr) {if(!(expr)) appErrorf( LocalizeError("Assert","Core"), #expr, __FILE__, __LINE__ );}
+#if DO_CHECK
+	#define check(expr)  {if(!(expr)) appFailAssert( #expr, __FILE__, __LINE__ );}
+	#define verify(expr) {if(!(expr)) appFailAssert( #expr, __FILE__, __LINE__ );}
 #else
 	#define check(expr)
 	#define verify(expr) expr
@@ -152,21 +148,12 @@ CORE_API void VARARGS appThrowf( const char* Fmt, ... );
 //
 // Check for development only.
 //
-#if DO_SLOW_GUARD
-	#define checkslow(expr)  {if(!(expr)) appErrorf( LocalizeError("Assert","Core"), #expr, __FILE__, __LINE__ );}
-	#define verifyslow(expr) {if(!(expr)) appErrorf( LocalizeError("Assert","Core"), #expr, __FILE__, __LINE__ );}
+#if DO_GUARD_SLOW
+	#define checkSlow(expr)  {if(!(expr)) appFailAssert( #expr, __FILE__, __LINE__ );}
+	#define verifySlow(expr) {if(!(expr)) appFailAssert( #expr, __FILE__, __LINE__ );}
 #else
-	#define checkslow(expr)
-	#define verifyslow(expr) expr
-#endif
-
-//
-// Debug macro - only active if debugging or CHECK_ALL.
-//
-#if defined(_DEBUG) || CHECK_ALL
-    #define debug(expr) {if(!(expr)) appErrorf( LocalizeError("Debug","Core"), #expr, __FILE__, __LINE__ );}
-#else
-    #define debug(expr)
+	#define checkSlow(expr)
+	#define verifySlow(expr) if(expr){}
 #endif
 
 /*-----------------------------------------------------------------------------
@@ -176,13 +163,13 @@ CORE_API void VARARGS appThrowf( const char* Fmt, ... );
 //
 // Normal timing.
 //
-#define uclock(Timer)   {Timer -= appCycles();}
-#define uunclock(Timer) {Timer += appCycles()-34;}
+#define clock(Timer)   {Timer -= appCycles();}
+#define unclock(Timer) {Timer += appCycles()-34;}
 
 //
 // Performance critical timing.
 //
-#if DO_SLOW_CLOCK
+#if DO_CLOCK_SLOW
 	#define clockSlow(Timer)   {Timer-=appCycles();}
 	#define unclockSlow(Timer) {Timer+=appCycles();}
 #else
@@ -191,47 +178,48 @@ CORE_API void VARARGS appThrowf( const char* Fmt, ... );
 #endif
 
 /*-----------------------------------------------------------------------------
+	Text format.
+-----------------------------------------------------------------------------*/
+
+CORE_API FString appFormat( FString Src, const TMultiMap<FString,FString>& Map );
+
+/*-----------------------------------------------------------------------------
 	Localization.
 -----------------------------------------------------------------------------*/
 
-CORE_API const char* Localize( const char* Section, const char* Key, const char* Package=THIS_PACKAGE, const char* LangExt=NULL );
-CORE_API const char* LocalizeError( const char* Key, const char* Package=THIS_PACKAGE, const char* LangExt=NULL );
-CORE_API const char* LocalizeProgress( const char* Key, const char* Package=THIS_PACKAGE, const char* LangExt=NULL );
-CORE_API const char* LocalizeQuery( const char* Key, const char* Package=THIS_PACKAGE, const char* LangExt=NULL );
-CORE_API const char* LocalizeGeneral( const char* Key, const char* Package=THIS_PACKAGE, const char* LangExt=NULL );
-CORE_API const char* GetLanguage();
-CORE_API void SetLanguage( const char* LanguageExt );
+CORE_API const TCHAR* Localize( const TCHAR* Section, const TCHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL, UBOOL Optional=0 );
+CORE_API const TCHAR* LocalizeError( const TCHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+CORE_API const TCHAR* LocalizeProgress( const TCHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+CORE_API const TCHAR* LocalizeQuery( const TCHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+CORE_API const TCHAR* LocalizeGeneral( const TCHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+CORE_API const TCHAR* appLocalizationStem( const TCHAR* Package );
+
+#if UNICODE
+	CORE_API const TCHAR* Localize( const ANSICHAR* Section, const ANSICHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL, UBOOL Optional=0 );
+	CORE_API const TCHAR* LocalizeError( const ANSICHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+	CORE_API const TCHAR* LocalizeProgress( const ANSICHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+	CORE_API const TCHAR* LocalizeQuery( const ANSICHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+	CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package=THIS_PACKAGE, const TCHAR* LangExt=NULL );
+#endif
 
 /*-----------------------------------------------------------------------------
 	File functions.
 -----------------------------------------------------------------------------*/
 
-CORE_API FILE* appFopen( const char* Filename, const char* Mode );
-CORE_API INT appFclose( FILE* Stream );
-CORE_API INT appFseek( FILE* Stream, INT Offset, INT Origin );
-CORE_API INT appFtell( FILE* Stream );
-CORE_API INT appFwrite( const void* Buffer, INT Size, INT Count, FILE* Stream );
-CORE_API INT appUnlink( const char* Filename );
-CORE_API INT appFread( void* Buffer, INT Size, INT Count, FILE* Stream );
-CORE_API INT appFSize( const char* Filename );
-CORE_API const char* appFExt( const char* Filename );
-CORE_API INT appMkdir( const char* Dirname );
-CORE_API char* appGetcwd( char* Buffer, INT MaxLen );
-CORE_API INT appChdir( const char* Dirname );
-CORE_API INT appFprintf( FILE* F, const char* Fmt, ... );
-CORE_API INT appFerror( FILE* F );
-
-CORE_API UBOOL appLoadFileToString( FString& Result, const char* Filename );
-CORE_API UBOOL appSaveStringToFile( const FString& Str, const char* Filename );
+// File utilities.
+CORE_API const TCHAR* appFExt( const TCHAR* Filename );
+CORE_API UBOOL appUpdateFileModTime( TCHAR* Filename );
+CORE_API FString appGetGMTRef();
 
 /*-----------------------------------------------------------------------------
 	OS functions.
 -----------------------------------------------------------------------------*/
 
-CORE_API void appSetCmdLine( INT Argc, const char** Argv );
-CORE_API const char* appCmdLine();
-CORE_API const char* appBaseDir();
-CORE_API const char* appPackage();
+CORE_API const TCHAR* appCmdLine();
+CORE_API const TCHAR* appBaseDir();
+CORE_API const TCHAR* appPackage();
+CORE_API const TCHAR* appComputerName();
+CORE_API const TCHAR* appUserName();
 
 /*-----------------------------------------------------------------------------
 	Timing functions.
@@ -246,88 +234,97 @@ CORE_API DOUBLE appSeconds();
 #endif
 
 CORE_API void appSystemTime( INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec );
+CORE_API const TCHAR* appTimestamp();
+CORE_API DOUBLE appSecondsSlow();
+CORE_API void appSleep( FLOAT Seconds );
 
 /*-----------------------------------------------------------------------------
 	Character type functions.
 -----------------------------------------------------------------------------*/
 
-inline char appToUpper( char c )
+inline TCHAR appToUpper( TCHAR c )
 {
 	return (c<'a' || c>'z') ? (c) : (c+'A'-'a');
 }
-inline char appToLower( char c )
+inline TCHAR appToLower( TCHAR c )
 {
 	return (c<'A' || c>'Z') ? (c) : (c+'a'-'A');
 }
-inline UBOOL appIsAlpha( char c )
+inline UBOOL appIsAlpha( TCHAR c )
 {
 	return (c>='a' && c<='z') || (c>='A' && c<='Z');
 }
-inline UBOOL appIsDigit( char c )
+inline UBOOL appIsDigit( TCHAR c )
 {
 	return c>='0' && c<='9';
 }
-inline UBOOL appIsAlnum( char c )
+inline UBOOL appIsAlnum( TCHAR c )
 {
 	return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9');
-}
-inline UBOOL appIsLeadNameChar( char c )
-{
-	return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c=='_');
-}
-inline UBOOL appIsNameChar( char c )
-{
-	return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || (c=='_');
 }
 
 /*-----------------------------------------------------------------------------
 	String functions.
 -----------------------------------------------------------------------------*/
 
-CORE_API char* appStrcpy( char* Dest, const char* Src );
-CORE_API INT appStrcpy( const char* String );
-CORE_API INT appStrlen( const char* String );
-CORE_API char* appStrstr( const char* String, const char* Find );
-CORE_API char* appStrstrFs( const char* String, const char* Find );
-CORE_API char* appStrchr( const char* String, int c );
-CORE_API char* appStrcat( char* Dest, const char* Src );
-CORE_API INT appStrcmp( const char* String1, const char* String2 );
-CORE_API INT appStricmp( const char* String1, const char* String2 );
-CORE_API INT appStrncmp( const char* String1, const char* String2, INT Num );
+CORE_API const ANSICHAR* appToAnsi( const TCHAR* Str );
+CORE_API const UNICHAR* appToUnicode( const TCHAR* Str );
+CORE_API const TCHAR* appFromAnsi( const ANSICHAR* Str );
+CORE_API const TCHAR* appFromUnicode( const UNICHAR* Str );
+CORE_API UBOOL appIsPureAnsi( const TCHAR* Str );
 
-CORE_API void* appLargeMemset( void* Dest, int C, INT Count );
-CORE_API void* appLargeMemcpy( void* Dest, const void* Src, INT Count );
-CORE_API void* appMemmove( void* Dest, const void* Src, INT Count );
-CORE_API void  appMemset( void* Dest, int C, INT Count );
-CORE_API void* appMemcpy( void* Dest, const void* Src, INT Count );
+CORE_API TCHAR* appStrcpy( TCHAR* Dest, const TCHAR* Src );
+CORE_API INT appStrcpy( const TCHAR* String );
+CORE_API INT appStrlen( const TCHAR* String );
+CORE_API TCHAR* appStrstr( const TCHAR* String, const TCHAR* Find );
+CORE_API char* appStrstrFs( const TCHAR* String, const TCHAR* Find );
+CORE_API TCHAR* appStrchr( const TCHAR* String, INT c );
+CORE_API TCHAR* appStrcat( TCHAR* Dest, const TCHAR* Src );
+CORE_API INT appStrcmp( const TCHAR* String1, const TCHAR* String2 );
+CORE_API INT appStricmp( const TCHAR* String1, const TCHAR* String2 );
+CORE_API INT appStrncmp( const TCHAR* String1, const TCHAR* String2, INT Count );
+CORE_API TCHAR* appStaticString1024();
+CORE_API ANSICHAR* appAnsiStaticString1024();
 
-CORE_API INT   appMemcmp( const void* Buf1, const void* Buf2, INT Count );
-CORE_API const char* appSpc( int Num );
-CORE_API char* appStrncpy( char* Dest, const char* Src, int Max);
-CORE_API char* appStrncat( char* Dest, const char* Src, int Max);
-CORE_API char* appStrupr( char* String );
-CORE_API const char* appStrfind(const char* Str, const char* Find);
-CORE_API UBOOL appMemIsZero( const void* V, int Count );
-CORE_API DWORD appMemCrc( const unsigned char* Data, int Length );
-CORE_API INT appAtoi( const char* Str );
-CORE_API FLOAT appAtof( const char* Str );
-CORE_API INT appStrtoi( const char* Start, char** End, INT Base );
-CORE_API void appQsort( void* Base, INT num, INT width, int(CDECL *compare)(const void* A, const void* B ) );
-CORE_API INT appStrnicmp( const char* A, const char* B, INT Count );
-CORE_API INT appSprintf( char* Dest, const char* Fmt, ... );
-CORE_API INT appGetVarArgs( char* Dest,const char*Fmt, va_list va);
-CORE_API void appMemswap( void* Ptr1, void* Ptr2, DWORD Size );
+CORE_API const TCHAR* appSpc( INT Num );
+CORE_API TCHAR* appStrncpy( TCHAR* Dest, const TCHAR* Src, INT Max);
+CORE_API TCHAR* appStrncat( TCHAR* Dest, const TCHAR* Src, INT Max);
+CORE_API TCHAR* appStrupr( TCHAR* String );
+CORE_API const TCHAR* appStrfind(const TCHAR* Str, const TCHAR* Find);
+CORE_API DWORD appStrCrc( const TCHAR* Data );
+CORE_API DWORD appStrCrcCaps( const TCHAR* Data );
+CORE_API INT appAtoi( const TCHAR* Str );
+CORE_API FLOAT appAtof( const TCHAR* Str );
+CORE_API INT appStrtoi( const TCHAR* Start, TCHAR** End, INT Base );
+CORE_API INT appStrnicmp( const TCHAR* A, const TCHAR* B, INT Count );
+CORE_API INT appSprintf( TCHAR* Dest, const TCHAR* Fmt, ... );
+
+#if _MSC_VER
+	CORE_API INT appGetVarArgs( TCHAR* Dest, INT Count, const TCHAR*& Fmt );
+#else
+	#include <stdio.h>
+	#include <stdarg.h>
+#endif
+
+typedef INT QSORT_RETURN;
+typedef QSORT_RETURN(CDECL* QSORT_COMPARE)( const void* A, const void* B );
+CORE_API void appQsort( void* Base, INT Num, INT Width, QSORT_COMPARE Compare );
 
 //
 // Case insensitive string hash function.
 //
-inline DWORD appStrihash( const char *Data )
+inline DWORD appStrihash( const TCHAR* Data )
 {
-	DWORD Hash = 0;
+	DWORD Hash=0;
 	while( *Data )
 	{
-		const BYTE B = appToUpper(*Data++);
-		Hash = ((Hash >> 8) & 0x00FFFFFF) ^ GCRCTable[(Hash ^ B) & 0x000000FF];
+		TCHAR Ch = appToUpper(*Data++);
+		BYTE  B  = Ch;
+		Hash     = ((Hash >> 8) & 0x00FFFFFF) ^ GCRCTable[(Hash ^ B) & 0x000000FF];
+#if UNICODE
+		B        = Ch>>8;
+		Hash     = ((Hash >> 8) & 0x00FFFFFF) ^ GCRCTable[(Hash ^ B) & 0x000000FF];
+#endif
 	}
 	return Hash;
 }
@@ -336,31 +333,37 @@ inline DWORD appStrihash( const char *Data )
 	Parsing functions.
 -----------------------------------------------------------------------------*/
 
-CORE_API UBOOL ParseCommand( const char** Stream, const char* Match );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, class FName& Name );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, DWORD& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, class FGuid& Guid );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, char* Value, INT MaxLen );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, BYTE& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, CHAR& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, _WORD& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, SWORD& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, FLOAT& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, INT& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, QWORD& Value );
-CORE_API UBOOL Parse( const char* Stream, const char* Match, SQWORD& Value );
-CORE_API UBOOL ParseUBOOL( const char* Stream, const char* Match, UBOOL& OnOff );
-CORE_API UBOOL ParseObject( const char* Stream, const char* Match, class UClass* Type, class UObject*& DestRes, class UObject* InParent );
-CORE_API UBOOL ParseLine( const char** Stream, char* Result, INT MaxLen, UBOOL Exact=0 );
-// Is this command-line token a global option (`Key=Value`, e.g. `CPUSPEED=3000`) rather than the map/URL to
-// browse? A URL spells its options after a '?' (`DM-Deck?Game=X`), which tells the two apart.
-CORE_API UBOOL appIsGlobalOptionToken( const char* Token );
-// Apply every `-ini:<File>:[<Section>]:<Key>=<Value>` token on the command line to the config cache.
-// Call once, after the cache is initialised.
+CORE_API UBOOL ParseCommand( const TCHAR** Stream, const TCHAR* Match );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, class FName& Name );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, DWORD& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, class FGuid& Guid );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, TCHAR* Value, INT MaxLen );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, BYTE& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, SBYTE& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, _WORD& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, SWORD& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, FLOAT& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, INT& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, FString& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, QWORD& Value );
+CORE_API UBOOL Parse( const TCHAR* Stream, const TCHAR* Match, SQWORD& Value );
+CORE_API UBOOL ParseUBOOL( const TCHAR* Stream, const TCHAR* Match, UBOOL& OnOff );
+CORE_API UBOOL ParseObject( const TCHAR* Stream, const TCHAR* Match, class UClass* Type, class UObject*& DestRes, class UObject* InParent );
+CORE_API UBOOL ParseLine( const TCHAR** Stream, TCHAR* Result, INT MaxLen, UBOOL Exact=0 );
+CORE_API UBOOL ParseLine( const TCHAR** Stream, FString& Resultd, UBOOL Exact=0 );
+// Is this command-line token a global option (`Key=Value`) rather than a URL? The startup code takes the
+// first token as the map/URL unless it starts with '-'; a `Key=Value` token is an option wherever it sits,
+// while a URL spells its options after a '?' (`DM-Deck16][?Game=X`).
+CORE_API UBOOL appIsGlobalOptionToken( const TCHAR* Token );
+// Apply every `-ini:<File>:[<Section>]:<Key>=<Value>` token on the command line (the launcher sets the
+// player name, the frame cap and the rest this way). `User` / `System` are the config cache's generic file
+// names, translated by FConfigCacheIni::Find. Call once, right after GConfig->Init.
 CORE_API void appApplyIniOverrides();
-CORE_API UBOOL ParseToken( const char*& Str, char* Result, INT MaxLen, UBOOL UseEscape );
-CORE_API void ParseNext( const char** Stream );
-CORE_API UBOOL ParseParam( const char* Stream, const char* Param );
+CORE_API UBOOL ParseToken( const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL UseEscape );
+CORE_API UBOOL ParseToken( const TCHAR*& Str, FString& Arg, UBOOL UseEscape );
+CORE_API FString ParseToken( const TCHAR*& Str, UBOOL UseEscape );
+CORE_API void ParseNext( const TCHAR** Stream );
+CORE_API UBOOL ParseParam( const TCHAR* Stream, const TCHAR* Param );
 
 /*-----------------------------------------------------------------------------
 	Math functions.
@@ -373,254 +376,142 @@ CORE_API DOUBLE appSin( DOUBLE Value );
 CORE_API DOUBLE appCos( DOUBLE Value );
 CORE_API DOUBLE appTan( DOUBLE Value );
 CORE_API DOUBLE appAtan( DOUBLE Value );
-CORE_API DOUBLE appAtan2( DOUBLE Y, FLOAT X );
+CORE_API DOUBLE appAtan2( DOUBLE Y, DOUBLE X );
 CORE_API DOUBLE appSqrt( DOUBLE Value );
 CORE_API DOUBLE appPow( DOUBLE A, DOUBLE B );
 CORE_API UBOOL appIsNan( DOUBLE Value );
 CORE_API INT appRand();
 CORE_API FLOAT appFrand();
+
+#if !DEFINED_appRound
 CORE_API INT appRound( FLOAT Value );
+#endif
+
+#if !DEFINED_appFloor
 CORE_API INT appFloor( FLOAT Value );
+#endif
+
+#if !DEFINED_appCeil
 CORE_API INT appCeil( FLOAT Value );
+#endif
+
+/*-----------------------------------------------------------------------------
+	Array functions.
+-----------------------------------------------------------------------------*/
+
+// Core functions depending on TArray and FString.
+CORE_API UBOOL appLoadFileToArray( TArray<BYTE>& Result, const TCHAR* Filename, FFileManager* FileManager=GFileManager );
+CORE_API UBOOL appLoadFileToString( FString& Result, const TCHAR* Filename, FFileManager* FileManager=GFileManager );
+CORE_API UBOOL appSaveArrayToFile( const TArray<BYTE>& Array, const TCHAR* Filename, FFileManager* FileManager=GFileManager );
+CORE_API UBOOL appSaveStringToFile( const FString& String, const TCHAR* Filename, FFileManager* FileManager=GFileManager );
 
 /*-----------------------------------------------------------------------------
 	Memory functions.
 -----------------------------------------------------------------------------*/
 
+CORE_API INT appMemcmp( const void* Buf1, const void* Buf2, INT Count );
+CORE_API UBOOL appMemIsZero( const void* V, int Count );
+CORE_API DWORD appMemCrc( const void* Data, INT Length, DWORD CRC=0 );
+CORE_API void appMemswap( void* Ptr1, void* Ptr2, DWORD Size );
+CORE_API void appMemzero( void* Dest, INT Count );
+#ifdef PLATFORM_DREAMCAST
+#define appMemmove memmove
+#define appMemset memset
+#define appMemcpy memcpy
+#else
+CORE_API void* appMemmove( void* Dest, const void* Src, INT Count );
+CORE_API void appMemset( void* Dest, INT C, INT Count );
+CORE_API void appMemcpy( void* Dest, const void* Src, INT Count );
+#endif
 //
-// C style memory allocation.
+// C style memory allocation stubs.
 //
-CORE_API void* appMalloc( INT Count, const char* Tag );
-CORE_API void appFree( void* Original );
-CORE_API void* appRealloc( void* Original, INT Count, const char* Tag );
-CORE_API void appDumpAllocs( class FOutputDevice* Out );
+#define appMalloc     GMalloc->Malloc
+#define appFree       GMalloc->Free
+#define appRealloc    GMalloc->Realloc
 
 //
 // C++ style memory allocation.
 //
-// UE_REPLACEMENT_ALLOC: `operator new(size_t)` and `operator delete(void*)` are the replaceable global forms.
-// Declared inline, they are emitted out of line as weak symbols wherever the compiler does not inline them
-// (at -O0, everywhere), and the linker then makes one of those the program-wide operator new. Forced inline,
-// they never are: engine code allocates through appMalloc at every optimisation level, while system code keeps
-// libc++'s operator new. That matters for code that allocates before appInit, while GMalloc is still the
-// pre-init allocator that returns NULL (on the web, WasmFS's static initialiser). The placement form
-// `operator new(size_t, const char*)` is not a replacement and stays a plain inline.
+// The first parameter of a replacement global operator new is size_t (unsigned long on wasm32).
 //
-#ifdef _MSC_VER
-#define UE_REPLACEMENT_ALLOC __forceinline
-#else
-#define UE_REPLACEMENT_ALLOC inline __attribute__((always_inline))
-#endif
-inline void* operator new( size_t Size, const char* Tag )
+// UE_REPLACEMENT_ALLOC: the four no-extra-argument forms below are the replaceable global ones. An inline
+// one the compiler does not inline is emitted out of line as a weak symbol, and wasm-ld would then resolve
+// the program-wide operator new to it, so Emscripten's WasmFS static initializer would allocate through
+// GMalloc before appInit (NULL). Forced inline, engine allocations go to appMalloc and system allocations
+// to libc++ at every optimisation level. The Tag-taking placement forms are not replacement functions.
+#define UE_REPLACEMENT_ALLOC __attribute__((always_inline))
+inline void* operator new( size_t Size, const TCHAR* Tag )
 {
-	guard( "operator new" );
+	guardSlow(new);
 	return appMalloc( Size, Tag );
-	unguard;
+	unguardSlow;
 }
-UE_REPLACEMENT_ALLOC void* operator new(size_t Size )
+UE_REPLACEMENT_ALLOC inline void* operator new( size_t Size )
 {
-	guard( "operator new" );
-	return appMalloc( Size, "new" );
-	unguard;
+	guardSlow(new);
+	return appMalloc( Size, TEXT("new") );
+	unguardSlow;
 }
-UE_REPLACEMENT_ALLOC void operator delete( void* Ptr )
+UE_REPLACEMENT_ALLOC inline void operator delete( void* Ptr )
 {
-	guard( "operator delete" );
+	guardSlow(delete);
 	appFree( Ptr );
-	unguard;
+	unguardSlow;
 }
 
+#if PLATFORM_NEEDS_ARRAY_NEW
+inline void* operator new[]( size_t Size, const TCHAR* Tag )
+{
+	guardSlow(new);
+	return appMalloc( Size, Tag );
+	unguardSlow;
+}
+UE_REPLACEMENT_ALLOC inline void* operator new[]( size_t Size )
+{
+	guardSlow(new);
+	return appMalloc( Size, TEXT("new") );
+	unguardSlow;
+}
+UE_REPLACEMENT_ALLOC inline void operator delete[]( void* Ptr )
+{
+	guardSlow(delete);
+	appFree( Ptr );
+	unguardSlow;
+}
+#endif
+
 /*-----------------------------------------------------------------------------
-	Fast inline memory copy/fill functions.
+	Math.
 -----------------------------------------------------------------------------*/
 
-/*
-
-//
-// MemSet - fast inline for small tasks, jumps back to big one for larger tasks.
-//
-inline void* appMemset( void* Dest, int C, INT Count )
-{
-	if (Count < 96) //#debug !!!
-	{
-		__asm
-		{
-			mov		ecx,Count
-			mov		ebx,C
-			mov		edi,[Dest]
-			and     ebx,0xff
-			shr     ecx,2
-			jz      Wrapup
-			// At least 4 copies to be made.
-			mov     eax,ebx
-			shl     ebx,8
-			mov     edx,eax
-			add     eax,ebx  //		 8:8
-			add     edx,ebx  //		 8:8
-			shl     eax,16   //  8:8:0:0
-			add     eax,edx
-		    // Copy up to 24 dwords.
-			rep     stosd
-		   WrapUp:
-			mov     ecx,Count
-			mov     ebx,C  
-			and  	ecx,3
-			jz		MemSetDone
-
-			mov		byte ptr [edi],bl
-			dec		ecx
-			jz		MemSetDone
-
-			mov		byte ptr [edi+1],bl
-			dec		ecx
-			jz		MemSetDone
-
-			mov     byte ptr [edi+2],bl
-		   MemSetDone:
-		}
-		return Dest;
-	}
-	else return appLargeMemset(Dest,C,Count);
-}
-
-inline void* appMemcpy( void* Dest, const void* Src, INT Count )
-{
-	if (Count < 96) 
-	{
-		__asm
-		{
-			mov     esi,[Src]
-			mov		ecx,[Count]
-			mov		edi,[Dest]
-			shr     ecx,2
-			// jz      Wrapup
-		    // Copy up to 24 dwords.
-			rep     movsd
-
-		    // WrapUp:
-			mov     ecx,[Count]
-			and  	ecx,3
-			jz		MemcpyDone
-
-			mov     bl,byte ptr [esi]
-			dec		ecx
-			mov		byte ptr [edi],bl
-			jz		MemcpyDone
-
-			mov     bl,byte ptr [esi+1]
-			dec		ecx
-			mov		byte ptr [edi+1],bl
-			jz		MemcpyDone
-
-			mov     bl,byte ptr [esi+2]
-			mov     byte ptr [edi+2],bl
-
-		   MemcpyDone:
-		}
-		return Dest;
-	}
-	else return appLargeMemcpy(Dest,Src,Count);
-}
-*/
+CORE_API BYTE appCeilLogTwo( DWORD Arg );
 
 /*-----------------------------------------------------------------------------
-	Sorting functions.
+	MD5 functions.
 -----------------------------------------------------------------------------*/
 
 //
-// Quicksort an array of items.  Implemented as a template so that the compare
-// function may be inlined.
+// MD5 Context.
 //
-template<class T> inline void appSort( T* Array, INT Num, INT SortCutoff=8 )
+struct FMD5Context
 {
-	guard(appSort);
-    if( Num < 2 )
-        return;
+	DWORD state[4];
+	DWORD count[2];
+	BYTE buffer[64];
+};
 
-	// Simulated stack.
-	T* FirstStack[32];
-	T* LastStack[32];
-    INT StackIndex = 0;
-
-	// Pointers to first and last.
-    T* First = Array;
-    T* Last = Array + Num - 1;
-
-Resort:
-    INT Size = Last - First + 1;
-	if( Size <= SortCutoff )
-	{
-		// Bubble-sort small arrays.
-		T* NewLast = Last;
-		while( NewLast > First )
-		{
-			T* Max = First;
-			for( T* P=First+1; P<=NewLast; P++ )
-			{
-				if( Compare(*P, *Max) > 0 )
-					Max = P;
-			}
-			Exchange( *Max, *NewLast );
-			NewLast--;
-		}
-	}
-    else
-	{
-        T* Middle = First + (Size / 2);
-        Exchange( *Middle, *First );
-        T* FirstPtr = First;
-        T* LastPtr = Last + 1;
-        for( ; ; )
-		{
-            do FirstPtr++; while( FirstPtr <= Last && Compare(*FirstPtr, *First) <= 0 );
-            do LastPtr--; while( LastPtr > First && Compare(*LastPtr, *First) >= 0 );
-            if( LastPtr < FirstPtr )
-                break;
-            Exchange( *FirstPtr, *LastPtr );
-        }
-        Exchange( *First, *LastPtr );
-        if( LastPtr-1-First >= Last-FirstPtr )
-		{
-            if( First + 1 < LastPtr )
-			{
-				// Sort larger subset later.
-                FirstStack[StackIndex] = First;
-                LastStack[StackIndex] = LastPtr - 1;
-                StackIndex++;
-            }
-            if( FirstPtr < Last )
-			{
-				// Sort smaller subset now.
-                First = FirstPtr;
-                goto Resort;
-            }
-        }
-        else
-		{
-            if( FirstPtr < Last )
-			{
-				// Sort larger subset later.
-                FirstStack[StackIndex] = FirstPtr;
-                LastStack[StackIndex] = Last;
-                StackIndex++;
-            }
-            if( First + 1 < LastPtr )
-			{
-				// Sort smaller subset now.
-                Last = LastPtr - 1;
-                goto Resort;
-            }
-        }
-    }
-    if( --StackIndex >= 0 )
-	{
-		// Sort array on stack.
-        First = FirstStack[StackIndex];
-        Last = LastStack[StackIndex];
-        goto Resort;
-    }
-	unguard;
-}
+//
+// MD5 functions.
+//!!it would be cool if these were implemented as subclasses of
+// FArchive.
+//
+CORE_API void appMD5Init( FMD5Context* context );
+CORE_API void appMD5Update( FMD5Context* context, BYTE* input, INT inputLen );
+CORE_API void appMD5Final( BYTE* digest, FMD5Context* context );
+CORE_API void appMD5Transform( DWORD* state, BYTE* block );
+CORE_API void appMD5Encode( BYTE* output, DWORD* input, INT len );
+CORE_API void appMD5Decode( DWORD* output, BYTE* input, INT len );
 
 /*-----------------------------------------------------------------------------
 	The End.

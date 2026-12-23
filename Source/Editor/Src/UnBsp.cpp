@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnBsp.cpp: Unreal engine Bsp-related functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -108,14 +108,14 @@ UModel		*GModel;		// Level map Model we're adding to.
 // Add a new point to the model (preventing duplicates) and return its
 // index.
 //
-INT AddThing( UVectors* Vectors, FVector& V, FLOAT Thresh, int Check )
+INT AddThing( TArray<FVector>& Vectors, FVector& V, FLOAT Thresh, int Check )
 {
 	if( Check )
 	{
 		// See if this is very close to an existing point/vector.		
-		for( INT i=0; i<Vectors->Num(); i++ )
+		for( INT i=0; i<Vectors.Num(); i++ )
 		{
-			const FVector &TableVect = Vectors->Element(i);
+			const FVector &TableVect = Vectors(i);
 			FLOAT Temp=(V.X - TableVect.X);
 			if( (Temp > -Thresh) && (Temp < Thresh) )
 			{
@@ -132,11 +132,7 @@ INT AddThing( UVectors* Vectors, FVector& V, FLOAT Thresh, int Check )
 			}
 		}
 	}
-
-	// Add new vector.
-	int Index = Vectors->Add();
-	Vectors->Element(Index) = V;
-	return Index;
+	return Vectors.AddItem( V );
 }
 
 //
@@ -207,13 +203,14 @@ INT UEditorEngine::bspAddNode
 	{
 		// Make sure coplanars are added at the end of the coplanar list so that 
 		// we don't insert NF_IsNew nodes with non NF_IsNew coplanar children.
-		while( Model->Nodes->Element(iParent).iPlane != INDEX_NONE )
-			iParent = Model->Nodes->Element(iParent).iPlane;
+		while( Model->Nodes(iParent).iPlane != INDEX_NONE )
+			iParent = Model->Nodes(iParent).iPlane;
 	}
 	FBspSurf* Surf = NULL;
-	if( EdPoly->iLink == Model->Surfs->Num() )
+	if( EdPoly->iLink == Model->Surfs.Num() )
 	{
-		Surf = &Model->Surfs->Element(Model->Surfs->Add());
+		INT NewIndex = Model->Surfs.AddZeroed();
+		Surf = &Model->Surfs(NewIndex);
 
 		// This node has a new polygon being added by bspBrushCSG; must set its properties here.
 		Surf->pBase     	= bspAddPoint  (Model,&EdPoly->Base,1);
@@ -233,8 +230,8 @@ INT UEditorEngine::bspAddNode
 	else
 	{
 		check(EdPoly->iLink!=INDEX_NONE);
-		check(EdPoly->iLink<Model->Surfs->Num());
-		Surf = &Model->Surfs->Element(EdPoly->iLink);
+		check(EdPoly->iLink<Model->Surfs.Num());
+		Surf = &Model->Surfs(EdPoly->iLink);
 	}
 
 	// Set NodeFlags.
@@ -265,7 +262,7 @@ INT UEditorEngine::bspAddNode
 			(EdPoly->NumVertices + 1 - FBspNode::MAX_NODE_VERTICES) * sizeof (FVector)
 		);
 		INT iNode = bspAddNode( Model, iParent, NodePlace, NodeFlags, EdPoly1 ); // Add this poly first.
-		INT iTemp = bspAddNode( Model, iNode,   NODE_Plane, NodeFlags, EdPoly2 ); // Then add other (may be bigger).
+		bspAddNode( Model, iNode,   NODE_Plane, NodeFlags, EdPoly2 ); // Then add other (may be bigger).
 
 		Mark.Pop();
 		return iNode; // Return coplanar "parent" node (not coplanar child)
@@ -274,14 +271,14 @@ INT UEditorEngine::bspAddNode
 	{
 		// Add node.
 		if( NodePlace!=NODE_Root )
-			Model->Nodes->ModifyItem( iParent );
-		INT iNode			 = Model->Nodes->Add();
-		FBspNode& Node       = Model->Nodes->Element(iNode);
+			Model->Nodes.ModifyItem( iParent );
+		INT iNode			 = Model->Nodes.Add();
+		FBspNode& Node       = Model->Nodes(iNode);
 
 		// Tell transaction tracking system that parent is about to be modified.
 		FBspNode* Parent=NULL;
 		if( NodePlace!=NODE_Root )
-			Parent = &Model->Nodes->Element(iParent);
+			Parent = &Model->Nodes(iParent);
 
 		// Set node properties.
 		Node.iSurf       	 = EdPoly->iLink;
@@ -290,7 +287,7 @@ INT UEditorEngine::bspAddNode
 		Node.iCollisionBound = INDEX_NONE;
 		Node.ZoneMask		 = Parent ? Parent->ZoneMask : ~(QWORD)0;
 		Node.Plane           = FPlane( EdPoly->Base, EdPoly->Normal );
-		Node.iVertPool       = Model->Verts->Add(EdPoly->NumVertices);
+		Node.iVertPool       = Model->Verts.Add(EdPoly->NumVertices);
 		Node.iFront		     = INDEX_NONE;
 		Node.iBack		     = INDEX_NONE;
 		Node.iPlane		     = INDEX_NONE;
@@ -331,7 +328,7 @@ INT UEditorEngine::bspAddNode
 		// called with the Bsp in a clean state.
 		BYTE n           = EdPoly->NumVertices;
 		Node.NumVertices = 0;
-		FVert* VertPool	 = &Model->Verts->Element(Node.iVertPool);
+		FVert* VertPool	 = &Model->Verts( Node.iVertPool );
 		for( BYTE i=0; i<n; i++ )
 		{
 			int pVertex = bspAddPoint(Model,&EdPoly->Vertex[i],0);
@@ -349,7 +346,7 @@ INT UEditorEngine::bspAddNode
 		if( Node.NumVertices < 3 )
 		{
 			GErrors++;
-			debugf( NAME_Warning, "bspAddNode: Infinitesimal polygon %i (%i)", Node.NumVertices, n );
+			debugf( NAME_Warning, TEXT("bspAddNode: Infinitesimal polygon %i (%i)"), Node.NumVertices, n );
 			Node.NumVertices = 0;
 		}
 		return iNode;
@@ -408,7 +405,13 @@ FPoly *FindBestSplit
 		{
 			Index++;
 			Poly = PolyList[Index];
+#if 1 //LEGEND
+		} while( Index<(i+Inc) && Index<NumPolys 
+			&& ( (Poly->PolyFlags & PF_AddLast) && !(Poly->PolyFlags & PF_Portal) )
+			&& !AllSemiSolids );
+#else
 		} while( Index<(i+Inc) && Index<NumPolys && (Poly->PolyFlags & PF_AddLast) && !AllSemiSolids );
+#endif
 		if( Index>=i+Inc || Index>=NumPolys )
 			continue;
 
@@ -431,14 +434,28 @@ FPoly *FindBestSplit
 
 				case SP_Split:
 					// Disfavor splitting polys that are zone portals.
+#if 1 //LEGEND
+					if( !(OtherPoly->PolyFlags & PF_Portal) )
+#else
 					if( !(Poly->PolyFlags & PF_Portal) )
+#endif
 						Splits++;
 					else
 						Splits += 16;
 					break;
 			}
 		}
+#if 1 //LEGEND
+		// Score optimization: minimize cuts vs. balance tree (as specified in BSP Rebuilder dialog)
+		Score = ( 100.0 - float(Balance) ) * Splits + float(Balance) * Abs( Front - Back );
+		if( Poly->PolyFlags & PF_Portal )
+		{
+			Score -= ( 100.0 - float(Balance) ) * Splits; // ignore the split polys -- portals should be selected for cut!
+		}
+		//debugf( "  %4d: Score = %f (Front = %4d, Back = %4d, Splits = %4d, Flags = %08X)", Index, Score, Front, Back, Splits, Poly->PolyFlags ); //LEC
+#else
 		Score = Balance * Abs(Front-Back) + (100-Balance)*Splits;
+#endif
 		if( Score<BestScore || !Best )
 		{
 			Best      = Poly;
@@ -481,7 +498,7 @@ void SplitPolyList
 
 	// Add the splitter poly to the Bsp with either a new BspSurf or an existing one.
 	if( RebuildSimplePolys )
-		SplitPoly->iLink = Model->Surfs->Num();
+		SplitPoly->iLink = Model->Surfs.Num();
 
 	INT iOurNode	 = GEditor->bspAddNode(Model,iParent,NodePlace,0,SplitPoly);
 	INT iPlaneNode = iOurNode;
@@ -505,7 +522,7 @@ void SplitPolyList
 		{
 			case SP_Coplanar:
 	            if( RebuildSimplePolys )
-					EdPoly->iLink = Model->Surfs->Num()-1;
+					EdPoly->iLink = Model->Surfs.Num()-1;
 				iPlaneNode = GEditor->bspAddNode( Model, iPlaneNode, NODE_Plane, 0, EdPoly );
 				break;
 			
@@ -570,7 +587,7 @@ void UEditorEngine::bspBuild
 )
 {
 	guard(UEditorEngine::bspBuild);
-	INT OriginalPolys = Model->Polys->Num();
+	INT OriginalPolys = Model->Polys->Element.Num();
 
 	// Empty the model's tables.
 	if( RebuildSimplePolys==1 )
@@ -581,8 +598,8 @@ void UEditorEngine::bspBuild
 	else if( RebuildSimplePolys==0 )
 	{
 		// Empty node vertices.
-		for( INT i=0; i<Model->Nodes->Num(); i++ )
-			Model->Nodes->Element(i).NumVertices = 0;
+		for( INT i=0; i<Model->Nodes.Num(); i++ )
+			Model->Nodes(i).NumVertices = 0;
 
 		// Refresh the Bsp.
 		bspRefresh(Model,1);
@@ -590,14 +607,14 @@ void UEditorEngine::bspBuild
 		// Empty nodes.
 		Model->EmptyModel( 0, 0 );
 	}
-	if( Model->Polys->Num() )
+	if( Model->Polys->Element.Num() )
 	{
 		// Allocate polygon pool.
 		FMemMark Mark(GMem);
-		FPoly** PolyList = new( GMem, Model->Polys->Num() )FPoly*;
+		FPoly** PolyList = new( GMem, Model->Polys->Element.Num() )FPoly*;
 
 		// Add all FPolys to active list.
-		for( int i=0; i<Model->Polys->Num(); i++ )
+		for( int i=0; i<Model->Polys->Element.Num(); i++ )
 			if( Model->Polys->Element(i).NumVertices )
 				PolyList[i] = &Model->Polys->Element(i);
 
@@ -607,7 +624,7 @@ void UEditorEngine::bspBuild
 			Model,
 			INDEX_NONE,
 			NODE_Root,
-			Model->Polys->Num(),
+			Model->Polys->Element.Num(),
 			PolyList,
 			Opt,
 			Balance,
@@ -625,7 +642,7 @@ void UEditorEngine::bspBuild
 		}
 		Mark.Pop();
 	}
-	debugf( NAME_Log, "bspBuild built %i convex polys into %i nodes", OriginalPolys, Model->Nodes->Num() );
+	debugf( NAME_Log, TEXT("bspBuild built %i convex polys into %i nodes"), OriginalPolys, Model->Nodes.Num() );
 	unguard;
 }
 
@@ -646,26 +663,32 @@ void UEditorEngine::bspValidateBrush
 )
 {
 	guard(UEditorEngine::bspValidateBrush);
+	INT i;
 	Brush->Modify();
 	if( ForceValidate || !Brush->Linked )
 	{
 		Brush->Linked = 1;
-		for( INT i=0; i<Brush->Polys->Num(); i++ )
+		for( INT i=0; i<Brush->Polys->Element.Num(); i++ )
 		{
 			Brush->Polys->Element(i).iLink = i;
 		}
 		INT n=0;
-		for( INT i=0; i<Brush->Polys->Num(); i++ )
+		for( i=0; i<Brush->Polys->Element.Num(); i++ )
 		{
 			FPoly* EdPoly = &Brush->Polys->Element(i);
 			if( EdPoly->iLink==i )
 			{
-				for( INT j=i+1; j<Brush->Polys->Num(); j++ )
+				for( INT j=i+1; j<Brush->Polys->Element.Num(); j++ )
 				{
 					FPoly* OtherPoly = &Brush->Polys->Element(j);
 					if
 					(	OtherPoly->iLink == j
 					&&	OtherPoly->Texture == EdPoly->Texture
+#if LEGEND
+					&&	OtherPoly->TextureU == EdPoly->TextureU
+					&&	OtherPoly->TextureV == EdPoly->TextureV
+					&&	OtherPoly->PolyFlags == EdPoly->PolyFlags
+#endif
 					&&	(OtherPoly->Normal | EdPoly->Normal)>0.9999 )
 					{
 						FLOAT Dist = FPointPlaneDist( OtherPoly->Base, EdPoly->Base, EdPoly->Normal );
@@ -678,7 +701,7 @@ void UEditorEngine::bspValidateBrush
 				}
 			}
 		}
-		debugf( NAME_Log, "BspValidateBrush linked %i of %i polys", n, Brush->Polys->Num() );
+		debugf( NAME_Log, TEXT("BspValidateBrush linked %i of %i polys"), n, Brush->Polys->Element.Num() );
 	}
 
 	// Build bounds.
@@ -697,6 +720,7 @@ void UEditorEngine::bspValidateBrush
 int TryToMerge( FPoly *Poly1, FPoly *Poly2 )
 {
 	guard(TryToMerge);
+	INT i;
 
 	// Vertex count reasonable?
 	if( Poly1->NumVertices+Poly2->NumVertices > FPoly::MAX_VERTICES )
@@ -744,7 +768,7 @@ int TryToMerge( FPoly *Poly1, FPoly *Poly2 )
 			Vertex=0;
 	}
 	Vertex = End2;
-	for( INT i=0; i<(Poly2->NumVertices-2); i++ )
+	for( i=0; i<(Poly2->NumVertices-2); i++ )
 	{
 		if( ++Vertex >= Poly2->NumVertices )
 			Vertex=0;
@@ -801,11 +825,11 @@ void MergeCoplanars( UModel* Model, INT* PolyList, INT PolyCount )
 //
 void MakeEdPolys( UModel* Model, INT iNode )
 {
-	FBspNode* Node = &Model->Nodes->Element(iNode);
+	FBspNode* Node = &Model->Nodes(iNode);
 
 	FPoly Temp;
 	if( GEditor->bspNodeToFPoly(Model,iNode,&Temp) >= 3 )
-		Model->Polys->AddItem(Temp);
+		new(Model->Polys->Element)FPoly(Temp);
 
 	if( Node->iFront!=INDEX_NONE ) MakeEdPolys( Model, Node->iFront );
 	if( Node->iBack !=INDEX_NONE ) MakeEdPolys( Model, Node->iBack  );
@@ -819,11 +843,11 @@ void UEditorEngine::bspBuildFPolys( UModel* Model, UBOOL SurfLinks, INT iNode )
 {
 	guard(UEditorEngine::bspBuildFPolys);
 
-	Model->Polys->Empty();
-	if( Model->Nodes->Num() )
+	Model->Polys->Element.Empty();
+	if( Model->Nodes.Num() )
 		MakeEdPolys( Model, iNode );
 	if( !SurfLinks )
-		for( INT i=0; i<Model->Polys->Num(); i++ )
+		for( INT i=0; i<Model->Polys->Element.Num(); i++ )
 			Model->Polys->Element(i).iLink=i;
 
 	unguard;
@@ -836,17 +860,18 @@ void UEditorEngine::bspBuildFPolys( UModel* Model, UBOOL SurfLinks, INT iNode )
 void UEditorEngine::bspMergeCoplanars( UModel* Model, UBOOL RemapLinks, UBOOL MergeDisparateTextures )
 {
 	guard(UEditorEngine::bspMergeCoplanars);
-	INT OriginalNum = Model->Polys->Num();
+	INT OriginalNum = Model->Polys->Element.Num();
+	INT i;
 
 	// Mark all polys as unprocessed.
-	for( INT i=0; i<Model->Polys->Num(); i++ )
+	for( INT i=0; i<Model->Polys->Element.Num(); i++ )
 		Model->Polys->Element(i).PolyFlags &= ~PF_EdProcessed;
 
 	// Find matching coplanars and merge them.
 	FMemMark Mark(GMem);
-	INT* PolyList = new(GMem,Model->Polys->Max())INT;
+	INT* PolyList = new(GMem,Model->Polys->Element.Num())INT;
 	INT n=0;
-	for( INT i=0; i<Model->Polys->Num(); i++ )
+	for( i=0; i<Model->Polys->Element.Num(); i++ )
 	{
 		FPoly* EdPoly = &Model->Polys->Element(i);
 		if( EdPoly->NumVertices>0 && !(EdPoly->PolyFlags & PF_EdProcessed) )
@@ -854,7 +879,7 @@ void UEditorEngine::bspMergeCoplanars( UModel* Model, UBOOL RemapLinks, UBOOL Me
 			INT PolyCount         =  0;
 			PolyList[PolyCount++] =  i;
 			EdPoly->PolyFlags    |= PF_EdProcessed;
-			for( INT j=i+1; j<Model->Polys->Num(); j++ )
+			for( INT j=i+1; j<Model->Polys->Element.Num(); j++ )
 	        {
 				FPoly* OtherPoly = &Model->Polys->Element(j);
 				if( OtherPoly->iLink == EdPoly->iLink )
@@ -880,13 +905,13 @@ void UEditorEngine::bspMergeCoplanars( UModel* Model, UBOOL RemapLinks, UBOOL Me
 			}
 		}
 	}
-	debugf( NAME_Log, "Found %i coplanar sets in %i", n, Model->Polys->Num() );
+	debugf( NAME_Log, TEXT("Found %i coplanar sets in %i"), n, Model->Polys->Element.Num() );
 	Mark.Pop();
 
 	// Get rid of empty EdPolys while remapping iLinks.
 	INT j=0;
-	INT* Remap = new(GMem,Model->Polys->Num())INT;
-	for( INT i=0; i<Model->Polys->Num(); i++ )
+	INT* Remap = new(GMem,Model->Polys->Element.Num())INT;
+	for( i=0; i<Model->Polys->Element.Num(); i++ )
 	{
 		if( Model->Polys->Element(i).NumVertices )
 		{
@@ -895,12 +920,12 @@ void UEditorEngine::bspMergeCoplanars( UModel* Model, UBOOL RemapLinks, UBOOL Me
 			j++;
 		}
 	}
-	Model->Polys->SetNum( j );
+	Model->Polys->Element.Remove( j, Model->Polys->Element.Num()-j );
 	if( RemapLinks )
-		for( INT i=0; i<Model->Polys->Num(); i++ )
+		for( i=0; i<Model->Polys->Element.Num(); i++ )
 			if( Model->Polys->Element(i).iLink != INDEX_NONE )
 				Model->Polys->Element(i).iLink = Remap[Model->Polys->Element(i).iLink];
-	debugf( NAME_Log, "BspMergeCoplanars reduced %i->%i", OriginalNum, Model->Polys->Num() );
+	debugf( NAME_Log, TEXT("BspMergeCoplanars reduced %i->%i"), OriginalNum, Model->Polys->Element.Num() );
 	Mark.Pop();
 	unguard;
 }
@@ -914,7 +939,7 @@ void UEditorEngine::bspMergeCoplanars( UModel* Model, UBOOL RemapLinks, UBOOL Me
 //
 void CleanupNodes( UModel *Model, INT iNode, INT iParent )
 {
-	FBspNode *Node = &Model->Nodes->Element(iNode);
+	FBspNode *Node = &Model->Nodes(iNode);
 
 	// Transactionally empty vertices of tag-for-empty nodes.
 	Node->NodeFlags &= ~(NF_IsNew | NF_IsFront | NF_IsBack);
@@ -925,13 +950,13 @@ void CleanupNodes( UModel *Model, INT iNode, INT iParent )
 	if( Node->iPlane != INDEX_NONE ) CleanupNodes( Model, Node->iPlane, iNode );
 
 	// Reload Node since the recusive call aliases it.
-	Node = &Model->Nodes->Element(iNode);
+	Node = &Model->Nodes(iNode);
 
 	// If this is an empty node with a coplanar, replace it with the coplanar.
 	if( Node->NumVertices==0 && Node->iPlane!=INDEX_NONE )
 	{
-		Model->Nodes->ModifyItem(Node->iPlane);
-		FBspNode *PlaneNode = &Model->Nodes->Element(Node->iPlane);
+		Model->Nodes.ModifyItem( Node->iPlane );
+		FBspNode* PlaneNode = &Model->Nodes( Node->iPlane );
 
 		// Stick our front, back, and parent nodes on the coplanar.
 		if( (Node->Plane | PlaneNode->Plane) >= 0.0 )
@@ -948,21 +973,20 @@ void CleanupNodes( UModel *Model, INT iNode, INT iParent )
 		if( iParent == INDEX_NONE )
 		{
 			// This node is the root.
-			Model->Nodes->ModifyItem(iNode);
-
+			Model->Nodes.ModifyItem( iNode );
 			*Node                  = *PlaneNode;   // Replace root.
 			PlaneNode->NumVertices = 0;            // Mark as unused.
 		}
 		else
 		{
 			// This is a chil node.
-			Model->Nodes->ModifyItem(iParent);
-			FBspNode *ParentNode = &Model->Nodes->Element(iParent);
+			Model->Nodes.ModifyItem( iParent );
+			FBspNode *ParentNode = &Model->Nodes(iParent);
 
 			if      ( ParentNode->iFront == iNode ) ParentNode->iFront = Node->iPlane;
 			else if ( ParentNode->iBack  == iNode ) ParentNode->iBack  = Node->iPlane;
 			else if ( ParentNode->iPlane == iNode ) ParentNode->iPlane = Node->iPlane;
-			else appErrorf( "CleanupNodes: Parent and child are unlinked" );
+			else appErrorf( TEXT("CleanupNodes: Parent and child are unlinked") );
 		}
 	}
 	else if( Node->NumVertices == 0 && ( Node->iFront==INDEX_NONE || Node->iBack==INDEX_NONE ) )
@@ -980,24 +1004,24 @@ void CleanupNodes( UModel *Model, INT iNode, INT iParent )
 			// Root.
 			if( iReplacementNode == INDEX_NONE )
 			{
-         		Model->Nodes->SetNum( 0 );
+         		Model->Nodes.Empty();
 			}
 			else
 			{
-				Model->Nodes->ModifyItem(iNode);
-         		*Node = Model->Nodes->Element(iReplacementNode);
+				Model->Nodes.ModifyItem( iNode );
+         		*Node = Model->Nodes(iReplacementNode);
 			}
 		}
 		else
 		{
 			// Regular node.
-			FBspNode *ParentNode = &Model->Nodes->Element(iParent);
-			Model->Nodes->ModifyItem(iParent);
+			FBspNode *ParentNode = &Model->Nodes(iParent);
+			Model->Nodes.ModifyItem( iParent );
 
 			if     ( ParentNode->iFront == iNode ) ParentNode->iFront = iReplacementNode;
 			else if( ParentNode->iBack  == iNode ) ParentNode->iBack  = iReplacementNode;
 			else if( ParentNode->iPlane == iNode ) ParentNode->iPlane = iReplacementNode;
-			else  appErrorf("CleanupNodes: Parent and child are unlinked");
+			else appErrorf( TEXT("CleanupNodes: Parent and child are unlinked") );
 		}
 	}
 }
@@ -1009,7 +1033,7 @@ void CleanupNodes( UModel *Model, INT iNode, INT iParent )
 void UEditorEngine::bspCleanup( UModel *Model )
 {
 	guard(UEditorEngine::bspCleanup);
-	if( Model->Nodes->Num() > 0 ) 
+	if( Model->Nodes.Num() > 0 ) 
 		CleanupNodes( Model, 0, INDEX_NONE );
 	unguard;
 }
@@ -1058,10 +1082,10 @@ void AddWorldToBrushFunc( UModel* Model, INT iNode, FPoly* EdPoly,
 		case F_COSPATIAL_FACING_OUT:
 			// Discard original poly.
 			GDiscarded++;
-			if( GModel->Nodes->Element(GNode).NumVertices )
+			if( GModel->Nodes(GNode).NumVertices )
 			{
-				GModel->Nodes->ModifyItem(GNode);
-				GModel->Nodes->Element(GNode).NumVertices = 0;
+				GModel->Nodes.ModifyItem( GNode );
+				GModel->Nodes(GNode).NumVertices = 0;
 			}
 			break;
 	}
@@ -1107,10 +1131,10 @@ void SubtractWorldToBrushFunc( UModel* Model, INT iNode, FPoly* EdPoly,
 		case F_COSPATIAL_FACING_OUT:
 			// Discard original poly.
 			GDiscarded++;
-			if( GModel->Nodes->Element(GNode).NumVertices )
+			if( GModel->Nodes(GNode).NumVertices )
 			{
-				GModel->Nodes->ModifyItem(GNode);
-				GModel->Nodes->Element(GNode).NumVertices = 0;
+				GModel->Nodes.ModifyItem( GNode );
+				GModel->Nodes(GNode).NumVertices = 0;
 			}
 			break;
 	}
@@ -1132,7 +1156,7 @@ void IntersectBrushWithWorldFunc( UModel* Model, INT iNode, FPoly *EdPoly,
 		case F_INSIDE:
 		case F_COPLANAR_INSIDE:
 			if( EdPoly->Fix()>=3 )
-				GModel->Polys->AddItem(*EdPoly);
+				new(GModel->Polys->Element)FPoly(*EdPoly);
 			break;
 	}
 	unguard;
@@ -1153,7 +1177,7 @@ void IntersectWorldWithBrushFunc( UModel *Model, INT iNode, FPoly *EdPoly,
 		case F_COPLANAR_INSIDE:
 		case F_COSPATIAL_FACING_OUT:
 			if( EdPoly->Fix() >= 3 )
-				GModel->Polys->AddItem(*EdPoly);
+				new(GModel->Polys->Element)FPoly(*EdPoly);
 			break;
 	}
 	unguard;
@@ -1174,7 +1198,7 @@ void DeIntersectBrushWithWorldFunc( UModel* Model, INT iNode, FPoly* EdPoly,
 		case F_OUTSIDE:
 		case F_COPLANAR_OUTSIDE:
 			if( EdPoly->Fix()>=3 )
-				GModel->Polys->AddItem(*EdPoly);
+				new(GModel->Polys->Element)FPoly(*EdPoly);
 			break;
 	}
 	unguard;
@@ -1197,7 +1221,7 @@ void DeIntersectWorldWithBrushFunc( UModel* Model, INT iNode, FPoly* EdPoly,
 			if( EdPoly->Fix() >= 3 )
 	        {
 				EdPoly->Reverse();
-				GModel->Polys->AddItem(*EdPoly);
+				new(GModel->Polys->Element)FPoly(*EdPoly);
 				EdPoly->Reverse();
 			}
 			break;
@@ -1242,7 +1266,7 @@ void FilterLeaf
 		else if (( LeafOutside) && (!CoplanarInfo.FrontLeafOutside)) FilterType = F_COSPATIAL_FACING_IN;
 		else
 		{
-			appErrorf("FilterLeaf: Bad Locs");
+			appErrorf( TEXT("FilterLeaf: Bad Locs") );
 			return;
 		}
 		FilterFunc( Model, CoplanarInfo.iOriginalNode, EdPoly, FilterType, NODE_Plane );
@@ -1306,8 +1330,8 @@ void FilterEdPoly
 	FPoly TempFrontEdPoly,TempBackEdPoly;
 	SplitResult = EdPoly->SplitWithPlane
 	(
-		Model->Points->Element(Model->Surfs->Element(Model->Nodes->Element(iNode).iSurf).pBase),
-		Model->Vectors->Element(Model->Surfs->Element(Model->Nodes->Element(iNode).iSurf).vNormal),
+		Model->Points (Model->Surfs(Model->Nodes(iNode).iSurf).pBase),
+		Model->Vectors(Model->Surfs(Model->Nodes(iNode).iSurf).vNormal),
 		&TempFrontEdPoly,
 		&TempBackEdPoly,
 		0
@@ -1318,7 +1342,7 @@ void FilterEdPoly
 	{
 		Front:
 
-		FBspNode *Node = &Model->Nodes->Element(iNode);
+		FBspNode *Node = &Model->Nodes(iNode);
 		Outside        = Outside || Node->IsCsg();
 
 		if( Node->iFront == INDEX_NONE )
@@ -1333,7 +1357,7 @@ void FilterEdPoly
 	}
 	else if( SplitResult == SP_Back )
 	{
-		FBspNode *Node = &Model->Nodes->Element(iNode);
+		FBspNode *Node = &Model->Nodes(iNode);
 		Outside        = Outside && !Node->IsCsg();
 
 		if( Node->iBack == INDEX_NONE )
@@ -1355,7 +1379,7 @@ void FilterEdPoly
 			// is barely inside the coplanar threshold.  To handle this, just classify
 			// it as front and it will be handled propery.
 			GErrors++;
-			debugf( NAME_Warning, "FilterEdPoly: Encountered out-of-place coplanar" );
+			debugf( NAME_Warning, TEXT("FilterEdPoly: Encountered out-of-place coplanar") );
 			goto Front;
 		}
 		CoplanarInfo.iOriginalNode        = iNode;
@@ -1367,12 +1391,12 @@ void FilterEdPoly
 		// See whether Node's iFront or iBack points to the side of the tree on the front
 		// of this polygon (will be as expected if this polygon is facing the same
 		// way as first coplanar in link, otherwise opposite).
-		if( (Model->Nodes->Element(iNode).Plane | EdPoly->Normal) >= 0.0 )
+		if( (Model->Nodes(iNode).Plane | EdPoly->Normal) >= 0.0 )
 		{
-			iOurFront = Model->Nodes->Element(iNode).iFront;
-			iOurBack  = Model->Nodes->Element(iNode).iBack;
+			iOurFront = Model->Nodes(iNode).iFront;
+			iOurBack  = Model->Nodes(iNode).iBack;
 			
-			if( Model->Nodes->Element(iNode).IsCsg() )
+			if( Model->Nodes(iNode).IsCsg() )
 	        {
 				CoplanarInfo.BackNodeOutside = 0;
 				NewFrontOutside              = 1;
@@ -1380,10 +1404,10 @@ void FilterEdPoly
 		}
 		else
 		{
-			iOurFront = Model->Nodes->Element(iNode).iBack;
-			iOurBack  = Model->Nodes->Element(iNode).iFront;
+			iOurFront = Model->Nodes(iNode).iBack;
+			iOurBack  = Model->Nodes(iNode).iFront;
 			
-			if( Model->Nodes->Element(iNode).IsCsg() )
+			if( Model->Nodes(iNode).IsCsg() )
 	        {
 				CoplanarInfo.BackNodeOutside = 1; 
 				NewFrontOutside              = 0;
@@ -1437,7 +1461,7 @@ void FilterEdPoly
 	else if( SplitResult == SP_Split )
 	{
 		// Front half of split.
-		if( Model->Nodes->Element(iNode).IsCsg() )
+		if( Model->Nodes(iNode).IsCsg() )
 		{
 			NewFrontOutside = 1; 
 			NewBackOutside  = 0;
@@ -1448,7 +1472,7 @@ void FilterEdPoly
 			NewBackOutside  = Outside;
 		}
 
-		if( Model->Nodes->Element(iNode).iFront==INDEX_NONE )
+		if( Model->Nodes(iNode).iFront==INDEX_NONE )
 		{
 			FilterLeaf
 			(
@@ -1467,7 +1491,7 @@ void FilterEdPoly
 			(
 				FilterFunc,
 				Model,
-				Model->Nodes->Element(iNode).iFront,
+				Model->Nodes(iNode).iFront,
 				&TempFrontEdPoly,
 				CoplanarInfo,
 				NewFrontOutside
@@ -1475,7 +1499,7 @@ void FilterEdPoly
 		}
 
 		// Back half of split.
-		if( Model->Nodes->Element(iNode).iBack==INDEX_NONE )
+		if( Model->Nodes(iNode).iBack==INDEX_NONE )
 		{
 			FilterLeaf
 			(
@@ -1494,7 +1518,7 @@ void FilterEdPoly
 			(
 				FilterFunc,
 				Model,
-				Model->Nodes->Element(iNode).iBack,
+				Model->Nodes(iNode).iBack,
 				&TempBackEdPoly,
 				CoplanarInfo,
 				NewBackOutside
@@ -1514,7 +1538,7 @@ void BspFilterFPoly( BSP_FILTER_FUNC FilterFunc, UModel *Model, FPoly *EdPoly )
 
 	FCoplanarInfo StartingCoplanarInfo;
 	StartingCoplanarInfo.iOriginalNode = INDEX_NONE;
-	if( Model->Nodes->Num() == 0 )
+	if( Model->Nodes.Num() == 0 )
 	{
 		// If Bsp is empty, process at root.
 		FilterFunc( Model, 0, EdPoly, Model->RootOutside ? F_OUTSIDE : F_INSIDE, NODE_Root );
@@ -1546,12 +1570,12 @@ int UEditorEngine::bspNodeToFPoly
 	FPoly		MasterEdPoly;
 	BYTE		i,j,n,prev;
 
-	FBspNode &Node     	= Model->Nodes->Element(iNode);
-	FBspSurf &Poly     	= Model->Surfs->Element(Node.iSurf);
-	FVert	 *VertPool	= &Model->Verts->Element(Node.iVertPool);
+	FBspNode &Node     	= Model->Nodes(iNode);
+	FBspSurf &Poly     	= Model->Surfs(Node.iSurf);
+	FVert	 *VertPool	= &Model->Verts( Node.iVertPool );
 
-	EdPoly->Base		= Model->Points->Element(Poly.pBase);
-	EdPoly->Normal      = Model->Vectors->Element(Poly.vNormal);
+	EdPoly->Base		= Model->Points (Poly.pBase);
+	EdPoly->Normal      = Model->Vectors(Poly.vNormal);
 
 	EdPoly->PolyFlags 	= Poly.PolyFlags & ~(PF_EdCut | PF_EdProcessed | PF_Selected | PF_Memorized);
 	EdPoly->iLink     	= Node.iSurf;
@@ -1568,15 +1592,15 @@ int UEditorEngine::bspNodeToFPoly
 	else
 		EdPoly->ItemName  = NAME_None;
 
-	EdPoly->TextureU = Model->Vectors->Element(Poly.vTextureU);
-	EdPoly->TextureV = Model->Vectors->Element(Poly.vTextureV);
+	EdPoly->TextureU = Model->Vectors(Poly.vTextureU);
+	EdPoly->TextureV = Model->Vectors(Poly.vTextureV);
 
 	n = Node.NumVertices;
 	i=0; j=0; prev=n-1;
 
 	for( i=0; i<n; i++ )
 	{
-		EdPoly->Vertex[j] = Model->Points->Element(VertPool[i].pVertex);
+		EdPoly->Vertex[j] = Model->Points(VertPool[i].pVertex);
 		prev = i;
 		j++;
 	}
@@ -1613,17 +1637,17 @@ void FilterWorldThroughBrush
 	while( iNode != INDEX_NONE )
 	{
 		// Get surface.
-		INT iSurf = Model->Nodes->Element(iNode).iSurf;
+		INT iSurf = Model->Nodes(iNode).iSurf;
 
 		// Skip new nodes and their children, which are guaranteed new.
-		if( Model->Nodes->Element(iNode).NodeFlags & NF_IsNew )
+		if( Model->Nodes(iNode).NodeFlags & NF_IsNew )
 			return;
 
 		// Sphere reject.
 		int DoFront = 1, DoBack = 1;
 		if( BrushSphere )
 		{
-			FLOAT Dist = Model->Nodes->Element(iNode).Plane.PlaneDot( *BrushSphere );
+			FLOAT Dist = Model->Nodes(iNode).Plane.PlaneDot( *BrushSphere );
 			DoFront    = (Dist >= -BrushSphere->W);
 			DoBack     = (Dist <= +BrushSphere->W);
 		}
@@ -1632,8 +1656,8 @@ void FilterWorldThroughBrush
 		FPoly TempEdPoly;
 		if( DoFront && DoBack && (GEditor->bspNodeToFPoly(Model,iNode,&TempEdPoly)>0) )
 		{
-			TempEdPoly.Actor      = Model->Surfs->Element(iSurf).Actor;
-			TempEdPoly.iBrushPoly = Model->Surfs->Element(iSurf).iBrushPoly;
+			TempEdPoly.Actor      = Model->Surfs(iSurf).Actor;
+			TempEdPoly.iBrushPoly = Model->Surfs(iSurf).iBrushPoly;
 
 			if( CSGOper==CSG_Add || CSGOper==CSG_Subtract )
 			{
@@ -1641,12 +1665,12 @@ void FilterWorldThroughBrush
 				GNode       = iNode;
 				GModel  	= Model;
 				GDiscarded  = 0;
-				GNumNodes	= Model->Nodes->Num();
+				GNumNodes	= Model->Nodes.Num();
 
 				// Find last coplanar in chain.
 				GLastCoplanar = iNode;
-				while( Model->Nodes->Element(GLastCoplanar).iPlane != INDEX_NONE )
-					GLastCoplanar = Model->Nodes->Element(GLastCoplanar).iPlane;
+				while( Model->Nodes(GLastCoplanar).iPlane != INDEX_NONE )
+					GLastCoplanar = Model->Nodes(GLastCoplanar).iPlane;
 
 				// Do the filter operation.
 				BspFilterFPoly
@@ -1659,16 +1683,16 @@ void FilterWorldThroughBrush
 				if( GDiscarded == 0 )
 				{
 					// Get rid of all the fragments we added.
-					Model->Nodes->Element(GLastCoplanar).iPlane = INDEX_NONE;
-					Model->Nodes->SetNum( GNumNodes );
+					Model->Nodes(GLastCoplanar).iPlane = INDEX_NONE;
+					Model->Nodes.Remove( GNumNodes, Model->Nodes.Num()-GNumNodes );
 				}
 				else
 				{
 					// Tag original world poly for deletion; has been deleted or replaced by partial fragments.
-					if( GModel->Nodes->Element(GNode).NumVertices )
+					if( GModel->Nodes(GNode).NumVertices )
 					{
-						GModel->Nodes->ModifyItem(GNode);
-						GModel->Nodes->Element(GNode).NumVertices = 0;
+						GModel->Nodes.ModifyItem( GNode );
+						GModel->Nodes(GNode).NumVertices = 0;
 					}
 				}
 			}
@@ -1683,23 +1707,23 @@ void FilterWorldThroughBrush
 		}
 
 		// Now recurse to filter all of the world's children nodes.
-		if( DoFront && (Model->Nodes->Element(iNode).iFront != INDEX_NONE)) FilterWorldThroughBrush
+		if( DoFront && (Model->Nodes(iNode).iFront != INDEX_NONE)) FilterWorldThroughBrush
 		(
 			Model,
 			Brush,
 			CSGOper,
-			Model->Nodes->Element(iNode).iFront,
+			Model->Nodes(iNode).iFront,
 			BrushSphere
 		);
-		if( DoBack && (Model->Nodes->Element(iNode).iBack != INDEX_NONE) ) FilterWorldThroughBrush
+		if( DoBack && (Model->Nodes(iNode).iBack != INDEX_NONE) ) FilterWorldThroughBrush
 		(
 			Model,
 			Brush,
 			CSGOper,
-			Model->Nodes->Element(iNode).iBack,
+			Model->Nodes(iNode).iBack,
 			BrushSphere
 		);
-		iNode = Model->Nodes->Element(iNode).iPlane;
+		iNode = Model->Nodes(iNode).iPlane;
 	}
 	unguard;
 }
@@ -1722,8 +1746,8 @@ int UEditorEngine::bspBrushCSG
 {
 	guard(UEditorEngine::bspBrushCSG);
 	DWORD NotPolyFlags = 0;
-	int		NumPolysFromBrush=0,i,j,ReallyBig;
-	char	*Descr;
+	INT NumPolysFromBrush=0,i,j,ReallyBig;
+	TCHAR* Descr;
 	UModel* Brush = Actor->Brush;
 
 	// Note no errors.
@@ -1740,7 +1764,7 @@ int UEditorEngine::bspBrushCSG
 	// Prep the model.
 	Model->Modify();
 	if( CSGOper==CSG_Subtract )
-		Model->Nodes->NumZones = 0;
+		Model->NumZones = 0;
 
 	// Prep the brush.
 	Actor->Modify();
@@ -1756,28 +1780,32 @@ int UEditorEngine::bspBrushCSG
 	FLOAT Orientation = Actor->BuildCoords( &Coords, &Uncoords );
 
 	// Update status.
-	ReallyBig = (Brush->Polys->Num() > 200);
+	ReallyBig = (Brush->Polys->Element.Num() > 200);
 	if( ReallyBig )
 	{
 		switch( CSGOper )
 		{
-			case CSG_Add:			Descr = "Adding brush to world"; break;
-			case CSG_Subtract: 		Descr = "Subtracting brush from world"; break;
-			case CSG_Intersect: 	Descr = "Intersecting brush with world"; break;
-			case CSG_Deintersect: 	Descr = "Deintersecting brush with world"; break;
-			default:				Descr = "Performing CSG operation"; break;
+			case CSG_Add:			Descr = TEXT("Adding brush to world"); break;
+			case CSG_Subtract: 		Descr = TEXT("Subtracting brush from world"); break;
+			case CSG_Intersect: 	Descr = TEXT("Intersecting brush with world"); break;
+			case CSG_Deintersect: 	Descr = TEXT("Deintersecting brush with world"); break;
+			default:				Descr = TEXT("Performing CSG operation"); break;
 		}
-		GSystem->BeginSlowTask( Descr, 1, 0 );
+		GWarn->BeginSlowTask( Descr, 1, 0 );
 	}
 
 	// Transform original brush poly into same coordinate system as world
 	// so Bsp filtering operations make sense.
-	if( ReallyBig ) GSystem->StatusUpdatef(0,0,"%s","Transforming");
-	for( i=0; i<Brush->Polys->Num(); i++ )
+	if( ReallyBig ) GWarn->StatusUpdatef(0,0,TEXT("%s"),TEXT("Transforming"));
+	for( i=0; i<Brush->Polys->Element.Num(); i++ )
 	{
+		// Set texture the first time.
+		if( !Brush->Polys->Element(i).Texture )
+			Brush->Polys->Element(i).Texture = CurrentTexture;
+
 		// Get the brush poly.
 		FPoly DestEdPoly = Brush->Polys->Element(i);
-		check(Brush->Polys->Element(i).iLink<Brush->Polys->Num());
+		check(Brush->Polys->Element(i).iLink<Brush->Polys->Element.Num());
 
 		// Set its backward brush link.
 		DestEdPoly.Actor       = Actor;
@@ -1798,14 +1826,10 @@ int UEditorEngine::bspBrushCSG
 		if( Abs(Error) > 0.0001 )
 			DestEdPoly.Base += Error * DestEdPoly.Normal;
 
-		// Make sure it has a valid texture.
-		if( !DestEdPoly.Texture )
-			DestEdPoly.Texture = CurrentTexture;
-
 		// Add poly to the temp model.
-		TempModel->Polys->AddItem( DestEdPoly );
+		new(TempModel->Polys->Element)FPoly( DestEdPoly );
 	}
-	if( ReallyBig ) GSystem->StatusUpdatef( 0, 0, "%s", "Filtering brush" );
+	if( ReallyBig ) GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Filtering brush") );
 
 	// Pass the brush polys through the world Bsp.
 	if( CSGOper==CSG_Intersect || CSGOper==CSG_Deintersect )
@@ -1814,18 +1838,18 @@ int UEditorEngine::bspBrushCSG
 		Brush->EmptyModel(1,1);
 
 		// Intersect and deintersect.
-		for( i=0; i<TempModel->Polys->Num(); i++ )
+		for( i=0; i<TempModel->Polys->Element.Num(); i++ )
 		{
          	FPoly EdPoly = TempModel->Polys->Element(i);
 			GModel = Brush;
 			BspFilterFPoly( CSGOper==CSG_Intersect ? IntersectBrushWithWorldFunc : DeIntersectBrushWithWorldFunc, Model,  &EdPoly );
 		}
-		NumPolysFromBrush = Brush->Polys->Num();
+		NumPolysFromBrush = Brush->Polys->Element.Num();
 	}
 	else
 	{
 		// Add and subtract.
-		for( i=0; i<Brush->Polys->Num(); i++ )
+		for( i=0; i<Brush->Polys->Element.Num(); i++ )
 		{
          	FPoly EdPoly = TempModel->Polys->Element(i);
 
@@ -1835,7 +1859,7 @@ int UEditorEngine::bspBrushCSG
          	EdPoly.PolyFlags &= ~(PF_EdCut);
           	if( EdPoly.iLink == i )
 			{
-				EdPoly.iLink = TempModel->Polys->Element(i).iLink = Model->Surfs->Num();
+				EdPoly.iLink = TempModel->Polys->Element(i).iLink = Model->Surfs.Num();
 			}
 			else
 			{
@@ -1846,17 +1870,17 @@ int UEditorEngine::bspBrushCSG
 			BspFilterFPoly( CSGOper==CSG_Add ? AddBrushToWorldFunc : SubtractBrushFromWorldFunc, Model, &EdPoly );
 		}
 	}
-	if( Model->Nodes->Num() && !(PolyFlags & (PF_NotSolid | PF_Semisolid)) )
+	if( Model->Nodes.Num() && !(PolyFlags & (PF_NotSolid | PF_Semisolid)) )
 	{
 		// Quickly build a Bsp for the brush, tending to minimize splits rather than balance
 		// the tree.  We only need the cutting planes, though the entire Bsp struct (polys and
 		// all) is built.
 
-		if( ReallyBig ) GSystem->StatusUpdatef( 0, 0, "%s", "Building Bsp" );
+		if( ReallyBig ) GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Building Bsp") );
 		
 		bspBuild( TempModel, BSP_Lame, 0, 1, 0 );
 		
-		if( ReallyBig ) GSystem->StatusUpdatef( 0, 0, "%s", "Filtering world" );
+		if( ReallyBig ) GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Filtering world") );
 		GModel = Brush;
 		TempModel->BuildBound();
 
@@ -1865,7 +1889,7 @@ int UEditorEngine::bspBrushCSG
 	}
 	if( CSGOper==CSG_Intersect || CSGOper==CSG_Deintersect )
 	{
-		if( ReallyBig ) GSystem->StatusUpdatef( 0, 0, "%s", "Adjusting brush" );
+		if( ReallyBig ) GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Adjusting brush") );
 
 		// Link polys obtained from the original brush.
 		for( i=NumPolysFromBrush-1; i>=0; i-- )
@@ -1883,7 +1907,7 @@ int UEditorEngine::bspBrushCSG
 		}
 
 		// Link polys obtained from the world.
-		for( i=Brush->Polys->Num()-1; i>=NumPolysFromBrush; i-- )
+		for( i=Brush->Polys->Element.Num()-1; i>=NumPolysFromBrush; i-- )
 		{
 			FPoly *DestEdPoly = &Brush->Polys->Element(i);
 			for( j=NumPolysFromBrush; j<i; j++ )
@@ -1899,7 +1923,7 @@ int UEditorEngine::bspBrushCSG
 		Brush->Linked = 1;
 
 		// Detransform the obtained brush back into its original coordinate system.
-		for( i=0; i<Brush->Polys->Num(); i++ )
+		for( i=0; i<Brush->Polys->Element.Num(); i++ )
 		{
 			FPoly *DestEdPoly = &Brush->Polys->Element(i);
 			DestEdPoly->Transform( Uncoords, Actor->Location, Actor->PrePivot, Orientation );
@@ -1926,11 +1950,11 @@ int UEditorEngine::bspBrushCSG
 	if( CSGOper==CSG_Intersect || CSGOper==CSG_Deintersect )
 	{
 		if( ReallyBig )
-			GSystem->StatusUpdatef( 0, 0, "%s", "Merging" );
+			GWarn->StatusUpdatef( 0, 0, TEXT("%s"), TEXT("Merging") );
 		bspMergeCoplanars( Brush, 1, 0 );
 	}
 	if( ReallyBig )
-		GSystem->EndSlowTask();
+		GWarn->EndSlowTask();
 
 	return 1 + GErrors;
 	unguard;
@@ -1948,7 +1972,7 @@ int UEditorEngine::bspBrushCSG
 void CalcBspNodeStats (UModel *Model, INT iNode, FBspStats *Stats,
 	int IsFront, int Depth)
 	{
-	FBspNode    *Node = &Model->Nodes->Element(iNode);
+	FBspNode* Node = &Model->Nodes(iNode);
 	INT       i;
 	//
 	Stats->DepthCount++;
@@ -1986,7 +2010,7 @@ void CalcBspNodeStats (UModel *Model, INT iNode, FBspStats *Stats,
 	while (i!=INDEX_NONE)
 		{
 		Stats->Coplanars++;
-		i = Model->Nodes->Element(i).iPlane;
+		i = Model->Nodes(i).iPlane;
 		};
 	};
 
@@ -1998,8 +2022,8 @@ void BspCalcStats(UModel *Model, FBspStats *Stats)
 	guard(BspCalcStats);
 	//
 	//
-	Stats->Polys       = Model->Surfs->Num();
-	Stats->Nodes       = Model->Nodes->Num();
+	Stats->Polys       = Model->Surfs.Num();
+	Stats->Nodes       = Model->Nodes.Num();
 	Stats->MaxDepth    = 0; // Will be calculated
 	Stats->AvgDepth    = 0;
 	Stats->Branches    = 0;
@@ -2011,7 +2035,7 @@ void BspCalcStats(UModel *Model, FBspStats *Stats)
 	Stats->BackLeaves  = 0;
 	Stats->DepthCount  = 0L;
 	//
-	if (Model->Nodes->Num()>0) CalcBspNodeStats(Model,0,Stats,1,0);
+	if (Model->Nodes.Num()>0) CalcBspNodeStats(Model,0,Stats,1,0);
 	//
 	if (Stats->Leaves>0) Stats->AvgDepth = Stats->DepthCount/Stats->Leaves;
 	//
@@ -2025,31 +2049,31 @@ void BspCalcStats(UModel *Model, FBspStats *Stats)
 //
 // Link topic function for Unreal to communicate Bsp information to UnrealEd.
 //
-AUTOREGISTER_TOPIC("Bsp",BspTopicHandler);
-void BspTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Bsp"),BspTopicHandler);
+void BspTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(BspTopicHandler::Get);
 
 	// Recalc stats when 'Polys' item is accessed.
-	if( appStricmp(Item,"POLYS")==0 )
+	if( appStricmp(Item,TEXT("POLYS"))==0 )
 		BspCalcStats(Level->Model,&GBspStats);
 
 	// Handle item.
-	if      (appStricmp(Item,"Polys"       )==0) Out.Logf("%i",GBspStats.Polys);
-	else if (appStricmp(Item,"Nodes"       )==0) Out.Logf("%i",GBspStats.Nodes);
-	else if (appStricmp(Item,"MaxDepth"    )==0) Out.Logf("%i",GBspStats.MaxDepth);
-	else if (appStricmp(Item,"AvgDepth"    )==0) Out.Logf("%i",GBspStats.AvgDepth);
-	else if (appStricmp(Item,"Branches"    )==0) Out.Logf("%i",GBspStats.Branches);
-	else if (appStricmp(Item,"Coplanars"   )==0) Out.Logf("%i",GBspStats.Coplanars);
-	else if (appStricmp(Item,"Fronts"      )==0) Out.Logf("%i",GBspStats.Fronts);
-	else if (appStricmp(Item,"Backs"       )==0) Out.Logf("%i",GBspStats.Backs);
-	else if (appStricmp(Item,"Leaves"      )==0) Out.Logf("%i",GBspStats.Leaves);
-	else if (appStricmp(Item,"FrontLeaves" )==0) Out.Logf("%i",GBspStats.FrontLeaves);
-	else if (appStricmp(Item,"BackLeaves"  )==0) Out.Logf("%i",GBspStats.BackLeaves);
+	if     ( appStricmp(Item,TEXT("Polys"       ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Polys );
+	else if( appStricmp(Item,TEXT("Nodes"       ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Nodes );
+	else if( appStricmp(Item,TEXT("MaxDepth"    ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.MaxDepth );
+	else if( appStricmp(Item,TEXT("AvgDepth"    ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.AvgDepth );
+	else if( appStricmp(Item,TEXT("Branches"    ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Branches );
+	else if( appStricmp(Item,TEXT("Coplanars"   ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Coplanars );
+	else if( appStricmp(Item,TEXT("Fronts"      ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Fronts );
+	else if( appStricmp(Item,TEXT("Backs"       ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Backs );
+	else if( appStricmp(Item,TEXT("Leaves"      ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.Leaves );
+	else if( appStricmp(Item,TEXT("FrontLeaves" ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.FrontLeaves );
+	else if( appStricmp(Item,TEXT("BackLeaves"  ))==0 ) Ar.Logf( TEXT("%i"), GBspStats.BackLeaves );
 
 	unguard;
 }
-void BspTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void BspTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(BspTopicHandler::Set);
 	unguard;
@@ -2090,7 +2114,7 @@ public:
 
 		// Allocate working tables.
 		Model = ThisModel;
-		Index = new(GMem,MEM_Zeroed,Model->Points->Num())FPointVert*;
+		Index = new(GMem,MEM_Zeroed,Model->Points.Num())FPointVert*;
 
 		unguard;
 	}
@@ -2108,8 +2132,8 @@ public:
 	{
 		guard(FPointVertList::AddNode);
 
-		FBspNode&	Node 	 =  Model->Nodes->Element(iNode);
-		FVert*		VertPool =  &Model->Verts->Element(Node.iVertPool);
+		FBspNode&	Node 	 =  Model->Nodes(iNode);
+		FVert*		VertPool =  &Model->Verts(Node.iVertPool);
 
 		for( INT i=0; i < Node.NumVertices; i++ )
 		{
@@ -2133,7 +2157,7 @@ public:
 	{
 		guard(FPointVertList::AddAllNodes);
 
-		for( INT iNode=0; iNode < Model->Nodes->Num(); iNode++ )
+		for( INT iNode=0; iNode < Model->Nodes.Num(); iNode++ )
 			AddNode( iNode );
 
 		unguard;
@@ -2144,8 +2168,8 @@ public:
 	{
 		guard(FPointVertList::RemoveNode);
 
-		FBspNode&	Node 		= Model->Nodes->Element(iNode);
-		FVert*		VertPool	= &Model->Verts->Element(Node.iVertPool);
+		FBspNode&	Node 		= Model->Nodes(iNode);
+		FVert*		VertPool	= &Model->Verts(Node.iVertPool);
 
 		// Loop through all of the node's vertices and search through the
 		// corresponding point's node-vert list, and delink this node.
@@ -2198,12 +2222,13 @@ void AddPointToNode
 )
 {
 	guard(AddPointToNode);
+	INT i;
 
-	FBspNode &Node = Model->Nodes->Element(iNode);
+	FBspNode &Node = Model->Nodes(iNode);
 	if( (Node.NumVertices+1) >= FBspNode::MAX_NODE_VERTICES )
 	{
 		// Just refuse to add point: This is a non-fatal problem.
-		debugf( NAME_Warning, "Node side limit reached" );
+		debugf( NAME_Warning, TEXT("Node side limit reached") );
 		return;
 	}
 
@@ -2212,22 +2237,22 @@ void AddPointToNode
 		PointVerts->RemoveNode( iNode );
 
 	INT iOldVert = Node.iVertPool;
-	Node.iVertPool = Model->Verts->Add(Node.NumVertices+1);;
+	Node.iVertPool = Model->Verts.Add( Node.NumVertices+1 );
 
 	// Make sure this node doesn't already contain the vertex.
 	for( INT i=0; i<Node.NumVertices; i++ )
-		check( Model->Verts->Element(iOldVert + i).pVertex != pVertex );
+		check( Model->Verts(iOldVert + i).pVertex != pVertex );
 
 	// Copy the old vertex pool to the new one.
-	for( INT i=0; i<VertexNumber; i++ )
-		Model->Verts->Element(Node.iVertPool + i) = Model->Verts->Element(iOldVert + i);
+	for( i=0; i<VertexNumber; i++ )
+		Model->Verts(Node.iVertPool + i) = Model->Verts(iOldVert + i);
 
-	for( INT i=VertexNumber; i<Node.NumVertices; i++ )
-		Model->Verts->Element(Node.iVertPool + i + 1) = Model->Verts->Element(iOldVert + i);
+	for( i=VertexNumber; i<Node.NumVertices; i++ )
+		Model->Verts(Node.iVertPool + i + 1) = Model->Verts(iOldVert + i);
 
 	// Add the new point to the new vertex pool.
-	Model->Verts->Element(Node.iVertPool + VertexNumber).pVertex = pVertex;
-	Model->Verts->Element(Node.iVertPool + VertexNumber).iSide   = INDEX_NONE;
+	Model->Verts(Node.iVertPool + VertexNumber).pVertex = pVertex;
+	Model->Verts(Node.iVertPool + VertexNumber).iSide   = INDEX_NONE;
 	
 	// Increment number of node vertices.
 	Node.NumVertices++;
@@ -2254,36 +2279,35 @@ int DistributePoint
 )
 {
 	guard(DistributePoint);
-	INT Count = 0;
+	INT i, Count = 0;
 
 	// Handle front, back, and plane.
-	FLOAT Dist = Model->Nodes->Element(iNode).Plane.PlaneDot(Model->Points->Element(pVertex));
+	FLOAT Dist = Model->Nodes(iNode).Plane.PlaneDot(Model->Points(pVertex));
 	if( Dist < THRESH_OPTGEOM_COPLANAR )
 	{
 		// Back.
-		if( Model->Nodes->Element(iNode).iBack != INDEX_NONE )
-			Count += DistributePoint( Model, PointVerts, Model->Nodes->Element(iNode).iBack, pVertex );
+		if( Model->Nodes(iNode).iBack != INDEX_NONE )
+			Count += DistributePoint( Model, PointVerts, Model->Nodes(iNode).iBack, pVertex );
 	}
 	if( Dist > -THRESH_OPTGEOM_COPLANAR )
 	{
 		// Front.
-		if( Model->Nodes->Element(iNode).iFront != INDEX_NONE )
-			Count += DistributePoint( Model, PointVerts, Model->Nodes->Element(iNode).iFront, pVertex );
+		if( Model->Nodes(iNode).iFront != INDEX_NONE )
+			Count += DistributePoint( Model, PointVerts, Model->Nodes(iNode).iFront, pVertex );
 	}
 	if( Dist > -THRESH_OPTGEOM_COPLANAR && Dist < THRESH_OPTGEOM_COPLANAR )
 	{
 		// This point is coplanar with this node, so check point for intersection with
 		// this node's sides, then loop with its coplanars.
-		for( iNode; iNode!=INDEX_NONE; iNode=Model->Nodes->Element(iNode).iPlane )
+		for( iNode; iNode!=INDEX_NONE; iNode=Model->Nodes(iNode).iPlane )
 		{
-			FVert *VertPool = &Model->Verts->Element(Model->Nodes->Element(iNode).iVertPool);
+			FVert* VertPool = &Model->Verts(Model->Nodes(iNode).iVertPool);
 
 			// Skip this node if it already contains the point in question.
-			INT i;
-			for( i=0; i<Model->Nodes->Element(iNode).NumVertices; i++ )
+			for( INT i=0; i<Model->Nodes(iNode).NumVertices; i++ )
 				if( VertPool[i].pVertex == pVertex )
 					break;
-			if( i != Model->Nodes->Element(iNode).NumVertices )
+			if( i != Model->Nodes(iNode).NumVertices )
 				continue;
 
 			// Loop through all sides and see if (A) side is colinear with point, and
@@ -2292,20 +2316,19 @@ int DistributePoint
 			INT SkippedColinear = 0;
 			INT SkippedInside   = 0;
 
-			for( i=0; i<Model->Nodes->Element(iNode).NumVertices; i++ )
+			for( i=0; i<Model->Nodes(iNode).NumVertices; i++ )
 			{
-				INT j = (i>0) ? (i-1) : (Model->Nodes->Element(iNode).NumVertices-1);
+				INT j = (i>0) ? (i-1) : (Model->Nodes(iNode).NumVertices-1);
 
 				// Create cutting plane perpendicular to both this side and the polygon's normal.
-				FVector Side            = Model->Points->Element(VertPool[i].pVertex) - Model->Points->Element(VertPool[j].pVertex);
-				FVector SidePlaneNormal = Side ^ Model->Nodes->Element(iNode).Plane;
+				FVector Side            = Model->Points(VertPool[i].pVertex) - Model->Points(VertPool[j].pVertex);
+				FVector SidePlaneNormal = Side ^ Model->Nodes(iNode).Plane;
 				FLOAT   SizeSquared     = SidePlaneNormal.SizeSquared();
 
 				if( SizeSquared>Square(0.001) )
 				{
 					// Points aren't coincedent.
-					Dist = ((Model->Points->Element(pVertex)-Model->Points->Element(VertPool[i].pVertex)) | SidePlaneNormal)/appSqrt(SizeSquared);
-
+					Dist = ((Model->Points(pVertex)-Model->Points(VertPool[i].pVertex)) | SidePlaneNormal)/appSqrt(SizeSquared);
 					if( Dist >= THRESH_OPTGEOM_COSIDAL )
 					{
 						// Point is outside polygon, can't possibly fall on a side.
@@ -2322,8 +2345,8 @@ int DistributePoint
 						// Do this by checking distance from point to side's midpoint and
 						// comparing with the side's half-length.
 
-						FVector MidPoint    = (Model->Points->Element(VertPool[i].pVertex) + Model->Points->Element(VertPool[j].pVertex))*0.5;
-						FVector MidDistVect = Model->Points->Element(pVertex) - MidPoint;
+						FVector MidPoint    = (Model->Points(VertPool[i].pVertex) + Model->Points(VertPool[j].pVertex))*0.5;
+						FVector MidDistVect = Model->Points(pVertex) - MidPoint;
 						if( MidDistVect.SizeSquared() <= Square(0.501)*Side.SizeSquared() )
 						{
 							FoundSide = i;
@@ -2346,7 +2369,7 @@ int DistributePoint
 					//Poly.PolyFlags |= PF_Selected;
 				}
 			}
-			if( i==Model->Nodes->Element(iNode).NumVertices && FoundSide>=0 )
+			if( i==Model->Nodes(iNode).NumVertices && FoundSide>=0 )
 			{
 				// AddPointToNode will reorder the vertices in this node.  This is okay
 				// because it's called outside of the vertex loop.
@@ -2383,17 +2406,18 @@ void MergeNearPoints( UModel *Model, FLOAT Dist )
 {
 	guard(MergeNearPoints);
 	FMemMark Mark(GMem);
-	INT *PointRemap = new(GMem,Model->Points->Num())INT;
-	int Merged=0,Collapsed=0;
+	INT* PointRemap = new(GMem,Model->Points.Num())INT;
+	INT Merged=0,Collapsed=0;
+	INT i;
 
 	// Find nearer point for all points.
-	for( INT i=0; i<Model->Points->Num(); i++ )
+	for( INT i=0; i<Model->Points.Num(); i++ )
 	{
 		PointRemap[i] = i;
-		FVector &Point = Model->Points->Element(i);
+		FVector &Point = Model->Points(i);
 		for( INT j=0; j<i; j++ )
 		{
-			FVector &TestPoint = Model->Points->Element(j);
+			FVector &TestPoint = Model->Points(j);
 			if( (TestPoint - Point).SizeSquared() < Dist*Dist )
 			{
 				PointRemap[i] = j;
@@ -2404,20 +2428,20 @@ void MergeNearPoints( UModel *Model, FLOAT Dist )
 	}
 
 	// Remap VertPool.
-	for( INT i=0; i<Model->Verts->Num(); i++ )
-		if( Model->Verts->Element(i).pVertex>=0 && Model->Verts->Element(i).pVertex<Model->Points->Num() )
-			Model->Verts->Element(i).pVertex = PointRemap[Model->Verts->Element(i).pVertex];
+	for( i=0; i<Model->Verts.Num(); i++ )
+		if( Model->Verts(i).pVertex>=0 && Model->Verts(i).pVertex<Model->Points.Num() )
+			Model->Verts(i).pVertex = PointRemap[Model->Verts(i).pVertex];
 
 	// Remap Surfs.
-	for( INT i=0; i<Model->Surfs->Num(); i++ )
-		if( Model->Surfs->Element(i).pBase>=0 && Model->Surfs->Element(i).pBase<Model->Points->Num() )
-			Model->Surfs->Element(i).pBase = PointRemap[Model->Surfs->Element(i).pBase];
+	for( i=0; i<Model->Surfs.Num(); i++ )
+		if( Model->Surfs(i).pBase>=0 && Model->Surfs(i).pBase<Model->Points.Num() )
+			Model->Surfs(i).pBase = PointRemap[Model->Surfs(i).pBase];
 
 	// Remove duplicate points from nodes.
-	for( INT i=0; i<Model->Nodes->Num(); i++ )
+	for( i=0; i<Model->Nodes.Num(); i++ )
 	{
-		FBspNode &Node = Model->Nodes->Element(i);
-		FVert *Pool = &Model->Verts->Element(Node.iVertPool);
+		FBspNode &Node = Model->Nodes(i);
+		FVert *Pool = &Model->Verts(Node.iVertPool);
 		
 		int k=0;
 		for( int j=0; j<Node.NumVertices; j++ )
@@ -2434,7 +2458,7 @@ void MergeNearPoints( UModel *Model, FLOAT Dist )
 	}
 
 	// Success.
-	debugf( NAME_Log, "MergeNearPoints merged %i/%i, collapsed %i", Merged, Model->Points->Num(), Collapsed );
+	debugf( NAME_Log, TEXT("MergeNearPoints merged %i/%i, collapsed %i"), Merged, Model->Points.Num(), Collapsed );
 	Mark.Pop();
 	unguard;
 }
@@ -2448,11 +2472,12 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 {
 	guard(UEditorEngine::bspOptGeom);
 	FPointVertList PointVerts;
+	INT i;
 
-	debugf( NAME_Log, "BspOptGeom begin" );
+	debugf( NAME_Log, TEXT("BspOptGeom begin") );
 
 	if( GUndo )
-		Trans->ForceOverflow( "Geometry optimization" );
+		Trans->Reset( TEXT("Geometry optimization") );
 
 	MergeNearPoints			(Model,0.25);
 	bspRefresh				(Model,0);
@@ -2460,11 +2485,11 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 	PointVerts.AddAllNodes	();
 
 	// First four entries are reserved for view-clipped sides.
-	Model->Verts->NumSharedSides = 4;
+	Model->NumSharedSides = 4;
 	
 	// Mark all sides as unlinked.
-	for( int i=0; i<Model->Verts->Num(); i++ )
-		Model->Verts->Element(i).iSide = INDEX_NONE;
+	for( INT i=0; i<Model->Verts.Num(); i++ )
+		Model->Verts(i).iSide = INDEX_NONE;
 
 	INT TeesFound = 0, Distributed = 0;
 
@@ -2472,9 +2497,9 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 	// two shared sides, then filtering them down through the BSP and adding them to
 	// the sides they belong on.
 	guard(1);
-	for( INT iNode=0; iNode < Model->Nodes->Num(); iNode++ )
+	for( INT iNode=0; iNode < Model->Nodes.Num(); iNode++ )
 	{
-		FBspNode &Node = Model->Nodes->Element(iNode);
+		FBspNode &Node = Model->Nodes(iNode);
 		
 		// Loop through all sides (side := line from PrevVert to ThisVert)		
 		for( BYTE ThisVert=0; ThisVert < Node.NumVertices; ThisVert++ )
@@ -2483,8 +2508,8 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 
 			// Count number of nodes sharing this side, i.e. number of nodes for
 			// which two adjacent vertices are identical to this side's two vertices.
-			for( FPointVert *PV1 = PointVerts.Index[Model->Verts->Element(Node.iVertPool+ThisVert).pVertex]; PV1; PV1=PV1->Next )
-				for( FPointVert *PV2 = PointVerts.Index[Model->Verts->Element(Node.iVertPool+PrevVert).pVertex]; PV2; PV2=PV2->Next )
+			for( FPointVert* PV1 = PointVerts.Index[Model->Verts(Node.iVertPool+ThisVert).pVertex]; PV1; PV1=PV1->Next )
+				for( FPointVert* PV2 = PointVerts.Index[Model->Verts(Node.iVertPool+PrevVert).pVertex]; PV2; PV2=PV2->Next )
 					if( PV1->iNode==PV2->iNode && PV1->iNode!=iNode )
 						goto SkipIt;
 
@@ -2494,8 +2519,8 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 			// and may increase the number of nodes in the Bsp.
 			TeesFound++;
 			Distributed = 0;
-			Distributed += DistributePoint( Model, &PointVerts, 0, Model->Verts->Element(Node.iVertPool+ThisVert).pVertex );
-			Distributed += DistributePoint( Model, &PointVerts, 0, Model->Verts->Element(Node.iVertPool+PrevVert).pVertex );
+			Distributed += DistributePoint( Model, &PointVerts, 0, Model->Verts(Node.iVertPool+ThisVert).pVertex );
+			Distributed += DistributePoint( Model, &PointVerts, 0, Model->Verts(Node.iVertPool+PrevVert).pVertex );
 			SkipIt:;
 		}
 	}
@@ -2503,32 +2528,32 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 
 	// Build side links
 	// Definition of side: Side (i) links node vertex (i) to vertex ((i+1)%n)
-	debugf( NAME_Log, "BspOptGeom building sidelinks" );
+	debugf( NAME_Log, TEXT("BspOptGeom building sidelinks") );
 
 	PointVerts.Free			();
 	PointVerts.Alloc		(Model);
 	PointVerts.AddAllNodes	();
 
 	guard(2);
-	for( INT iNode=0; iNode < Model->Nodes->Num(); iNode++ )
+	for( INT iNode=0; iNode < Model->Nodes.Num(); iNode++ )
 	{
-		FBspNode &Node = Model->Nodes->Element(iNode);		
+		FBspNode &Node = Model->Nodes(iNode);		
 		for( BYTE ThisVert=0; ThisVert < Node.NumVertices; ThisVert++ )
 		{
-			if( Model->Verts->Element(Node.iVertPool+ThisVert).iSide == INDEX_NONE )
+			if( Model->Verts(Node.iVertPool+ThisVert).iSide == INDEX_NONE )
 			{
 				// See if this node links to another one.
 				BYTE PrevVert = (ThisVert>0) ? (ThisVert - 1) : (Node.NumVertices-1);
-				for( FPointVert *PV1=PointVerts.Index[Model->Verts->Element(Node.iVertPool+ThisVert).pVertex]; PV1; PV1=PV1->Next )
+				for( FPointVert* PV1=PointVerts.Index[Model->Verts(Node.iVertPool+ThisVert).pVertex]; PV1; PV1=PV1->Next )
 				{
-					for( FPointVert *PV2=PointVerts.Index[Model->Verts->Element(Node.iVertPool+PrevVert).pVertex]; PV2; PV2=PV2->Next )
+					for( FPointVert* PV2=PointVerts.Index[Model->Verts(Node.iVertPool+PrevVert).pVertex]; PV2; PV2=PV2->Next )
 					{
 						if( PV1->iNode==PV2->iNode && PV1->iNode!=iNode )
 						{
 							// Make sure that the other node's two vertices are adjacent and
 							// ordered opposite this node's vertices.
 							INT		    iOtherNode	= PV2->iNode;
-							FBspNode	&OtherNode	= Model->Nodes->Element(iOtherNode);
+							FBspNode	&OtherNode	= Model->Nodes(iOtherNode);
 
 							INT Delta = 
 								(OtherNode.NumVertices + PV2->nVertex - PV1->nVertex) % 
@@ -2539,14 +2564,14 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 								// Side is properly linked!
 								INT OtherVert = PV2->nVertex;
 								INT iSide;
-								if( Model->Verts->Element(OtherNode.iVertPool+OtherVert).iSide==INDEX_NONE )
-									iSide = Model->Verts->NumSharedSides++;
+								if( Model->Verts(OtherNode.iVertPool+OtherVert).iSide==INDEX_NONE )
+									iSide = Model->NumSharedSides++;
 								else
-									iSide = Model->Verts->Element(OtherNode.iVertPool+OtherVert).iSide;
+									iSide = Model->Verts(OtherNode.iVertPool+OtherVert).iSide;
 									
 								// Link both sides to the shared side.
-								Model->Verts->Element( Node.iVertPool + ThisVert ).iSide
-								=	Model->Verts->Element(OtherNode.iVertPool+OtherVert).iSide
+								Model->Verts( Node.iVertPool + ThisVert ).iSide
+								=	Model->Verts( OtherNode.iVertPool+OtherVert ).iSide
 								=	iSide;
 								goto SkipSide;
 							}
@@ -2567,12 +2592,12 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 	unguard;
 
 	// Gather stats.
-	int i=0; int j=0;
+	i=0; int j=0;
 	guard(3);
-	for( INT iNode=0; iNode < Model->Nodes->Num(); iNode++ )
+	for( INT iNode=0; iNode < Model->Nodes.Num(); iNode++ )
 	{
-		FBspNode	&Node		= Model->Nodes->Element(iNode);
-		FVert		*VertPool	= &Model->Verts->Element(Node.iVertPool);
+		FBspNode&	Node		= Model->Nodes(iNode);
+		FVert*		VertPool	= &Model->Verts(Node.iVertPool);
 		
 		i += Node.NumVertices;
 		for( BYTE ThisVert=0; ThisVert < Node.NumVertices; ThisVert++ )
@@ -2582,8 +2607,8 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 	unguard;
 
 	// Done.
-	debugf( NAME_Log, "BspOptGeom end" );
-	debugf( NAME_Log, "Processed %i T-points, linked: %i/%i sides", TeesFound, j, i );
+	debugf( NAME_Log, TEXT("BspOptGeom end") );
+	debugf( NAME_Log, TEXT("Processed %i T-points, linked: %i/%i sides"), TeesFound, j, i );
 
 	PointVerts.Free();
 	unguard;
@@ -2595,7 +2620,7 @@ void UEditorEngine::bspOptGeom( UModel *Model )
 
 void TagReferencedNodes( UModel *Model, INT *NodeRef, INT *PolyRef, INT iNode )
 {
-	FBspNode &Node = Model->Nodes->Element(iNode);
+	FBspNode &Node = Model->Nodes(iNode);
 
 	NodeRef[iNode     ] = 0;
 	PolyRef[Node.iSurf] = 0;
@@ -2618,37 +2643,40 @@ void UEditorEngine::bspRefresh( UModel *Model, int NoRemapSurfs )
 	BYTE  B;
 
 	// Remove unreferenced Bsp surfs.
-	NodeRef		= new(GMem,MEM_Oned,Model->Nodes->Num())INT;
-	PolyRef		= new(GMem,MEM_Oned,Model->Surfs->Num())INT;
-	if( Model->Nodes->Num() > 0 )
+	NodeRef		= new(GMem,MEM_Oned,Model->Nodes.Num())INT;
+	PolyRef		= new(GMem,MEM_Oned,Model->Surfs.Num())INT;
+	if( Model->Nodes.Num() > 0 )
 		TagReferencedNodes( Model, NodeRef, PolyRef, 0 );
 
 	if( NoRemapSurfs )
-		appMemset(PolyRef,0,Model->Surfs->Num() * sizeof (INT));
+		appMemzero(PolyRef,Model->Surfs.Num() * sizeof (INT));
 
 	// Remap Bsp nodes and surfs.
 	int n=0;
-	for( i=0; i<Model->Surfs->Num(); i++ ) if (PolyRef[i]!=INDEX_NONE)
+	for( i=0; i<Model->Surfs.Num(); i++ )
 	{
-		Model->Surfs->Element(n) = Model->Surfs->Element(i);
-		PolyRef[i]=n++;
+		if( PolyRef[i]!=INDEX_NONE )
+		{
+			Model->Surfs(n) = Model->Surfs(i);
+			PolyRef[i]=n++;
+		}
 	}
-	debugf( NAME_Log, "Polys: %i -> %i", Model->Surfs->Num(), n );
-	Model->Surfs->SetNum( n );
+	debugf( NAME_Log, TEXT("Polys: %i -> %i"), Model->Surfs.Num(), n );
+	Model->Surfs.Remove( n, Model->Surfs.Num()-n );
 
 	n=0;
-	for( i=0; i<Model->Nodes->Num(); i++ ) if( NodeRef[i]!=INDEX_NONE )
+	for( i=0; i<Model->Nodes.Num(); i++ ) if( NodeRef[i]!=INDEX_NONE )
 	{
-		Model->Nodes->Element(n) = Model->Nodes->Element(i);
+		Model->Nodes(n) = Model->Nodes(i);
 		NodeRef[i]=n++;
 	}
-	debugf( NAME_Log, "Nodes: %i -> %i", Model->Nodes->Num(), n );
-	Model->Nodes->SetNum( n );
+	debugf( NAME_Log, TEXT("Nodes: %i -> %i"), Model->Nodes.Num(), n );
+	Model->Nodes.Remove( n, Model->Nodes.Num()-n  );
 
 	// Update Bsp nodes.
-	for( i=0; i<Model->Nodes->Num(); i++ )
+	for( i=0; i<Model->Nodes.Num(); i++ )
 	{
-		FBspNode *Node = &Model->Nodes->Element(i);
+		FBspNode *Node = &Model->Nodes(i);
 		Node->iSurf = PolyRef[Node->iSurf];
 		if (Node->iFront != INDEX_NONE) Node->iFront = NodeRef[Node->iFront];
 		if (Node->iBack  != INDEX_NONE) Node->iBack  = NodeRef[Node->iBack];
@@ -2656,13 +2684,13 @@ void UEditorEngine::bspRefresh( UModel *Model, int NoRemapSurfs )
 	}
 
 	// Remove unreferenced points and vectors.
-	VectorRef = new(GMem,MEM_Oned,Model->Vectors->Num())INT;
-	PointRef  = new(GMem,MEM_Oned,Model->Points->Num ())INT;
+	VectorRef = new(GMem,MEM_Oned,Model->Vectors.Num())INT;
+	PointRef  = new(GMem,MEM_Oned,Model->Points .Num ())INT;
 
 	// Check Bsp surfs.
-	for( i=0; i<Model->Surfs->Num(); i++ )
+	for( i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Surf = &Model->Surfs->Element(i);
+		FBspSurf *Surf = &Model->Surfs(i);
 		VectorRef [Surf->vNormal   ] = 0;
 		VectorRef [Surf->vTextureU ] = 0;
 		VectorRef [Surf->vTextureV ] = 0;
@@ -2670,11 +2698,11 @@ void UEditorEngine::bspRefresh( UModel *Model, int NoRemapSurfs )
 	}
 
 	// Check Bsp nodes.
-	for( i=0; i<Model->Nodes->Num(); i++ )
+	for( i=0; i<Model->Nodes.Num(); i++ )
 	{
 		// Tag all points used by nodes.
-		FBspNode	*Node		= &Model->Nodes->Element(i);
-		FVert		*VertPool	= &Model->Verts->Element(Node->iVertPool);
+		FBspNode*	Node		= &Model->Nodes(i);
+		FVert*		VertPool	= &Model->Verts(Node->iVertPool);
 		for( B=0; B<Node->NumVertices;  B++ )
 		{			
 			PointRef[VertPool->pVertex] = 0;
@@ -2685,28 +2713,28 @@ void UEditorEngine::bspRefresh( UModel *Model, int NoRemapSurfs )
 
 	// Remap points.
 	n=0; 
-	for( i=0; i<Model->Points->Num(); i++ ) if( PointRef[i]!=INDEX_NONE )
+	for( i=0; i<Model->Points.Num(); i++ ) if( PointRef[i]!=INDEX_NONE )
 	{
-		Model->Points->Element(n) = Model->Points->Element(i);
+		Model->Points(n) = Model->Points(i);
 		PointRef[i] = n++;
 	}
-	debugf( NAME_Log, "Points: %i -> %i", Model->Points->Num(), n );
-	Model->Points->SetNum( n );
-	check(Model->Points->Num()==n);
+	debugf( NAME_Log, TEXT("Points: %i -> %i"), Model->Points.Num(), n );
+	Model->Points.Remove( n, Model->Points.Num()-n );
+	check(Model->Points.Num()==n);
 
 	// Remap vectors.
-	n=0; for (i=0; i<Model->Vectors->Num(); i++) if (VectorRef[i]!=INDEX_NONE)
+	n=0; for (i=0; i<Model->Vectors.Num(); i++) if (VectorRef[i]!=INDEX_NONE)
 	{
-		Model->Vectors->Element(n) = Model->Vectors->Element(i);
+		Model->Vectors(n) = Model->Vectors(i);
 		VectorRef[i] = n++;
 	}
-	debugf( NAME_Log, "Vectors: %i -> %i", Model->Vectors->Num(), n );
-	Model->Vectors->SetNum( n );
+	debugf( NAME_Log, TEXT("Vectors: %i -> %i"), Model->Vectors.Num(), n );
+	Model->Vectors.Remove( n, Model->Vectors.Num()-n );
 
 	// Update Bsp surfs.
-	for( i=0; i<Model->Surfs->Num(); i++ )
+	for( i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Surf	= &Model->Surfs->Element(i);
+		FBspSurf *Surf	= &Model->Surfs(i);
 		Surf->vNormal   = VectorRef [Surf->vNormal  ];
 		Surf->vTextureU = VectorRef [Surf->vTextureU];
 		Surf->vTextureV = VectorRef [Surf->vTextureV];
@@ -2714,10 +2742,10 @@ void UEditorEngine::bspRefresh( UModel *Model, int NoRemapSurfs )
 	}
 
 	// Update Bsp nodes.
-	for( i=0; i<Model->Nodes->Num(); i++ )
+	for( i=0; i<Model->Nodes.Num(); i++ )
 	{
-		FBspNode	*Node		= &Model->Nodes->Element(i);
-		FVert		*VertPool	= &Model->Verts->Element(Node->iVertPool);
+		FBspNode*	Node		= &Model->Nodes(i);
+		FVert*		VertPool	= &Model->Verts(Node->iVertPool);
 		for( B=0; B<Node->NumVertices;  B++ )
 		{			
 			VertPool->pVertex = PointRef [VertPool->pVertex];
@@ -2727,11 +2755,7 @@ void UEditorEngine::bspRefresh( UModel *Model, int NoRemapSurfs )
 	}
 
 	// Shrink the objects.
-	Model->Nodes->Shrink();
-	Model->Surfs->Shrink();
-	Model->Points->Shrink();
-	Model->Vectors->Shrink();
-	Model->Verts->Shrink();
+	Model->ShrinkModel();
 
 	Mark.Pop();
 	unguard;

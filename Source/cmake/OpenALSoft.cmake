@@ -1,32 +1,35 @@
-# OpenALSoft.cmake — openal-soft, the ufront fork, built from source for the web and for native Linux.
+# OpenALSoft.cmake — openal-soft, the project's fork, for the web build and for native Linux.
 #
-#   ufront_openal_soft(PLATFORM <WEB|NATIVE> EAX <ON|OFF>)   -> defines the target `OpenAL`
-#     WEB    a STATIC archive linked into the wasm, mixed on its own pthread and played by an AudioWorklet
-#            (the `web` backend on the fork's ufront/web branch): 5.1/7.1 where the device has it, HRTF on
-#            request, EFX reverb, the launcher's audio buffer settings (Module.alsoftConfig).
-#     NATIVE a SHARED libopenal.so.1 that NOpenALDrv links (DT_NEEDED) and the build copies beside the
-#            binary, found through $ORIGIN, so native plays through the same library as the web rather than
-#            the distro's. Its backends are whatever the host's headers allowed at configure time, each
-#            dlopen'd at run time.
-#     ANDROID a STATIC archive linked into libUnreal.so, on the NDK's OpenSL ES (its one backend).
+#   ufront_openal_soft(PLATFORM <WEB|NATIVE|ANDROID> EAX <ON|OFF>)   -> defines the target `OpenAL`
+#     WEB     a STATIC archive linked into the wasm, mixed on its own pthread and played by an AudioWorklet
+#             (the `web` backend on the fork's ufront/web branch): 5.1/7.1 where the device has it, HRTF on
+#             request, EFX reverb, the launcher's audio buffer settings (Module.alsoftConfig).
+#     NATIVE  a SHARED libopenal.so.1 that NOpenALDrv links (DT_NEEDED) and the launcher copies beside the
+#             binary, found through $ORIGIN, so native plays through the same library as the web.
+#             Backends are whatever the host's headers allowed at configure time, each dlopen'd at run time.
+#     ANDROID a STATIC archive linked into the game library, playing through OpenSL ES. No C++20 modules
+#             (the NDK's clang rejects libc++'s range adaptors across a module boundary) and no RTKit (its
+#             probe would find the build machine's D-Bus headers).
 #
 # The fork: https://github.com/10-p/openal-soft-web `ufront/web` = openal-soft 1.25.2 + the Web Audio backend
-# + the wasm build patches (all under __EMSCRIPTEN__). A branch, so a rebuild takes its tip
+# + the wasm build patches (all under __EMSCRIPTEN__). A branch: a rebuild takes its tip
 # (cmake/ArtifactDeps.cmake records it in meta.json).
 #
-# What the function takes care of:
-#  1. Flags. -fpack-struct=4 and -Wno-address-of-packed-member are removed from every openal-soft target's
-#     compile options, and four clang-compat flags from CMAKE_CXX_FLAGS for its configure (this engine sets
-#     none of them). openal-soft pins its own CXX_STANDARD 20 per target.
-#  2. Exceptions (web). openal-soft reports every AL error by throwing and catching it at the API boundary,
-#     so its objects are compiled with -fexceptions and the engine link adds -sNO_DISABLE_EXCEPTION_CATCHING;
-#     the engine's own objects keep Emscripten's default -fignore-exceptions (no invoke_ trampolines through
-#     the package loader). Wasm-native exceptions cannot coexist with ASYNCIFY. Natively g++ has exceptions on.
-#  3. SIMD (web). Its SSE mixers compile through Emscripten's translation headers (-msimd128 -msse4.1).
-#     NEON is OFF: its header check passes on Emscripten and the runtime would prefer it. Natively the
-#     mixers are selected by cpuid at run time.
+# What this has to get right:
+#  1. The engine's flags are not openal-soft's. Directory compile options (UE1's -fpack-struct=4 above all:
+#     libc++'s structs would stop matching) are stripped from its targets after they exist, and the
+#     engine's clang-compat C++ flags are dropped from CMAKE_CXX_FLAGS for its configure. openal-soft pins
+#     its own CXX_STANDARD 20 per target.
+#  2. Exceptions (web). openal-soft reports every AL error by throwing and catching it at the API boundary.
+#     Its wasm objects are compiled with Emscripten's JS exceptions (-fexceptions) and the engine link must
+#     add -sNO_DISABLE_EXCEPTION_CATCHING; the engine's own objects stay -fignore-exceptions (no invoke_
+#     trampolines through the package loader). Wasm-native exceptions cannot coexist with ASYNCIFY.
+#     Natively g++ has exceptions on, so nothing to do.
+#  3. SIMD (web): its hand-written SSE mixers compile through Emscripten's translation headers (-msimd128
+#     -msse4.1). NEON must be OFF: its header check passes on Emscripten and the runtime would prefer it.
+#     Natively the mixers are selected by cpuid at run time, at either pointer width (-m32 included).
 #
-# Call it after the engine's global compile options (a shared-memory web link needs atomics/bulk-memory on
+# Call it AFTER the engine's global compile options (a shared-memory web link needs atomics/bulk-memory on
 # every object) and before the target that links `OpenAL`.
 function(ufront_openal_soft)
   cmake_parse_arguments(ARG "" "PLATFORM;EAX" "" ${ARGN})
@@ -62,12 +65,11 @@ function(ufront_openal_soft)
     set(ALSOFT_DLOPEN OFF CACHE BOOL "" FORCE)
     set(ALSOFT_BACKEND_OPENSL ON CACHE BOOL "" FORCE)
     set(ALSOFT_REQUIRE_OPENSL ON CACHE BOOL "" FORCE)
-    # The desktop backends never probe the NDK's sysroot for headers it does not have.
+    # The desktop backends stay off: their pkg-config probes find the build machine's libraries (PipeWire), not the
+    # NDK's, and the link would ask for them.
     foreach(_al_be PIPEWIRE PULSEAUDIO ALSA OSS JACK SNDIO)
       set(ALSOFT_BACKEND_${_al_be} OFF CACHE BOOL "" FORCE)
     endforeach()
-    # No C++20 modules: the NDK's clang rejects libc++'s range adaptors instantiated across a module boundary.
-    # No RTKit: Android has no D-Bus.
     set(ALSOFT_ENABLE_MODULES OFF CACHE BOOL "" FORCE)
     set(ALSOFT_RTKIT OFF CACHE BOOL "" FORCE)
   else()
@@ -84,8 +86,8 @@ function(ufront_openal_soft)
   set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
   FetchContent_MakeAvailable(OpenALSoft)
 
-  # Remove the packing flags (see 1. above) from every target in openal-soft's tree, subdirectories included
-  # (its bundled fmt is one).
+  # Strip the engine's directory-level compile options that must not reach openal-soft (see 1. above) from
+  # every target in its tree, subdirectories included (its bundled fmt is one).
   set(_al_dirs "${openalsoft_SOURCE_DIR}")
   while(_al_dirs)
     list(POP_FRONT _al_dirs _dir)
@@ -108,8 +110,8 @@ function(ufront_openal_soft)
     message(FATAL_ERROR "openal-soft: expected target 'OpenAL' was not created")
   endif()
   if(ARG_PLATFORM STREQUAL "NATIVE")
-    # The engine sets an empty CMAKE_SHARED_LIBRARY_PREFIX (Engine.so, NOpenALDrv.so) and the subproject
-    # inherits it, which would name this `openal.so.1`; give it back its `lib` prefix.
+    # UE1 builds its own modules without the `lib` prefix (Engine.so, NOpenALDrv.so) and the subproject
+    # inherits that, which would make this `openal.so.1`. Keep the name the world knows.
     set_target_properties(OpenAL PROPERTIES PREFIX "lib")
   endif()
   message(STATUS "openal-soft (${ARG_PLATFORM}): ${OPENALSOFT_GIT_REPOSITORY}@${OPENALSOFT_GIT_TAG}, EAX=${ARG_EAX}")

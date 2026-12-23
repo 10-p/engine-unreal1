@@ -1,8 +1,9 @@
 /*=============================================================================
 	UnCorObj.h: Standard core object definitions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 =============================================================================*/
-#pragma pack (push,4) /* 4-byte packing on every target: these classes mirror UnrealScript's layout */
+
+#pragma pack (push,4) /* script-mirrored classes keep the Win32 /Zp4 layout on every target */
 
 /*-----------------------------------------------------------------------------
 	UPackage.
@@ -13,10 +14,11 @@
 //
 class CORE_API UPackage : public UObject
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UPackage,UObject,0)
+	DECLARE_CLASS(UPackage,UObject,0)
 
 	// Variables.
 	void* DllHandle;
+	UBOOL AttemptedBind;
 	DWORD PackageFlags;
 
 	// Constructors.
@@ -27,8 +29,7 @@ class CORE_API UPackage : public UObject
 	void Serialize( FArchive& Ar );
 
 	// UPackage interface.
-	void Bind();
-	void* GetDllExport( const char* ExportName, UBOOL Checked );
+	void* GetDllExport( const TCHAR* ExportName, UBOOL Checked );
 };
 
 /*-----------------------------------------------------------------------------
@@ -42,6 +43,46 @@ class CORE_API USubsystem : public UObject, public FExec
 {
 	DECLARE_ABSTRACT_CLASS(USubsystem,UObject,CLASS_Transient)
 	NO_DEFAULT_CONSTRUCTOR(USubsystem)
+
+	// USubsystem interface.
+	virtual void Tick( FLOAT DeltaTime )
+	{}
+};
+
+/*-----------------------------------------------------------------------------
+	UCommandlet.
+-----------------------------------------------------------------------------*/
+
+//
+// A command-line applet.
+//
+struct UCommandlet_eventMain_Parms
+{
+	FString InParms;
+	INT ReturnValue;
+};
+class CORE_API UCommandlet : public UObject
+{
+	DECLARE_CLASS(UCommandlet,UObject,CLASS_Transient|CLASS_Abstract|CLASS_Localized)
+	FString HelpCmd, HelpOneLiner, HelpUsage, HelpWebLink;
+	FStringNoInit HelpParm[16], HelpDesc[16];
+	UCommandlet();
+	BITFIELD LogToStdout   :1;
+	BITFIELD IsServer      :1;
+	BITFIELD IsClient      :1;
+	BITFIELD IsEditor      :1;
+	BITFIELD LazyLoad      :1;
+	BITFIELD ShowErrorCount:1;
+	BITFIELD ShowBanner    :1;
+	virtual INT Main( const TCHAR* Parms );
+	DECLARE_FUNCTION(execMain)
+    INT eventMain(const FString& InParms)
+    {
+		UCommandlet_eventMain_Parms Parms;
+        Parms.InParms=InParms;
+        ProcessEvent(FindFunctionChecked(NAME_Main),&Parms);
+		return Parms.ReturnValue;
+    }
 };
 
 /*-----------------------------------------------------------------------------
@@ -55,6 +96,7 @@ class CORE_API ULanguage : public UObject
 {
 	DECLARE_ABSTRACT_CLASS(ULanguage,UObject,CLASS_Transient)
 	NO_DEFAULT_CONSTRUCTOR(ULanguage)
+	ULanguage* SuperLanguage;
 };
 
 /*-----------------------------------------------------------------------------
@@ -67,67 +109,20 @@ class CORE_API ULanguage : public UObject
 //
 class CORE_API UTextBuffer : public UObject, public FOutputDevice
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UTextBuffer,UObject,0)
+	DECLARE_CLASS(UTextBuffer,UObject,0)
 
 	// Variables.
 	INT Pos, Top;
 	FString Text;
 
 	// Constructors.
-	UTextBuffer() {}
+	UTextBuffer( const TCHAR* Str=TEXT("") );
 
 	// UObject interface.
-	void Export( FOutputDevice& Out, const char* FileType, int Indent );
 	void Serialize( FArchive& Ar );
 
 	// FOutputDevice interface.
-	void WriteBinary( const void* Data, int Length, EName MsgType=NAME_None );
-};
-
-/*----------------------------------------------------------------------------
-	UFactory.
-----------------------------------------------------------------------------*/
-
-//
-// An object responsible for creating and importing new objects.
-//
-class CORE_API UFactory : public UObject
-{
-	DECLARE_ABSTRACT_CLASS(UFactory,UObject,0)
-
-	// Variables.
-	UClass*         SupportedClass;
-	TArray<FString> Formats;
-	UBOOL            bCreateNew;
-
-	// Constructor.
-	UFactory();
-
-	// UFactory interface.
-	virtual UObject* Create( UClass* Class, UObject* InParent, FName Name, UObject* Context, const char* Type, const char*& Buffer, const char* BufferEnd, FFeedbackContext* Warn=NULL )=0;
-};
-
-/*----------------------------------------------------------------------------
-	UExporter.
-----------------------------------------------------------------------------*/
-
-//
-// An object responsible for exporting other objects to files.
-//
-class CORE_API UExporter : public UObject
-{
-	DECLARE_ABSTRACT_CLASS(UExporter,UObject,0)
-
-	// Variables.
-	UClass*         SupportedClass;
-	TArray<FString> Formats;
-	FString			FormatError;
-
-	// Constructor.
-	UExporter();
-
-	// UExporter interface.
-	virtual UBOOL Export( UObject* Object, const char* Type, FArchive& Ar, FFeedbackContext* Warn=NULL )=0;
+	void Serialize( const TCHAR* Data, EName Event );
 };
 
 /*----------------------------------------------------------------------------
@@ -139,21 +134,23 @@ class CORE_API USystem : public USubsystem
 	DECLARE_CLASS(USystem,USubsystem,CLASS_Config)
 
 	// Variables.
-	char Paths[96][16];
-	char SavePath[96];
-	char CachePath[96];
-	char CacheExt[32];
-	FName Suppress[16];
 	INT PurgeCacheDays;
+	FString SavePath;
+	FString CachePath;
+	FString CacheExt;
+	TArray<FString> Paths;
+	TArray<FName> Suppress;
 
 	// Constructors.
-	static void InternalClassInitializer( UClass* Class );
+	void StaticConstructor();
+	USystem();
 
-	// FOutputDevice interface.
-	UBOOL Exec( const char* Cmd, FOutputDevice* Out );
+	// FExec interface.
+	UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
 };
 
-#pragma pack (pop)
 /*----------------------------------------------------------------------------
 	The End.
 ----------------------------------------------------------------------------*/
+
+#pragma pack (pop)

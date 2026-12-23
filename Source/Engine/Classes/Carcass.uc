@@ -1,8 +1,8 @@
 //=============================================================================
 // Carcass.
 //=============================================================================
-class Carcass expands Decoration
-	intrinsic;
+class Carcass extends Decoration
+	native;
 
 // Sprite.
 #exec Texture Import File=Textures\Corpse.pcx Name=S_Corpse Mips=Off Flags=2
@@ -15,13 +15,7 @@ var() bool bReducedHeight;
 var bool bDecorative;
 var bool bSlidingCarcass;
 var int CumulativeDamage;
-
-replication
-{
-	// Functions server can call.
-	reliable if( Role==ROLE_Authority )
-		ClientExtraChunks;
-}
+var PlayerReplicationInfo PlayerOwner;
 
 var Pawn Bugs;
 
@@ -51,8 +45,9 @@ var Pawn Bugs;
 		destroy();
 	}
 	
-	function ClientExtraChunks()
+	static simulated function bool AllowChunk(int N, name A)
 	{
+		return true;
 	}
 
 	function TakeDamage( int Damage, Pawn instigatedBy, Vector hitlocation, 
@@ -135,7 +130,7 @@ defaultproperties
      bStatic=False
      DrawType=DT_Mesh
 	 Texture=S_Corpse
-     bMeshCurvy=True
+     bMeshCurvy=False
 	 bStasis=False
      CollisionRadius=+00018.000000
      CollisionHeight=+00004.000000

@@ -1,180 +1,146 @@
 /*=============================================================================
 	UnChan.h: Unreal datachannel class.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
 /*-----------------------------------------------------------------------------
-	Types.
------------------------------------------------------------------------------*/
-
-// Types of channels.
-enum EChannelType : int
-{
-	CHTYPE_None			= 0,  // Invalid type.
-	CHTYPE_Control		= 1,  // Connection control.
-	CHTYPE_Actor  		= 2,  // Actor-update channel.
-	CHTYPE_File         = 3,  // Binary file transfer.
-	CHTYPE_MAX          = 32, // Maximum.
-};
-
-// Channel state.
-enum EChannelState
-{
-	UCHAN_Open          = 0, // Channel is open.
-	UCHAN_Closing       = 1, // Channel is closing and awaiting acknowledgement.
-};
-
-// Up to this many reliable channel bunches may be buffered.
-enum {RELIABLE_BUFFER=32};
-
-// Sequence numbers.
-enum EBunchSequences
-{
-	SEQ_None			= 0, // No sequence number.
-	SEQ_Initial			= 1, // Initial sequence.
-	SEQ_First			= 2, // First wraparound sequence.
-};
-
-// Channel flags.
-enum EChannelFlags
-{
-	CHF_Mask           = 0x07ff, // Mask to get channel number.
-	CHF_Ack            = 0x1000, // Acknowledging a packet.
-	CHF_Close          = 0x2000, // Requesting to open a connection to the remote.
-	CHF_Reliable       = 0x4000, // This packet is reliable and sequenced.
-	CHF_AckNak         = 0x8000, // When applied on top of Ack, represents negative acknowledgement.
-};
-
-/*-----------------------------------------------------------------------------
-	Channel type registry.
------------------------------------------------------------------------------*/
-
-// Global channel type functions.
-BYTE GAutoRegisterChannel( INT ChType, FChannel* (*Constructor)( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally ) );
-UBOOL GIsKnownChannelType( INT Type );
-
-// Goes inside class definition,
-#define DECLARE_CHTYPE(chtype,chclass) \
-public: \
-	enum : int {ChannelType=chtype}; \
-	static FChannel* Construct( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally ) \
-		{return new chclass( InConnection, InChIndex, InOpenedLocally );}
-
-// Channel type autoregistration macro.
-#define IMPLEMENT_CHTYPE(chclass) \
-	BYTE autoregisterI##chclass = GAutoRegisterChannel( chclass::ChannelType, chclass::Construct );
-
-// Channel table.
-extern ENGINE_API FChannel* (*GChannelConstructors[CHTYPE_MAX])( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally );
-
-/*-----------------------------------------------------------------------------
-	FChannel base class.
+	UChannel base class.
 -----------------------------------------------------------------------------*/
 
 //
 // Base class of communication channels.
 //
-class ENGINE_API FChannel : public FOutputDevice
+class ENGINE_API UChannel : public UObject
 {
-public:
+	DECLARE_ABSTRACT_CLASS(UChannel,UObject,CLASS_Transient);
+
 	// Variables.
-	UNetConnection*	Connection;     // Owner connection.
+	UNetConnection*	Connection;		// Owner connection.
+	UBOOL			OpenAcked;		// Whether open has been acknowledged.
+	UBOOL			Closing;		// State of the channel.
 	INT             ChIndex;		// Index of this channel.
-	INT				OpenedLocally;  // Whether channel was opened locally or by remote.
-	EChannelState	State;			// State of the channel.
+	INT				OpenedLocally;	// Whether channel was opened locally or by remote.
+	INT				OpenPacketId;	// Packet the spawn message was sent in.
+	UBOOL			OpenTemporary;	// Opened temporarily.
 	EChannelType	ChType;			// Type of this channel.
-	DOUBLE			CloseTime;      // Time initial close-request was sent.
+	INT				NumInRec;		// Number of packets in InRec.
+	INT				NumOutRec;		// Number of packets in OutRec.
+	INT				NegotiatedVer;	// Negotiated version of engine = Min(client version, server version).
+	FInBunch*		InRec;			// Incoming data with queued dependencies.
+	FOutBunch*		OutRec;			// Outgoing reliable unacked data.
+	UBOOL			Broken;			// Has met a bad bunch and ignores everything it receives afterwards.
 
-	// Unsorted record of outgoing unacked data, NULL entries are blanked.
-	FOutBunch*      OutRec[RELIABLE_BUFFER];
-	DOUBLE			OutTime[RELIABLE_BUFFER];
-
-	// Unsorted record of incoming queued up data with dependencies on unreceived data.
-	FInBunch*       InRec[RELIABLE_BUFFER];
-
-	// FOutputDevice dummy interface.
-	void WriteBinary( const void* Data, int Length, EName MsgType ) {}
+	// Statics.
+	static UClass* ChannelClasses[CHTYPE_MAX];
+	static UBOOL IsKnownChannelType( INT Type );
 
 	// Constructor.
-	FChannel( INT InChType, UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally );
-	virtual ~FChannel();
+	UChannel();
+	void Destroy();
 
-	// FChannel interface.
+	// UChannel interface.
+	virtual void Init( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally );
+	virtual void SetClosingFlag();
 	virtual void Close();
-	virtual char* Describe( char* String256 );
+	virtual FString Describe();
 	virtual void ReceivedBunch( FInBunch& Bunch )=0;
+	virtual void ReceivedNak( INT NakPacketId );
 	virtual void Tick();
 
 	// General channel functions.
-	void ReceivedAck( _WORD Sequence );
-	void ReceivedNak( _WORD Sequence );
-	void ReceivedRawBunch( FInBunch& Bunch, UBOOL bFirstTime );
-	void SendClose();
-	void SendRawBunch( FOutBunch& Bunch );
-	UBOOL SendBunch( FOutBunch& Bunch, UBOOL Merge );
-	UBOOL IsNetReady( UBOOL Saturate );
+	INT RouteDestroy();
+	void ReceivedAcks();
+	UBOOL ReceivedSequencedBunch( FInBunch& Bunch );
+	void ReceivedRawBunch( FInBunch& Bunch );
+	INT SendBunch( FOutBunch* Bunch, UBOOL Merge );
+	INT IsNetReady( UBOOL Saturate );
 	void AssertInSequenced();
-	INT ReserveOutgoingIndex( UBOOL bClose );
-	INT MaxSend();
+	INT MaxSendBytes();
 };
 
 /*-----------------------------------------------------------------------------
-	FControlChannel base class.
+	UControlChannel base class.
 -----------------------------------------------------------------------------*/
 
 //
 // A channel for exchanging text.
 //
-class ENGINE_API FControlChannel : public FChannel
+class ENGINE_API UControlChannel : public UChannel, public FOutputDevice
 {
-	DECLARE_CHTYPE(CHTYPE_Control,FControlChannel);
+	DECLARE_CLASS(UControlChannel,UChannel,CLASS_Transient);
 
 	// Constructor.
-	FControlChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally );
-	~FControlChannel();
+	void StaticConstructor()
+	{
+		guard(UControlChannel::StaticConstructor);
+		ChannelClasses[CHTYPE_Control]        = GetClass();
+		GetDefault<UControlChannel>()->ChType = CHTYPE_Control;
+		unguard;
+	}
+	UControlChannel();
+	void Init( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally );
+	void Destroy();
 
 	// UChannel interface.
 	void ReceivedBunch( FInBunch& Bunch );
 
-	// FOutputDevice interface.
-	void WriteBinary( const void *Data, int Length, EName MsgType );
+	// FArchive interface.
+	void Serialize( const TCHAR* Data, EName Event );
 
-	// FControlChannel interface.
-	char* Describe( char* String256 );
+	// UControlChannel interface.
+	FString Describe();
 };
 
 /*-----------------------------------------------------------------------------
-	FActorChannel.
+	UActorChannel.
 -----------------------------------------------------------------------------*/
 
 //
 // A channel for exchanging actor properties.
 //
-class ENGINE_API FActorChannel : public FChannel
+class ENGINE_API UActorChannel : public UChannel
 {
-	DECLARE_CHTYPE(CHTYPE_Actor,FActorChannel);
+	DECLARE_CLASS(UActorChannel,UChannel,CLASS_Transient);
 
 	// Variables.
 	ULevel*	Level;			// Level this actor channel is associated with.
 	AActor* Actor;			// Actor this corresponds to.
-	BYTE*	Recent;			// Most recently sent values.
+	UClass* ActorClass;		// Class of the actor.
 	DOUBLE	RelevantTime;	// Last time this actor was relevant to client.
 	DOUBLE	LastUpdateTime;	// Last time this actor was replicated.
+	UBOOL   SpawnAcked;	    // Whether spawn has been acknowledged.
+	TArray<BYTE> Recent;	// Most recently sent values.
+	TArray<BYTE> RepEval;	// Evaluated replication conditions.
+	TArray<INT>  Dirty;     // Properties that are dirty and need resending.
+	TArray<FPropertyRetirement> Retirement; // Property retransmission.
 
 	// Constructor.
-	FActorChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally );
-	~FActorChannel();
+	void StaticConstructor()
+	{
+		guard(UActorChannel::StaticConstructor);
+		ChannelClasses[CHTYPE_Actor]        = GetClass();
+		GetDefault<UActorChannel>()->ChType = CHTYPE_Actor;
+		unguard;
+	}
+	UActorChannel();
+	void Init( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally );
+	void Destroy();
 
 	// UChannel interface.
+	void SetClosingFlag();
 	void ReceivedBunch( FInBunch& Bunch );
+	void ReceivedNak( INT NakPacketId );
 	void Close();
+	void Tick();
 
-	// FActorChannel interface.
-	char* Describe( char* String256 );
-	void ReplicateActor( UBOOL FullReplication );
+	// UActorChannel interface and accessors.
+	AActor* GetActor() {return Actor;}
+	FString Describe();
+	void ReplicateActor();
+	void SetChannelActor( AActor* InActor );
 };
 
 /*-----------------------------------------------------------------------------
@@ -184,27 +150,35 @@ class ENGINE_API FActorChannel : public FChannel
 //
 // A channel for exchanging binary files.
 //
-class ENGINE_API FFileChannel : public FChannel
+class ENGINE_API UFileChannel : public UChannel
 {
-	DECLARE_CHTYPE(CHTYPE_File,FFileChannel);
+	DECLARE_CLASS(UFileChannel,UChannel,CLASS_Transient);
 
 	// Variables.
-	char	Filename[256];	 // Filename being transfered.
-	char    PrettyName[256]; // Pretty name of file.
-	char	Error[256];		 // Error.
-	FILE*	File;			 // File being transfered.
-	INT		Transfered;		 // Bytes transfered.
-	INT		PackageIndex;	 // Index of package in Map.
+	TCHAR		Filename[256];	 // Filename being transfered.
+	TCHAR		PrettyName[256]; // Pretty name of file.
+	TCHAR		Error[256];		 // Error.
+	FArchive*	FileAr;			 // File being transfered.
+	INT			Transfered;		 // Bytes transfered.
+	INT			PackageIndex;	 // Index of package in Map.
 
 	// Constructor.
-	FFileChannel( UNetConnection* InConnection, INT InChannelIndex, INT InOpenedLocally );
-	~FFileChannel();
+	void StaticConstructor()
+	{
+		guard(UFileChannel::StaticConstructor);
+		ChannelClasses[CHTYPE_File]        = GetClass();
+		GetDefault<UFileChannel>()->ChType = CHTYPE_File;
+		unguard;
+	}
+	UFileChannel();
+	void Init( UNetConnection* InConnection, INT InChIndex, UBOOL InOpenedLocally );
+	void Destroy();
 
 	// UChannel interface.
 	void ReceivedBunch( FInBunch& Bunch );
 
-	// FFileChannel interface.
-	char* Describe( char* String256 );
+	// UFileChannel interface.
+	FString Describe();
 	void Tick();
 };
 

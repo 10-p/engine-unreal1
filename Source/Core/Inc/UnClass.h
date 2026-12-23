@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnClass.h: UClass definition.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney.
@@ -12,6 +12,22 @@
 
 // Boundary to align class properties on.
 enum {PROPERTY_ALIGNMENT=4 };
+
+/*-----------------------------------------------------------------------------
+	FRepRecord.
+-----------------------------------------------------------------------------*/
+
+//
+// Information about a property to replicate.
+//
+struct FRepRecord
+{
+	UProperty* Property;
+	INT Index;
+	FRepRecord(UProperty* InProperty,INT InIndex)
+	: Property(InProperty), Index(InIndex)
+	{}
+};
 
 /*-----------------------------------------------------------------------------
 	FDependency.
@@ -46,18 +62,10 @@ class FRepLink
 {
 public:
 	UProperty*	Property;		// Replicated property.
-	FRepLink*   Condition;		// Link with original condition.
 	FRepLink*	Next;			// Next replicated link per class.
-	UObject*	LastObject;		// Most recently evaluated actor.
-	INT			LastStamp;		// Most recently evaluated actor timestamp.
-	UBOOL		LastResult;		// Whether last result was replicated.
 	FRepLink( UProperty* InProperty, FRepLink* InNext )
 	:	Property	(InProperty)
 	,	Next		(InNext)
-	,	Condition	(NULL)
-	,	LastObject	(NULL)
-	,	LastStamp	(0)
-	,	LastResult	(0)
 	{}
 };
 
@@ -100,16 +108,20 @@ class CORE_API UField : public UObject
 	UField*			HashNext;
 
 	// Constructors.
-	UField( EIntrinsicConstructor, UClass* InClass, FName InName, FName InPackageName );
+	UField( ENativeConstructor, UClass* InClass, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags, UField* InSuperField );
 	UField( UField* InSuperField );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 	void PostLoad();
-	
+	void Register();
+
 	// UField interface.
+	virtual void AddCppProperty( UProperty* Property );
+	virtual UBOOL MergeBools();
 	virtual void Bind();
 	virtual UClass* GetOwnerClass();
+	virtual INT GetPropertiesSize();
 };
 
 /*-----------------------------------------------------------------------------
@@ -119,14 +131,9 @@ class CORE_API UField : public UObject
 //
 // An UnrealScript structure definition.
 //
-// The compiled-script (32-bit) layout, for every size or offset written into a package or into bytecode.
-CORE_API INT ScriptFormatElementSize( class UProperty* Property, INT& Alignment );
-CORE_API INT ScriptFormatStructSize( class UStruct* Struct );
-CORE_API INT ScriptFormatOffset( class UProperty* Property );
-
 class CORE_API UStruct : public UField
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UStruct,UField,0)
+	DECLARE_CLASS(UStruct,UField,0)
 	NO_DEFAULT_CONSTRUCTOR(UStruct)
 
 	// Variables.
@@ -134,24 +141,35 @@ class CORE_API UStruct : public UField
 	UField*				Children;
 	INT					PropertiesSize;
 	FName				FriendlyName;
+	TArray<BYTE>		Script;
+
+	// Compiler info.
 	INT					TextPos;
 	INT					Line;
-	TArray<BYTE>		Script;
+
+	// In memory only.
 	UObjectProperty*	RefLink;
 	UStructProperty*	StructLink;
+	UProperty*			PropertyLink;
+	UProperty*			ConfigLink;
+	UProperty*			ConstructorLink;
 
 	// Constructors.
-	UStruct( EIntrinsicConstructor, INT InSize, FName InName, FName InPackageName );
+	UStruct( ENativeConstructor, INT InSize, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags, UStruct* InSuperStruct );
 	UStruct( UStruct* InSuperStruct );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 	void PostLoad();
+	void Destroy();
+	void Register();
+
+	// UField interface.
+	void AddCppProperty( UProperty* Property );
 
 	// UStruct interface.
-	virtual UBOOL MergeBools() {return 1;}
 	virtual UStruct* GetInheritanceSuper() {return GetSuperStruct();}
-	virtual void LinkOffsets( FArchive& Ar );
+	virtual void Link( FArchive& Ar, UBOOL Props );
 	virtual void SerializeBin( FArchive& Ar, BYTE* Data );
 	virtual void SerializeTaggedProperties( FArchive& Ar, BYTE* Data, UClass* DefaultsClass );
 	virtual void CleanupDestroyed( BYTE* Data );
@@ -162,7 +180,7 @@ class CORE_API UStruct : public UField
 	}
 	DWORD GetScriptTextCRC()
 	{
-		return ScriptText ? appMemCrc((BYTE*)*ScriptText->Text,ScriptText->Text.Length()) : 0;
+		return ScriptText ? appStrCrc(*ScriptText->Text) : 0;
 	}
 	void SetPropertiesSize( INT NewSize )
 	{
@@ -177,16 +195,16 @@ class CORE_API UStruct : public UField
 		return 0;
 		unguardobjSlow;
 	}
-	virtual char* GetNameCPP()
+	virtual TCHAR* GetNameCPP()
 	{
-		static char Result[NAME_SIZE+1];
-		appSprintf( Result, "F%s", GetName() );
+		TCHAR* Result = appStaticString1024();
+		appSprintf( Result, TEXT("F%s"), GetName() );
 		return Result;
 	}
 	UStruct* GetSuperStruct() const
 	{
 		guardSlow(UStruct::GetSuperStruct);
-		debug(!SuperField||SuperField->IsA(UStruct::StaticClass));
+		checkSlow(!SuperField||SuperField->IsA(UStruct::StaticClass()));
 		return (UStruct*)SuperField;
 		unguardSlow;
 	}
@@ -215,18 +233,18 @@ public:
 	}
 	void operator++()
 	{
-		debug(Field);
+		checkSlow(Field);
 		Field = Field->Next;
 		IterateToNext();
 	}
 	T* operator*()
 	{
-		debug(Field);
+		checkSlow(Field);
 		return (T*)Field;
 	}
 	T* operator->()
 	{
-		debug(Field);
+		checkSlow(Field);
 		return (T*)Field;
 	}
 	UStruct* GetStruct()
@@ -240,7 +258,7 @@ protected:
 		{
 			while( Field )
 			{
-				if( Field->IsA(T::StaticClass) )
+				if( Field->IsA(T::StaticClass()) )
 					return;
 				Field = Field->Next;
 			}
@@ -253,6 +271,7 @@ protected:
 	UField* Field;
 };
 
+
 /*-----------------------------------------------------------------------------
 	UFunction.
 -----------------------------------------------------------------------------*/
@@ -262,21 +281,24 @@ protected:
 //
 class CORE_API UFunction : public UStruct
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UFunction,UStruct,0)
+	DECLARE_CLASS(UFunction,UStruct,0)
+	DECLARE_WITHIN(UState)
 	NO_DEFAULT_CONSTRUCTOR(UFunction)
 
-	// Variables.
-#if DO_SLOW_GUARD
+	// Persistent variables.
+	DWORD FunctionFlags;
+	_WORD iNative;
+	_WORD RepOffset;
+	BYTE  OperPrecedence;
+
+	// Variables in memory only.
+	BYTE  NumParms;
+	_WORD ParmsSize;
+	_WORD ReturnValueOffset;
+	void (UObject::*Func)( FFrame& TheStack, RESULT_DECL );
+#if DO_GUARD_SLOW
 	SQWORD Calls,Cycles;
 #endif
-	DWORD FunctionFlags;
-	_WORD ParmsSize;
-	_WORD iIntrinsic;
-	_WORD RepOffset;
-	_WORD ReturnValueOffset;
-	BYTE  NumParms;
-	BYTE  OperPrecedence;
-	void (UObject::*Func)( FFrame& Stack, BYTE*& Result );
 
 	// Constructors.
 	UFunction( UFunction* InSuperFunction );
@@ -291,12 +313,13 @@ class CORE_API UFunction : public UStruct
 	// UStruct interface.
 	UBOOL MergeBools() {return 0;}
 	UStruct* GetInheritanceSuper() {return NULL;}
+	void Link( FArchive& Ar, UBOOL Props );
 
 	// UFunction interface.
 	UFunction* GetSuperFunction() const
 	{
 		guardSlow(UFunction::GetSuperFunction);
-		debug(!SuperField||SuperField->IsA(UFunction::StaticClass));
+		checkSlow(!SuperField||SuperField->IsA(UFunction::StaticClass()));
 		return (UFunction*)SuperField;
 		unguardSlow;
 	}
@@ -312,18 +335,18 @@ class CORE_API UFunction : public UStruct
 //
 class CORE_API UState : public UStruct
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UState,UStruct,0)
+	DECLARE_CLASS(UState,UStruct,0)
 	NO_DEFAULT_CONSTRUCTOR(UState)
 
 	// Variables.
 	QWORD ProbeMask;
 	QWORD IgnoreMask;
-	UField** VfHash;
 	DWORD StateFlags;
 	_WORD LabelTableOffset;
+	UField* VfHash[HASH_COUNT];
 
 	// Constructors.
-	UState( EIntrinsicConstructor, INT InSize, FName InName, FName InPackageName );
+	UState( ENativeConstructor, INT InSize, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags, UState* InSuperState );
 	UState( UState* InSuperState );
 
 	// UObject interface.
@@ -333,12 +356,13 @@ class CORE_API UState : public UStruct
 	// UStruct interface.
 	UBOOL MergeBools() {return 1;}
 	UStruct* GetInheritanceSuper() {return GetSuperState();}
+	void Link( FArchive& Ar, UBOOL Props );
 
 	// UState interface.
 	UState* GetSuperState() const
 	{
 		guardSlow(UState::GetSuperState);
-		debug(!SuperField||SuperField->IsA(UState::StaticClass));
+		checkSlow(!SuperField||SuperField->IsA(UState::StaticClass()));
 		return (UState*)SuperField;
 		unguardSlow;
 	}
@@ -353,7 +377,8 @@ class CORE_API UState : public UStruct
 //
 class CORE_API UEnum : public UField
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UEnum,UField,0)
+	DECLARE_CLASS(UEnum,UField,0)
+	DECLARE_WITHIN(UStruct)
 	NO_DEFAULT_CONSTRUCTOR(UEnum)
 
 	// Variables.
@@ -363,14 +388,13 @@ class CORE_API UEnum : public UField
 	UEnum( UEnum* InSuperEnum );
 
 	// UObject interface.
-	void Export( FOutputDevice& Out, const char* FileType, int Indent );
 	void Serialize( FArchive& Ar );
 
 	// UEnum interface.
 	UEnum* GetSuperEnum() const
 	{
 		guardSlow(UEnum::GetSuperEnum);
-		debug(!SuperField||SuperField->IsA(UEnum::StaticClass));
+		checkSlow(!SuperField||SuperField->IsA(UEnum::StaticClass()));
 		return (UEnum*)SuperField;
 		unguardSlow;
 	}
@@ -385,31 +409,37 @@ class CORE_API UEnum : public UField
 //
 class CORE_API UClass : public UState
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UClass,UState,0)
+	DECLARE_CLASS(UClass,UState,0)
+	DECLARE_WITHIN(UPackage)
 
 	// Variables.
 	DWORD				ClassFlags;
-	INT					ClassRecordSize;
 	INT					ClassUnique;
 	FGuid				ClassGuid;
+	UClass*				ClassWithin;
+	FName				ClassConfigName;
+	TArray<FRepRecord>	ClassReps;
+	TArray<UField*>		NetFields;
 	TArray<FDependency> Dependencies;
 	TArray<FName>		PackageImports;
 	TArray<BYTE>		Defaults;
-	UTextBuffer*		DefaultPropText;
-	FRepLink*			Reps;
-	void(*Constructor)(void*);
-	void(*ClassInitializer)(UClass*);
+	void(*ClassConstructor)(void*);
+	void(UObject::*ClassStaticConstructor)();
+
+	// In memory only.
+	FString				DefaultPropText;
+	const TCHAR*		NativeConfigNameStash;	// Native registration: the config name until Register() can make an FName.
 
 	// Constructors.
-	UClass() {};
+	UClass();
 	UClass( UClass* InSuperClass );
-	UClass( DWORD InSize, DWORD InRecordSize, DWORD InClassFlags, UClass* InBaseClass, FGuid InGuid, const char* InNameStr, FName InPackageName, void(*Constructor)(void*), void(*ClassInitializer)(UClass*) );
+	UClass( ENativeConstructor, DWORD InSize, DWORD InClassFlags, UClass* InBaseClass, UClass* InWithinClass, FGuid InGuid, const TCHAR* InNameStr, const TCHAR* InPackageName, const TCHAR* InClassConfigName, DWORD InFlags, void(*InClassConstructor)(void*), void(UObject::*InClassStaticConstructor)() );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
-	void Export( FOutputDevice& Out, const char* FileType, int Indent );
 	void PostLoad();
 	void Destroy();
+	void Register();
 
 	// UField interface.
 	void Bind();
@@ -417,23 +447,24 @@ class CORE_API UClass : public UState
 	// UStruct interface.
 	UBOOL MergeBools() {return 1;}
 	UStruct* GetInheritanceSuper() {return GetSuperClass();}
-	char* GetNameCPP()
+	TCHAR* GetNameCPP()
 	{
-		static char Result[NAME_SIZE+1];
-		UClass* C = this;
-		for(; C; C=C->GetSuperClass() )
-			if( appStricmp(C->GetName(),"Actor")==0 )
+		TCHAR* Result = appStaticString1024();
+		UClass* C;
+		for( C=this; C; C=C->GetSuperClass() )
+			if( appStricmp(C->GetName(),TEXT("Actor"))==0 )
 				break;
-		appSprintf( Result, "%s%s", C ? "A" : "U", GetName() );
+		appSprintf( Result, TEXT("%s%s"), C ? TEXT("A") : TEXT("U"), GetName() );
 		return Result;
 	}
+	void Link( FArchive& Ar, UBOOL Props );
 
 	// UClass interface.
 	void AddDependency( UClass* InClass, UBOOL InDeep )
 	{
 		guard(UClass::AddDependency);
-		INT i = 0;
-		for(;i<Dependencies.Num(); i++ )
+		INT i;
+		for( i=0; i<Dependencies.Num(); i++ )
 			if( Dependencies(i).Class==InClass )
 				Dependencies(i).Deep |= InDeep;
 		if( i==Dependencies.Num() )
@@ -468,10 +499,12 @@ private:
 };
 
 // Construct an object of a particular class.
-template< class T > T* ConstructClassObject( UClass* Class, UObject* Parent=(UObject*)GObj.GetTransientPackage(), FName Name=NAME_None, DWORD SetFlags=0 )
+template< class T > T* ConstructObject( UClass* Class, UObject* Outer=(UObject*)-1, FName Name=NAME_None, DWORD SetFlags=0 )
 {
-	check(Class->IsChildOf(T::StaticClass));
-	return (T*)GObj.ConstructObject( Class );
+	check(Class->IsChildOf(T::StaticClass()));
+	if( Outer==(UObject*)-1 )
+		Outer = UObject::GetTransientPackage();
+	return (T*)UObject::StaticConstructObject( Class, Outer, Name, SetFlags );
 }
 
 /*-----------------------------------------------------------------------------
@@ -483,14 +516,15 @@ template< class T > T* ConstructClassObject( UClass* Class, UObject* Parent=(UOb
 //
 class CORE_API UConst : public UField
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UConst,UField,0)
+	DECLARE_CLASS(UConst,UField,0)
+	DECLARE_WITHIN(UStruct)
 	NO_DEFAULT_CONSTRUCTOR(UConst)
 
 	// Variables.
 	FString Value;
 
 	// Constructors.
-	UConst( UConst* InSuperConst, const char* InValue );
+	UConst( UConst* InSuperConst, const TCHAR* InValue );
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
@@ -499,7 +533,7 @@ class CORE_API UConst : public UField
 	UConst* GetSuperConst() const
 	{
 		guardSlow(UConst::GetSuperStruct);
-		debug(!SuperField||SuperField->IsA(UConst::StaticClass));
+		checkSlow(!SuperField||SuperField->IsA(UConst::StaticClass()));
 		return (UConst*)SuperField;
 		unguardSlow;
 	}

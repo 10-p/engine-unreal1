@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLevTic.cpp: Level timer tick function
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -14,38 +14,30 @@
 -----------------------------------------------------------------------------*/
 
 //
-// Priority sortable list for appSort.
+// Priority sortable list.
 //
 struct FActorPriority
 {
+	INT			    Priority;	// Update priority, higher = more important.
 	AActor*			Actor;		// Actor.
-	FActorChannel*	Channel;	// Actor channel.
-	FLOAT			Priority;	// Update priority, higher = more important.
+	UActorChannel*	Channel;	// Actor channel.
 	FActorPriority()
 	{}
-	FActorPriority( UNetConnection* InConnection, AActor* InActor )
+	FActorPriority( FVector& ViewPos, FVector& ViewDir, UNetConnection* InConnection, AActor* InActor )
 	{
-		Actor   = InActor;
-		Channel = InConnection->GetActorChannel( Actor );
-		if( Channel )
-		{
-			// Priority of updating an existing actor.
-			Priority = Actor->NetPriority * (InConnection->Driver->Time - Channel->LastUpdateTime);
-		}
-		else
-		{
-			// Priority of spawning a new actor = high.
-			Priority = Actor->NetPriority * InConnection->Driver->SpawnPrioritySeconds;
-		}
+		guard(FActorPriority::FActorPriority);
+		Actor       = InActor;
+		Channel     = InConnection->ActorChannels.FindRef(Actor);
+		FLOAT Time  = Channel ? (InConnection->Driver->Time - Channel->LastUpdateTime) : InConnection->Driver->SpawnPrioritySeconds;
+		FLOAT Dot   = ViewDir | (Actor->Location - ViewPos).SafeNormal();
+		Priority    = appRound(65536.0 * (3.0+Dot) * Actor->GetNetPriority( (Channel && Channel->Recent.Num()) ? (AActor*)&Channel->Recent(0) : NULL, Time, InConnection->BestLag ));
 		if( InActor->bNetOptional )
-		{
-			// Update after all other actors.
-			Priority -= 100000.0;
-		}
+			Priority -= 100000;
+		unguard;
 	}
-	friend inline INT Compare( const FActorPriority& A, const FActorPriority& B )
+	friend INT Compare( const FActorPriority* A, const FActorPriority* B )
 	{
-		return B.Priority - A.Priority;
+		return B->Priority - A->Priority;
 	}
 };
 
@@ -58,20 +50,20 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 	guard(AActor::Tick);
 
 	// Ignore actors in stasis
-	if ( bStasis 
-		&& (bForceStasis || (Physics==PHYS_None) || (Physics == PHYS_Rotating))
-		&& (XLevel->TimeSeconds - XLevel->Model->Nodes->Zones[Region.ZoneNumber].LastRenderTime > 5)
-		&& (Level->NetMode == NM_Standalone) )
+	if
+	(	bStasis 
+	&&	(bForceStasis || (Physics==PHYS_None) || (Physics == PHYS_Rotating))
+	&&	(GetLevel()->TimeSeconds - GetLevel()->Model->Zones[Region.ZoneNumber].LastRenderTime > 5)
+	&&	(Level->NetMode == NM_Standalone) )
 		return 1;
 
 	// Handle owner-first updating.
-	if( Owner && (INT)Owner->bTicked!=XLevel->Ticked )
+	if( Owner && (INT)Owner->bTicked!=GetLevel()->Ticked )
 	{
-		XLevel->NewlySpawned = new(GDynMem)FActorLink(this,XLevel->NewlySpawned);
+		GetLevel()->NewlySpawned = new(GEngineMem)FActorLink(this,GetLevel()->NewlySpawned);
 		return 0;
 	}
-	bTicked = XLevel->Ticked;
-
+	bTicked = GetLevel()->Ticked;
 	APawn* Pawn = NULL;
 	if( bIsPawn )
 		Pawn = Cast<APawn>(this);
@@ -85,11 +77,9 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 	//	debugf("Animation %s frame %f rate %f tween %f",*AnimSequence,AnimFrame, AnimRate, TweenRate);
 	while
 	(	IsAnimating()
-	//&&	(Role>=ROLE_SimulatedProxy)
 	&&	(Seconds>0.0)
 	&&	(++Iterations <= 4) )
 	{
-
 		// Remember the old frame.
 		FLOAT OldAnimFrame = AnimFrame;
 
@@ -156,9 +146,9 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 				}
 				if( OldAnimFrame < AnimLast )
 				{
-					if( GetMainFrame()->LatentAction == EPOLL_FinishAnim )
+					if( GetStateFrame()->LatentAction == EPOLL_FinishAnim )
 						bAnimFinished = 1;
-					if ( !bSimulatedPawn )
+					if( !bSimulatedPawn )
 						eventAnimEnd();
 				}
 			}
@@ -172,10 +162,12 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 				if ( !bSimulatedPawn )
 					eventAnimEnd();
 				
-				if ( (RemoteRole < ROLE_SimulatedProxy) && !IsA(AWeapon::StaticClass) )
+				if ( (RemoteRole < ROLE_SimulatedProxy) && !IsA(AWeapon::StaticClass()) )
 				{
 					SimAnim.X = 10000 * AnimFrame;
-					SimAnim.Y = 10000 * AnimRate;
+					SimAnim.Y = 5000 * AnimRate;
+					if ( SimAnim.Y > 32767 )
+						SimAnim.Y = 32767;
 				}
 			}
 		}
@@ -204,14 +196,49 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 	}
 
 	// This actor is tickable.
-	if ( bSimulatedPawn )
+	if( bSimulatedPawn )
+	{
+		// FIXME - predict fall for all pawns (COOP) - but need
+		// new replicated bool for pawns which don't fly but don't fall
+		// (i.e. stuck on wall, PHYS_Spider, etc.)
+		if ( Pawn->bIsPlayer && !Pawn->bCanFly && !Region.Zone->bWaterZone )
+		{
+			// only add gravity if pawn is not resting on valid floor
+			FCheckResult Hit(1.0);
+			GetLevel()->SingleLineCheck(Hit, this, Location - FVector(0,0,8), Location, TRACE_VisBlocking, GetCylinderExtent());
+			if ( (Hit.Time == 1.0) || (Hit.Normal.Z < 0.7) )
+				Velocity += 0.5 * Region.Zone->ZoneGravity * DeltaSeconds;
+		}
 		//simulated pawns just predict location, no script execution
 		moveSmooth(Velocity * DeltaSeconds);
-	else if ( RemoteRole == ROLE_AutonomousProxy ) 
+
+		// Tick the nonplayer.
+		if ( IsProbing(NAME_Tick) )
+			eventTick(DeltaSeconds);
+	}
+	else if( RemoteRole == ROLE_AutonomousProxy ) 
 	{
-		if ( Role == ROLE_Authority )
+		if( Role == ROLE_Authority )
 		{
-			// server handles timers for autonomous proxy
+			// update viewtarget replicated info
+			APlayerPawn* PlayerPawn = NULL;
+			if( Pawn )
+			{
+				PlayerPawn = Cast<APlayerPawn>(this);
+			}
+			if( PlayerPawn && PlayerPawn->ViewTarget )
+			{
+				APawn* TargetPawn = Cast<APawn>(PlayerPawn->ViewTarget);
+				if ( TargetPawn )
+				{
+					PlayerPawn->TargetViewRotation = TargetPawn->ViewRotation;
+					PlayerPawn->TargetEyeHeight = TargetPawn->EyeHeight;
+					if ( TargetPawn->Weapon )
+						PlayerPawn->TargetWeaponViewOffset = TargetPawn->Weapon->PlayerViewOffset;
+				}
+			}
+
+			// Server handles timers for autonomous proxy.
 			if( (TimerRate>0.0) && (TimerCounter+=DeltaSeconds)>=TimerRate )
 			{
 				// Normalize the timer count.
@@ -251,14 +278,20 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 		else
 		{
 			// Player update.
-			if( PlayerPawn->IsA(ACamera::StaticClass) && !(PlayerPawn->ShowFlags & SHOW_PlayerCtrl) )
+			if( PlayerPawn->IsA(ACamera::StaticClass()) && !(PlayerPawn->ShowFlags & SHOW_PlayerCtrl) )
 				return 1;
 
 			// Process PlayerTick with input.
 			PlayerPawn->Player->ReadInput( DeltaSeconds );
 			PlayerPawn->eventPlayerInput( DeltaSeconds );
 			PlayerPawn->eventPlayerTick( DeltaSeconds );
-			PlayerPawn->Player->ReadInput( 0.0 );
+			PlayerPawn->Player->ReadInput( -1.0 );
+
+			if( GetLevel()->DemoRecDriver && !GetLevel()->DemoRecDriver->ServerConnection )
+			{
+				PlayerPawn->DemoViewPitch = PlayerPawn->ViewRotation.Pitch;
+				PlayerPawn->DemoViewYaw = PlayerPawn->ViewRotation.Yaw;
+			}
 		}
 
 		// Update the actor's script state code.
@@ -293,49 +326,77 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 			{
 				// Actor's LifeSpan expired.
 				eventExpired();
-				XLevel->DestroyActor( this );
+				GetLevel()->DestroyActor( this );
 				return 1;
 			}
 		}
 
 		// Perform physics.
-		if( (Physics!=PHYS_None) && (Role!=ROLE_AutonomousProxy) )
+		if( Physics!=PHYS_None && Role!=ROLE_AutonomousProxy )
 			performPhysics( DeltaSeconds );
+	}
+	else if ( Physics == PHYS_Falling ) // dumbproxies simulate falling if client side physics set
+		performPhysics( DeltaSeconds );
 
-		if ( (Role == ROLE_AutonomousProxy) 
-			&& Base && Base->IsA(AMover::StaticClass)
-			&& (Physics == PHYS_Walking) )
+	// During demo playback, setup view offsets for viewtarget
+	if( GetLevel()->DemoRecDriver && GetLevel()->DemoRecDriver->ServerConnection )
+	{
+		if( Role == ROLE_Authority )
 		{
-			AActor* OldBase = Base;
-			XLevel->FarMoveActor( Base, Base->Location + Base->Velocity * DeltaSeconds, 0, 1 );
-			moveSmooth(OldBase->Velocity * DeltaSeconds);
-			SetBase(OldBase);
+			// update viewtarget replicated info
+			APlayerPawn* PlayerPawn = NULL;
+			if( Pawn )
+			{
+				PlayerPawn = Cast<APlayerPawn>(this);
+			}
+			if( PlayerPawn && PlayerPawn->ViewTarget && !PlayerPawn->bBehindView )
+			{
+				APawn* TargetPawn = Cast<APawn>(PlayerPawn->ViewTarget);
+				if ( TargetPawn )
+				{
+					PlayerPawn->TargetViewRotation = TargetPawn->ViewRotation;
+					PlayerPawn->TargetEyeHeight = TargetPawn->EyeHeight;
+					if ( TargetPawn->Weapon )
+						PlayerPawn->TargetWeaponViewOffset = TargetPawn->Weapon->PlayerViewOffset;
+				}
+			}
 		}
 	}
-
+	
 	// Update eyeheight and send visibility updates
 	// with PVS, monsters look for other monsters, rather than sending msgs
 	// Also sends PainTimer messages if PainTime
 	if( Pawn )
 	{
-		if ( Pawn->bIsPlayer && (Role >= ROLE_AutonomousProxy) )
-			Pawn->eventUpdateEyeHeight(DeltaSeconds);
+		if( Pawn->bIsPlayer && Role>=ROLE_AutonomousProxy )
+		{
+			if ( Pawn->bViewTarget )
+				Pawn->eventUpdateEyeHeight( DeltaSeconds );
+			else
+				Pawn->ViewRotation = Rotation;
+		}
 
-		if ( (Role == ROLE_Authority) && (TickType==LEVELTICK_All) )
+		// update weapon location (in case its playing sounds, etc.)
+		if ( Pawn->Weapon )
+		{
+			GetLevel()->FarMoveActor( Pawn->Weapon, Location );
+		}
+		if( Role==ROLE_Authority && TickType==LEVELTICK_All )
 		{
 			if( Pawn->SightCounter < 0.0 )
+			{
 				Pawn->SightCounter += 0.2;
-
+			}
 			Pawn->SightCounter = Pawn->SightCounter - DeltaSeconds; 
 			if( Pawn->bIsPlayer && !Pawn->bHidden )
+			{
 				Pawn->ShowSelf();
-
-			if( (Pawn->SightCounter < 0.0) && Pawn->IsProbing(NAME_EnemyNotVisible) )
+			}
+			if( Pawn->SightCounter<0.0 && Pawn->IsProbing(NAME_EnemyNotVisible) )
 			{
 				Pawn->CheckEnemyVisible();
 				Pawn->SightCounter = 0.1;
 			}
-
 			if( Pawn->PainTime > 0.0 )
 			{
 				Pawn->PainTime -= DeltaSeconds;
@@ -345,7 +406,6 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 					Pawn->eventPainTimer();
 				}
 			}
-
 			if( Pawn->SpeechTime > 0.0 )
 			{
 				Pawn->SpeechTime -= DeltaSeconds;
@@ -355,8 +415,11 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 					Pawn->eventSpeechTimer();
 				}
 			}
+			if ( Pawn->bAdvancedTactics )
+				Pawn->eventUpdateTactics(DeltaSeconds);
 		}
 	}
+
 	return 1;
 	unguard;
 }
@@ -368,37 +431,26 @@ UBOOL AActor::Tick( FLOAT DeltaSeconds, ELevelTick TickType )
 void ULevel::TickNetClient( FLOAT DeltaSeconds )
 {
 	guard(ULevel::TickNetClient);
-	uclock(NetTickCycles);
+	clock(NetTickCycles);
 	if( NetDriver->ServerConnection->State==USOCK_Open )
 	{
-		for( FTypedChannelIterator<FActorChannel> It(NetDriver->ServerConnection); It; ++It )
+		for( TMap<AActor*,UActorChannel*>::TIterator ItC(NetDriver->ServerConnection->ActorChannels); ItC; ++ItC )
 		{
 			guard(UpdateLocalActors);
-			check(*It);
-			check(It.GetIndex()>=0);
-			check(It.GetIndex()<UNetConnection::MAX_CHANNELS);
-			check(It->ChType==CHTYPE_Actor);
-			if( It->State==UCHAN_Open && It->Actor )
-				check(GetActorIndex(It->Actor)!=INDEX_NONE);
-			if( It->State==UCHAN_Open && It->Actor && It->Actor->IsA(APlayerPawn::StaticClass) )
-			{
-				guard(CheckPawn);
-				FActorChannel* ActorChannel = *It;
-				APlayerPawn* Pawn = (APlayerPawn*)ActorChannel->Actor;
-				if( Pawn->Player )
-					ActorChannel->ReplicateActor( 1 );
-				unguard;
-			}
+			UActorChannel* It = ItC.Value();
+			APlayerPawn* PlayerPawn = Cast<APlayerPawn>(It->GetActor());
+			if( PlayerPawn && PlayerPawn->Player )
+				It->ReplicateActor();
 			unguard;
 		}
-		NetDriver->ServerConnection->FlushNet( NetDriver->DuplicateClientMoves );
 	}
 	else if( NetDriver->ServerConnection->State==USOCK_Closed )
 	{
 		// Server disconnected.
-		Engine->SetClientTravel(NULL,"?failed",1,0,TRAVEL_Absolute);
+		check(Engine->Client->Viewports.Num());
+		Engine->SetClientTravel( Engine->Client->Viewports(0), TEXT("?failed"), 0, TRAVEL_Absolute );
 	}
-	uunclock(NetTickCycles);
+	unclock(NetTickCycles);
 	unguard;
 }
 
@@ -406,99 +458,151 @@ void ULevel::TickNetClient( FLOAT DeltaSeconds )
 	Network server ticking individual client.
 -----------------------------------------------------------------------------*/
 
+UBOOL ActorCanSee( AActor* Actor, APlayerPawn* RealViewer, AActor* Viewer, FVector SrcLocation )
+{
+	guardSlow(ActorCanSee);
+	if( Actor->bAlwaysRelevant || Actor->IsOwnedBy(Viewer) || Actor->IsOwnedBy(RealViewer) || Actor==Viewer || Actor==RealViewer )
+		return 1;
+	else if( Actor->AmbientSound 
+			&& ((Actor->Location-Viewer->Location).SizeSquared() < 0.3*Actor->WorldSoundRadius()*Actor->WorldSoundRadius()) )
+		return 1;
+	else if( Actor->Owner && Actor->Owner->bIsPawn && Actor==((APawn*)Actor->Owner)->Weapon )
+		return ActorCanSee( Actor->Owner, RealViewer, Viewer, SrcLocation );
+	else if( (Actor->bHidden || Actor->bOnlyOwnerSee) && !Actor->bBlockPlayers && !Actor->AmbientSound )
+		return 0;
+	else
+		return Actor->GetLevel()->Model->FastLineCheck(Actor->Location,SrcLocation);
+	unguardSlow;
+}
+
 INT ULevel::ServerTickClient( UNetConnection* Connection, FLOAT DeltaSeconds )
 {
 	guard(ULevel::ServerTickClient);
+	check(Connection);
 	check(Connection->State==USOCK_Pending || Connection->State==USOCK_Open || Connection->State==USOCK_Closed);
+	DOUBLE CullTime=0.0, TraceTime=0.0, RepTime=0.0; INT CullCount=0, RepCount=0;
+
+	// Handle not ready channels.
 	INT Updated=0;
-
-	// Handle closed channel.
-	if( Connection->State==USOCK_Closed )
+	if( Connection->Actor && Connection->IsNetReady(0) && Connection->State==USOCK_Open )
 	{
-		debugf( NAME_DevNet, "Destroying %s because connection closed", Connection->GetName() );
-		delete Connection;
-		return 0;
-	}
+		// Get list of visible/relevant actors.
+		FMemMark Mark(GMem);
+		NetTag++;
+		Connection->TickCount++;
 
-	// Handle not ready channel.
-	if
-	(	!Connection->Actor
-	||	!Connection->IsNetReady()
-	||	Connection->State!=USOCK_Open )
-		return 0;
+		// Set up to skip all sent temporary actors.
+		guard(SkipSentTemporaries);
+		for( INT i=0; i<Connection->SentTemporaries.Num(); i++ )
+			Connection->SentTemporaries(i)->NetTag = NetTag;
+		unguard;
 
-	// Get list of visible/relevant actors.
-	AActor* Relevant[256];
-	INT NumRelevant = GetRelevantActors( Connection->Actor, Relevant, ARRAY_COUNT(Relevant) );
+		// Get viewer coordinates.
+		AActor*      Viewer    = Connection->Actor;
+		APlayerPawn* InViewer  = Connection->Actor;
+		FVector      Location  = InViewer->Location;
+		FRotator     Rotation  = InViewer->ViewRotation;
+		InViewer->eventPlayerCalcView( Viewer, Location, Rotation );
+		check(Viewer);
 
-	// If an actor's relevence has timed out, delete its channel; otherwise
-	// treat it as relevant for now.
-	for( FTypedChannelIterator<FActorChannel> It(Connection); It; ++It )
-	{
-		AActor* Actor=It->Actor;
-		if( It->State==UCHAN_Open && Actor )
+		// Compute ahead-vectors for prediction.
+		FVector Ahead = FVector(0,0,0);
+		if( Connection->TickCount & 1 )
 		{
-			if( Actor->NetTag==NetTag )
-			{
-				// This actor is relevant, so update the channel.
-				It->RelevantTime = NetDriver->Time;
-			}
-			else if
-			(	(Actor->Role==ROLE_SimulatedProxy)
-			?	(NetDriver->Time-It->RelevantTime<NetDriver->SimulatedProxyTimeout)
-			:	(NetDriver->Time-It->RelevantTime<NetDriver->DumbProxyTimeout) )
-			{
-				// This actor's relevence hasn't timed out yet.
-				if( NumRelevant<ARRAY_COUNT(Relevant) )
-					Relevant[NumRelevant++] = Actor;
-			}
-			else
-			{
-				// Relevence has timed out, so destroy the channel.
-				check(It->OpenedLocally);
-				check(Actor!=Connection->Actor);
-				debugfSlow( NAME_DevNetTraffic, "Irrelevant %s", Actor->GetFullName() );
-				It->Close();
-			}
-		}
-	}
-
-	// Make priority-sorted list.
-	FMemMark Mark(GMem);
-	FActorPriority* PriorityActors = new(GMem,NumRelevant)FActorPriority;
-	INT j;
-	for( j=0; j<NumRelevant; j++ )
-		PriorityActors[j] = FActorPriority( Connection, Relevant[j] );
-	appSort( PriorityActors, NumRelevant );
-
-	// Update all relevant actors in sorted order.
-	for( j=0; j<NumRelevant && Connection->IsNetReady(); j++ )
-	{
-		// Find or create the channel for this actor.
-		//debugf("%i...%f...%f",j,PriorityActors[j].Priority,PriorityActors[j].Channel ? PriorityActors[j].Channel->LastUpdateTime:0);
-		FActorChannel* Channel = PriorityActors[j].Channel;
-		if( !Channel && NetDriver->Map.ObjectToIndex(PriorityActors[j].Actor->GetClass())!=INDEX_NONE )
-		{
-			// Create a new channel for this actor.
-			Channel = (FActorChannel *)Connection->CreateChannel( CHTYPE_Actor, 1 );
-			Channel->Actor = PriorityActors[j].Actor;
+			FLOAT PredictSeconds = (Connection->TickCount&2) ? 0.4 : 0.9;
+			Ahead = PredictSeconds * Viewer->Velocity;
+			if( Viewer->Base )
+				Ahead += PredictSeconds * Viewer->Base->Velocity;
+			FCheckResult Hit(1.0);
+			Hit.Location = Location + Ahead;
+			Viewer->GetLevel()->Model->LineCheck(Hit,NULL,Hit.Location,Location,FVector(0,0,0),NF_NotVisBlocking);
+			Location = Hit.Location;
 		}
 
-		// Send updates to the remote player.
-		if( Channel )
+		// Make list of all actors to consider.
+		CullTime-=appSeconds();
+		INT              ConsiderCount  = 0;
+		FActorPriority*  PriorityList   = new(GMem,Actors.Num())FActorPriority;
+		FActorPriority** PriorityActors = new(GMem,Actors.Num())FActorPriority*;
+		FVector          ViewPos        = Viewer->Location;
+		FVector          ViewDir        = InViewer->ViewRotation.Vector();
+		DOUBLE			 LastTime		= Connection->LastRepTime;
+		DOUBLE           ThisTime       = Connection->Driver->Time;
+		guard(MakeConsiderList);
+		for( INT i=0; i<Actors.Num(); i++ )
 		{
-			check(Channel->State==UCHAN_Open);
-			if( Channel->IsNetReady(0) )
+			AActor* Actor = Actors(i);
+			if( Actor )
 			{
-				Channel->ReplicateActor( 1 );
-				if( Connection->OutNum > UNetConnection::IDEAL_PACKET_SIZE )
-					Connection->FlushNet();
-				Updated++;
+				if
+				(	(i>=iFirstDynamicActor || Actor->bAlwaysRelevant)
+				&&	(Actor->NetTag!=NetTag)
+				&&	(Actor->RemoteRole!=ROLE_None)
+				&&	(appRound(LastTime*Actor->NetUpdateFrequency)!=appRound(ThisTime*Actor->NetUpdateFrequency)) )
+				{
+					CullCount++;
+					Actor->NetTag                 = NetTag;
+					PriorityList  [ConsiderCount] = FActorPriority( ViewPos, ViewDir, Connection, Actor );
+					// Two statements: C++17 sequences the right operand of `=` before the left, so a
+					// `PriorityList + ConsiderCount++` on the right would move the subscript on the left.
+					PriorityActors[ConsiderCount] = PriorityList + ConsiderCount;
+					ConsiderCount++;
+				}
+				LastTime += 0.023;
+				ThisTime += 0.023;
 			}
 		}
-	}
-	Mark.Pop();
+		Connection->LastRepTime = Connection->Driver->Time;
+		CullTime+=appSeconds();
+		unguard;
 
+		// Sort by priority.
+		guard(SortConsiderList);
+		Sort( PriorityActors, ConsiderCount );
+		unguard;
+
+		// Update all relevant actors in sorted order.
+		guard(UpdateRelevant);
+		for( INT j=0; j<ConsiderCount && Connection->IsNetReady(0); j++ )
+		{
+			AActor*        Actor       = PriorityActors[j]->Actor;
+			UActorChannel* Channel     = PriorityActors[j]->Channel;
+			TraceTime-=appSeconds();
+			UBOOL          CanSee      = ActorCanSee( Actor, InViewer, Viewer, Location );
+			TraceTime+=appSeconds();
+			if( CanSee || (Channel && NetDriver->Time-Channel->RelevantTime<NetDriver->RelevantTimeout) )
+			{
+				// Find or create the channel for this actor.
+				Actor->GetLevel()->NumPV++;
+				if( !Channel && Connection->PackageMap->ObjectToIndex(Actor->GetClass())!=INDEX_NONE )
+				{
+					// Create a new channel for this actor.
+					Channel = (UActorChannel*)Connection->CreateChannel( CHTYPE_Actor, 1 );
+					if( Channel )
+						Channel->SetChannelActor( Actor );
+				}
+				if( Channel )
+				{
+					if( CanSee )
+						Channel->RelevantTime = NetDriver->Time;
+					if( Channel->IsNetReady(0) )
+					{
+						RepTime-=appSeconds();
+						RepCount++;
+						Channel->ReplicateActor();
+						RepTime+=appSeconds();
+						Updated++;
+					}
+				}
+			}
+			else if( Channel )
+				Channel->Close();
+		}
+		unguard;
+		Mark.Pop();
+	}
+	if( NetDriver->ProfileStats )
+		debugf(TEXT("Cull=%01.4f (%03i) Trace=%01.4f Rep=%01.4f (%03i)"),CullTime*1000,CullCount,TraceTime*1000,RepTime*1000,RepCount);
 	return Updated;
 	unguard;
 }
@@ -512,42 +616,129 @@ void ULevel::TickNetServer( FLOAT DeltaSeconds )
 	guard(ULevel::TickNetServer);
 
 	// Update all clients.
-	uclock(NetTickCycles);
+	clock(NetTickCycles);
 	INT Updated=0;
-	INT i;
-	for( i=0; i<NetDriver->Connections.Num(); i++ )
-		Updated += ServerTickClient( NetDriver->Connections(i), DeltaSeconds );
-	uunclock(NetTickCycles);
+	for( INT i=NetDriver->ClientConnections.Num()-1; i>=0; i-- )
+		Updated += ServerTickClient( NetDriver->ClientConnections(i), DeltaSeconds );
+	unclock(NetTickCycles);
+
+	// Log message.
+	if( (INT)(TimeSeconds-DeltaSeconds)!=(INT)(TimeSeconds) )
+		debugf( NAME_Title, LocalizeProgress("RunningNet"), *GetLevelInfo()->Title, *URL.Map, NetDriver->ClientConnections.Num() );
 
 	// Stats.
-	if( Updated ) for( i=0; i<NetDriver->Connections.Num(); i++ )
+	if( Updated )
 	{
-		UNetConnection* Connection = NetDriver->Connections(i);
-		if
-		(	Connection->Actor
-		&&	Connection->State==USOCK_Open
-		&&	Connection->Actor->bExtra0 )
+		for( INT i=0; i<NetDriver->ClientConnections.Num(); i++ )
 		{
-			// Send stats.
-			char Stats[256];
-			INT NumActors=0;
-			for( INT i=0; i<Num(); i++ )
-				NumActors += Actors(i)!=NULL;
-			appSprintf
-			(
-				Stats,
-				"cli=%i act=%03.1f (%i) see=%03.1f net=%03.1f pv/c=%i rep/c=%i",
-				NetDriver->Connections.Num(),
-				GSecondsPerCycle*1000 * ActorTickCycles,
-				NumActors,
-				GSecondsPerCycle*1000 * GetRelevantCycles,
-				GSecondsPerCycle*1000 * (NetTickCycles - GetRelevantCycles),
-				NumPV/NetDriver->Connections.Num(),
-				NumReps/NetDriver->Connections.Num()
-			);
-			Connection->Actor->eventClientMessage(Stats);
+			UNetConnection* Connection = NetDriver->ClientConnections(i);
+			if( Connection->Actor && Connection->State==USOCK_Open )
+			{
+				if( Connection->UserFlags&1 )
+				{
+					// Send stats.
+					INT NumActors=0;
+					for( INT i=0; i<Actors.Num(); i++ )
+						NumActors += Actors(i)!=NULL;
+					FString Stats = FString::Printf
+					(
+						TEXT("r=%i cli=%i act=%03.1f (%i) net=%03.1f pv/c=%i rep/c=%i rpc/c=%i"),
+						appRound(Engine->GetMaxTickRate()),
+						NetDriver->ClientConnections.Num(),
+						GSecondsPerCycle*1000*ActorTickCycles,
+						NumActors,
+						GSecondsPerCycle*1000*NetTickCycles,
+						NumPV  /NetDriver->ClientConnections.Num(),
+						NumReps/NetDriver->ClientConnections.Num(),
+						NumRPC /NetDriver->ClientConnections.Num()
+					);
+					Connection->Actor->eventClientMessage( *Stats, NAME_None, 0 );
+				}
+				if( Connection->UserFlags&2 )
+				{
+					FString Stats = FString::Printf
+					(
+						TEXT("snd=%02.1f recv=%02.1f"),
+						GSecondsPerCycle*1000*Connection->Driver->SendCycles,
+						GSecondsPerCycle*1000*Connection->Driver->RecvCycles
+					);
+					Connection->Actor->eventClientMessage( *Stats, NAME_None, 0 );
+				}
+			}
 		}
 	}
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
+	Demo Recording tick.
+-----------------------------------------------------------------------------*/
+
+INT ULevel::TickDemoRecord( FLOAT DeltaSeconds )
+{
+	guard(ULevel::TickDemo);
+
+	// All replicatable actors are assumed to be relevant for demo recording.
+	UNetConnection* Connection = DemoRecDriver->ClientConnections(0);
+	for( INT i=0; i<Actors.Num(); i++ )
+	{
+		AActor* Actor = Actors(i);
+		UBOOL IsNetClient = (GetLevelInfo()->NetMode == NM_Client);
+		if
+		(	Actor
+		&&	(Actor->RemoteRole!=ROLE_None || (IsNetClient && Actor->Role!=ROLE_None && Actor->Role != ROLE_Authority))
+		&&  (i>=iFirstDynamicActor || Actor->IsA(AZoneInfo::StaticClass()))
+		&&  (!Actor->bNetTemporary || Connection->SentTemporaries.FindItemIndex(Actor)==INDEX_NONE)
+		&&  (Actor->bStatic || !Actor->GetClass()->GetDefaultActor()->bStatic))
+		{
+			// Create a new channel for this actor.
+			UActorChannel* Channel = Connection->ActorChannels.FindRef( Actor );
+			if( !Channel && Connection->PackageMap->ObjectToIndex(Actor->GetClass())!=INDEX_NONE )
+			{
+				// Check we haven't run out of actor channels.
+				Channel = (UActorChannel*)Connection->CreateChannel( CHTYPE_Actor, 1 );
+				check(Channel);
+				Channel->SetChannelActor( Actor );
+			}
+			if( Channel )
+			{
+				// Send it out!
+				check(!Channel->Closing);
+				if( Channel->IsNetReady(0) )
+				{
+					Actor->bDemoRecording = 1;
+					Actor->bClientDemoRecording = IsNetClient;
+					if(IsNetClient)
+						Exchange(Actor->RemoteRole, Actor->Role);
+					Channel->ReplicateActor();
+					if(IsNetClient)
+						Exchange(Actor->RemoteRole, Actor->Role);
+					Actor->bDemoRecording = 0;
+					Actor->bClientDemoRecording = 0;
+				}
+			}
+		}
+	}
+	return 1;
+	unguard;
+}
+INT ULevel::TickDemoPlayback( FLOAT DeltaSeconds )
+{
+	guard(ULevel::TickDemoPlayback);
+	if
+	(	GetLevelInfo()->LevelAction==LEVACT_Connecting 
+	&&	DemoRecDriver->ServerConnection->State!=USOCK_Pending )
+	{
+		GetLevelInfo()->LevelAction = LEVACT_None;
+		Engine->SetProgress( TEXT(""), TEXT(""), 0.0 );
+	} 
+	if( DemoRecDriver->ServerConnection->State==USOCK_Closed )
+	{
+		// Demo stopped playing
+		check(Engine->Client->Viewports.Num());
+		Engine->SetClientTravel( Engine->Client->Viewports(0), TEXT("?entry"), 0, TRAVEL_Absolute );
+	}
+	return 1;
 	unguard;
 }
 
@@ -562,63 +753,99 @@ void ULevel::TickNetServer( FLOAT DeltaSeconds )
 void ULevel::Tick( ELevelTick TickType, FLOAT DeltaSeconds )
 {
 	guard(ULevel::Tick);
+	ALevelInfo* Info = GetLevelInfo();
 	InitStats();
 	FMemMark Mark(GMem);
-	FMemMark DynMark(GDynMem);
+	FMemMark EngineMark(GEngineMem);
 	GInitRunaway();
 	InTick=1;
 
+	//Keep actor time profile FIXME TEMP!!!
+	Info->AvgAITime = 0.95 * GetLevelInfo()->AvgAITime + 0.05 * 1000 * GSecondsPerCycle * ActorTickCycles;
+	FLOAT ratio = GSecondsPerCycle * ActorTickCycles/DeltaSeconds;
+	INT offset = (INT)(10 * ratio);
+	if ( offset > 7 )
+		offset = 7;
+	else if ( offset < 0 )
+		offset = 0;
+	//debugf("ratio is %f, offset is %d",ratio,offset);
+	Info->AIProfile[offset] += 1;
+
 	// Update the net code and fetch all incoming packets.
+	guard(UpdatePreNet);
 	if( NetDriver )
 	{
-		NetDriver->Tick();
+		NetDriver->TickDispatch( DeltaSeconds );
 		if( NetDriver->ServerConnection )
 			TickNetClient( DeltaSeconds );
 	}
+	unguard;
+
+	// Fetch demo playback packets from demo file.
+	guard(UpdatePreDemoRec);
+	if( DemoRecDriver )
+	{
+		DemoRecDriver->TickDispatch( DeltaSeconds );
+		if( DemoRecDriver->ServerConnection )
+			TickDemoPlayback( DeltaSeconds );
+	}
+	unguard;
 
 	// Update collision.
+	guard(UpdateCollision);
 	if( Hash )
 		Hash->Tick();
+	unguard;
 
 	// Update time.
-	ALevelInfo* Info = GetLevelInfo();
+	guard(UpdateTime);
 	DeltaSeconds *= Info->TimeDilation;
 	TimeSeconds += DeltaSeconds;
 	Info->TimeSeconds = TimeSeconds;
-	appSystemTime( Info->Year, Info->Month, Info->DayOfWeek, Info->Day, Info->Hour, Info->Minute, Info->Second, Info->Millisecond );
+	UpdateTime(Info);
 	if( Info->bPlayersOnly )
 		TickType = LEVELTICK_ViewportsOnly;
+	unguard;
 
 	// Clamp time between 1000 fps and 2.5 fps.
-	// Generally it is more useful to outright disable this line as 1000+ FPS will speed the game up.
+	//
+	// The clamp applies after TimeSeconds has accumulated the real delta, so above the floor's frame rate
+	// the world would advance faster than real time; at 0.001 that takes over 1000 fps (the client frame cap
+	// in Launch.cpp keeps normal play far below). The ceiling stops a hitch from integrating one enormous
+	// step. The floor exists because small steps degrade: rotation is integer (RotationRate * deltaTime
+	// truncates), mover velocity divides by DeltaSeconds, and input axes are scaled by 20/DeltaSeconds.
 	DeltaSeconds = Clamp(DeltaSeconds,0.001f,0.40f);
 
 	// If caller wants time update only, or we are paused, skip the rest.
+	clock(ActorTickCycles);
 	if
 	(	(TickType!=LEVELTICK_TimeOnly)
-	&&	(!Info->Pauser[0])
+	&&	Info->Pauser==TEXT("")
 	&&	(!NetDriver || !NetDriver->ServerConnection || NetDriver->ServerConnection->State==USOCK_Open) )
 	{
 		// Tick all actors, owners before owned.
-		uclock(ActorTickCycles);
-		NewlySpawned=NULL;
-		INT Updated=0;
-		for( INT iActor=iFirstDynamicActor; iActor<Num(); iActor++ )
-			if( Actors(iActor) )
-				Updated += Actors(iActor)->Tick(DeltaSeconds,TickType);
+		guard(TickAllActors);
+		NewlySpawned = NULL;
+		INT Updated  = 0;
+		for( INT iActor=iFirstDynamicActor; iActor<Actors.Num(); iActor++ )
+			if( Actors( iActor ) )
+				Updated += Actors( iActor )->Tick(DeltaSeconds,TickType);
 		while( NewlySpawned && Updated )
 		{
-			FActorLink* Link=NewlySpawned;
-			NewlySpawned=NULL;
-			Updated=0;
+			FActorLink* Link = NewlySpawned;
+			NewlySpawned     = NULL;
+			Updated          = 0;
 			for( Link; Link; Link=Link->Next )
-				Updated += Link->Actor->Tick( DeltaSeconds, TickType );
+				if( Link->Actor->bTicked!=(DWORD)Ticked )
+					Updated += Link->Actor->Tick( DeltaSeconds, TickType );
 		}
+		unguard;
 	}
-	else if( Info->Pauser[0] )
+	else if( Info->Pauser!=TEXT("") )
 	{
 		// Absorb input if paused.
-		for( INT iActor=iFirstDynamicActor; iActor<Num(); iActor++ )
+		guard(AbsorbedPaused);
+		for( INT iActor=iFirstDynamicActor; iActor<Actors.Num(); iActor++ )
 		{
 			APlayerPawn* PlayerPawn=Cast<APlayerPawn>(Actors(iActor));
 			if( PlayerPawn && PlayerPawn->Player )
@@ -632,20 +859,38 @@ void ULevel::Tick( ELevelTick TickType, FLOAT DeltaSeconds )
 			else if( Actors(iActor) && Actors(iActor)->bAlwaysTick )
 				Actors(iActor)->Tick(DeltaSeconds,TickType);
 		}
+		unguard;
 	}
-	uunclock(ActorTickCycles);
+	unclock(ActorTickCycles);
 
-	// Update net server.
-	if( NetDriver && !NetDriver->ServerConnection )
-		TickNetServer( DeltaSeconds );
+	// Update net server and flush networking.
+	guard(UpdateNetServer);
+	if( NetDriver )
+	{
+		if( !NetDriver->ServerConnection )
+			TickNetServer( DeltaSeconds );
+		NetDriver->TickFlush();
+	}
+	unguard;
+
+	// Demo Recording.
+	guard(UpdatePostDemoRec);
+	if( DemoRecDriver )
+	{
+		if( !DemoRecDriver->ServerConnection )
+			TickDemoRecord( DeltaSeconds );
+		DemoRecDriver->TickFlush();
+	}
+	unguard;
 
 	// Finish up.
 	Ticked = !Ticked;
 	InTick = 0;
 	Mark.Pop();
-	DynMark.Pop();
+	EngineMark.Pop();
 	CleanupDestroyed( 0 );
-	unguardf(( "(NetMode=%i)", GetLevelInfo()->NetMode ));
+
+	unguardf(( TEXT("(NetMode=%i)"), GetLevelInfo()->NetMode ));
 }
 
 /*-----------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 // Dispatcher: receives one trigger (corresponding to its name) as input, 
 // then triggers a set of specifid events with optional delays.
 //=============================================================================
-class Dispatcher expands Triggers;
+class Dispatcher extends Triggers;
 
 #exec Texture Import File=Textures\Dispatch.pcx Name=S_Dispatcher Mips=Off Flags=2
 

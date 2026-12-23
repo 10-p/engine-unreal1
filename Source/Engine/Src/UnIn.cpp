@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnIn.cpp: Unreal input system.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Revision history:
 	* Created by Tim Sweeney
@@ -16,21 +16,20 @@ class FInputVarCache
 {
 public:
 	INT Count;
-	UProperty* Properties[];
+	UProperty* Properties[ZEROARRAY];
 	static FInputVarCache* Get( UClass* Class, FCacheItem*& Item )
 	{
-		QWORD CacheId = MakeCacheID( CID_Extra3, Class );
+		QWORD CacheId = MakeCacheID( CID_InputMap, Class );
 		FInputVarCache* Result = (FInputVarCache*)GCache.Get(CacheId,Item);
 		if( !Result )
 		{
 			INT Count=0, Temp=0;
-			TFieldIterator<UProperty> It(Class);
-			for( ; It; ++It )
+			for( TFieldIterator<UProperty> It(Class); It; ++It )
 				if( It->PropertyFlags & CPF_Input )
 					Count++;
 			Result = (FInputVarCache*)GCache.Create(CacheId,Item,sizeof(FInputVarCache)+Count*sizeof(UProperty*));
 			Result->Count = Count;
-			for( It=TFieldIterator<UProperty>(Class); It; ++It )
+			for( TFieldIterator<UProperty> It(Class); It; ++It )
 				if( It->PropertyFlags & CPF_Input )
 					Result->Properties[Temp++] = *It;
 		}
@@ -49,50 +48,60 @@ IMPLEMENT_CLASS(UInput);
 -----------------------------------------------------------------------------*/
 
 //
+// Temporary.
+// !!should be moved to an UnrealScript definition.
+//
+void UInput::StaticInitInput()
+{
+	guard(UInput::StaticInitInput);
+	FArchive ArDummy;
+
+	// Create input alias struct.
+	// (Its layout comes from FAlias itself: at 64-bit FString is 8-aligned, so Command is not at sizeof(FName).)
+	UStruct* AliasStruct = new(StaticClass(),TEXT("Alias"))UStruct( NULL );
+	AliasStruct->SetPropertiesSize( sizeof(FAlias) );
+	new(AliasStruct,TEXT("Alias"),  RF_Public)UNameProperty( EC_CppProperty, STRUCT_OFFSET(FAlias,Alias),   TEXT(""), CPF_Config );
+	new(AliasStruct,TEXT("Command"),RF_Public)UStrProperty ( EC_CppProperty, STRUCT_OFFSET(FAlias,Command), TEXT(""), CPF_Config );
+	AliasStruct->Link( ArDummy, 0 );
+
+	// Add alias list to class.
+	UStructProperty* Q = new(StaticClass(),TEXT("Aliases"),RF_Public)UStructProperty( CPP_PROPERTY(Aliases), TEXT("Aliases"), CPF_Config, AliasStruct );
+	Q->ArrayDim = ALIAS_MAX;
+
+	// Add key list.
+	UEnum* InputKeys = FindObjectChecked<UEnum>( AActor::StaticClass(), TEXT("EInputKey") );
+	for( INT i=0; i<IK_MAX; i++ )
+	{
+		if( InputKeys->Names(i)!=NAME_None )
+		{
+			const TCHAR* Str = *InputKeys->Names(i);
+			new(StaticClass(),Str+3,RF_Public)UStrProperty( EC_CppProperty, STRUCT_OFFSET(UInput,Bindings[i]), TEXT("RawKeys"), CPF_Config );
+		}
+	}
+	StaticClass()->Link( ArDummy, 0 );
+
+	// Load defaults.
+	StaticClass()->GetDefaultObject()->LoadConfig( 1 );
+
+	unguard;
+}
+
+//
 // Constructor.
 //
 UInput::UInput()
 {
 	guard(UInput::UInput);
-	static UBOOL Registered=0;
-	InputKeys = FindObjectChecked<UEnum>( AActor::StaticClass, "EInputKey" );
-	if( !Registered )
-	{
-		UClass* Class=GetClass();
-
-		// Create input alias struct. Its size and offsets come from FAlias itself, never summed by hand, so
-		// padding on any target is accounted for.
-		UStruct* AliasStruct = new(Class,"Alias")UStruct( NULL );
-		AliasStruct->SetPropertiesSize( sizeof(FAlias) );
-		new(AliasStruct,"Alias",  RF_Public)UNameProperty  ( EC_CppProperty, STRUCT_OFFSET(FAlias,Alias),   "", CPF_Config );
-		new(AliasStruct,"Command",RF_Public)UStringProperty( EC_CppProperty, STRUCT_OFFSET(FAlias,Command), "", CPF_Config, ARRAY_COUNT(((FAlias*)NULL)->Command) );
-
-		// Add alias list.
-		(new(Class,"Aliases",RF_Public)UStructProperty( CPP_PROPERTY(Aliases), "Aliases", CPF_Config, AliasStruct ))->ArrayDim = ALIAS_MAX;
-
-		// Add key list.
-		UStruct* DynamicStringStruct=FindObject<UStruct>(ANY_PACKAGE,"DynamicString");
-		for( INT i=0; i<IK_MAX; i++ )
-			if( *GetKeyName((EInputKey)i) )
-				new(Class,GetKeyName((EInputKey)i),RF_Public)UStructProperty( EC_CppProperty, STRUCT_OFFSET(UInput,Bindings[i]), "RawKeys", CPF_Config, DynamicStringStruct );
-
-		// Load config.
-		Class->GetDefaultObject()->LoadConfig( NAME_Config );
-
-		Registered=1;
-	}
+	InputKeys = FindObjectChecked<UEnum>( AActor::StaticClass(), TEXT("EInputKey") );
 	unguard;
 }
 
 //
 // Class initializer.
 //
-void UInput::InternalClassInitializer( UClass* Class )
+void UInput::StaticConstructor()
 {
-	guard(UInput::InternalClassInitializer);
-	if( appStricmp(Class->GetName(),"Input")==0 )
-	{
-	}
+	guard(UInput::StaticConstructor);
 	unguard;
 }
 
@@ -110,16 +119,12 @@ void UInput::Serialize( FArchive& Ar )
 //
 // Find a button.
 //
-BYTE* UInput::FindButtonName( AActor* Actor, const char* ButtonName ) const
+BYTE* UInput::FindButtonName( AActor* Actor, const TCHAR* ButtonName ) const
 {
 	guard(UInput::FindButtonName);
 	check(Viewport);
 	check(Actor);
-
-	// Map ButtonName to a FName.
 	FName Button( ButtonName, FNAME_Find );
-
-	// Find property.
 	if( Button != NAME_None )
 	{
 		FCacheItem* Item;
@@ -134,8 +139,6 @@ BYTE* UInput::FindButtonName( AActor* Actor, const char* ButtonName ) const
 		if( i<Cache->Count )
 			return (BYTE*)Actor + Cache->Properties[i]->Offset;
 	}
-
-	// Not found.
 	return NULL;
 	unguard;
 }
@@ -143,22 +146,26 @@ BYTE* UInput::FindButtonName( AActor* Actor, const char* ButtonName ) const
 //
 // Find an axis.
 //
-FLOAT* UInput::FindAxisName( AActor* Actor, const char* ButtonName ) const
+FLOAT* UInput::FindAxisName( AActor* Actor, const TCHAR* ButtonName ) const
 {
 	guard(UInput::FindAxisName);
 	check(Viewport);
 	check(Actor);
-
-	// Map ButtonName to a FName.
 	FName Button( ButtonName, FNAME_Find );
-
-	// Find property.
 	if( Button != NAME_None )
-		for( TFieldIterator<UFloatProperty> It(Actor->GetClass()); It; ++It )
-			if( It->GetFName()==Button )
-				return (FLOAT*)((BYTE*)Actor + It->Offset);
-
-	// Not found.
+	{
+		FCacheItem* Item;
+		FInputVarCache* Cache = FInputVarCache::Get( Actor->GetClass(), Item );
+		INT i;
+		for( i=0; i<Cache->Count; i++ )
+			if
+			(	Cache->Properties[i]->GetFName()==Button
+			&&	Cast<UFloatProperty>(Cache->Properties[i]) )
+				break;
+		Item->Unlock();
+		if( i<Cache->Count )
+			return (FLOAT*)((BYTE*)Actor + Cache->Properties[i]->Offset);
+	}
 	return NULL;
 	unguard;
 }
@@ -166,17 +173,17 @@ FLOAT* UInput::FindAxisName( AActor* Actor, const char* ButtonName ) const
 //
 // Execute input commands.
 //
-void UInput::ExecInputCommands( const char* Cmd, FOutputDevice* Out )
+void UInput::ExecInputCommands( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UInput::ExecInputCommands);
-	char Line[256];
+	TCHAR Line[256];
 	while( ParseLine( &Cmd, Line, ARRAY_COUNT(Line)) )
 	{
-		const char* Str = Line;
-		if( Action==IST_Press || (Action==IST_Release && ParseCommand(&Str,"OnRelease")) )
-			Viewport->Exec( Str, Out );
+		const TCHAR* Str = Line;
+		if( Action==IST_Press || (Action==IST_Release && ParseCommand(&Str,TEXT("OnRelease"))) )
+			Viewport->Exec( Str, Ar );
 		else
-			Exec( Str, Out );
+			Exec( Str, Ar );
 	}
 	unguard;
 }
@@ -184,18 +191,17 @@ void UInput::ExecInputCommands( const char* Cmd, FOutputDevice* Out )
 //
 // Init.
 //
-void UInput::Init( UViewport* InViewport, FGlobalPlatform* InApp )
+void UInput::Init( UViewport* InViewport )
 {
 	guard(UInput::Init);
 
 	// Set objects.
-	GSystem  = InApp;
 	Viewport = InViewport;
 
 	// Reset.
 	ResetInput();
 
-	debugf( NAME_Init, "Input system initialized for %s", Viewport->GetName() );
+	debugf( NAME_Init, TEXT("Input system initialized for %s"), Viewport->GetName() );
 	unguard;
 }
 
@@ -206,13 +212,12 @@ void UInput::Init( UViewport* InViewport, FGlobalPlatform* InApp )
 //
 // Execute a command.
 //
-UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
+UBOOL UInput::Exec( const TCHAR* Str, FOutputDevice& Ar )
 {
 	guard(UInput::Exec);
-	char Temp[256];
+	TCHAR Temp[256];
 	static UBOOL InAlias=0;
-
-	if( ParseCommand( &Str, "BUTTON" ) )
+	if( ParseCommand( &Str, TEXT("BUTTON") ) )
 	{
 		// Normal button.
 		BYTE* Button;
@@ -222,14 +227,14 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 		&&	(Button=FindButtonName(Viewport->Actor,Temp))!=NULL )
 		{
 			if( GetInputAction() == IST_Press )
-				*Button += 1;
+				*Button = 1;
 			else if( GetInputAction()==IST_Release && *Button )
-				*Button -= 1;
+				*Button = 0;
 		}
-		else Out->Log( "Bad Button command" );
+		else Ar.Log( TEXT("Bad Button command") );
 		return 1;
 	}
-	else if( ParseCommand( &Str, "PULSE" ) )
+	else if( ParseCommand( &Str, TEXT("PULSE") ) )
 	{
 		// Normal button.
 		BYTE* Button;
@@ -241,10 +246,10 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 			if( GetInputAction() == IST_Press )
 				*Button = 1;
 		}
-		else Out->Log( "Bad Button command" );
+		else Ar.Log( TEXT("Bad Button command") );
 		return 1;
 	}
-	else if( ParseCommand( &Str, "TOGGLE" ) )
+	else if( ParseCommand( &Str, TEXT("TOGGLE") ) )
 	{
 		// Toggle button.
 		BYTE* Button;
@@ -256,10 +261,10 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 			if( GetInputAction() == IST_Press )
 				*Button ^= 0x80;
 		}
-		else Out->Log( "Bad Toggle command" );
+		else Ar.Log( TEXT("Bad Toggle command") );
 		return 1;
 	}
-	else if( ParseCommand( &Str, "AXIS" ) )
+	else if( ParseCommand( &Str, TEXT("AXIS") ) )
 	{
 		// Axis movement.
 		FLOAT* Axis;
@@ -269,7 +274,7 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 		&&	(Axis=FindAxisName(Viewport->Actor,Temp))!=NULL )
 		{
 			FLOAT Speed=1.0;
-			Parse( Str, "SPEED=", Speed );
+			Parse( Str, TEXT("SPEED="), Speed );
 			if( GetInputAction() == IST_Axis )
 			{
 				*Axis += 0.01 * GetInputDelta() * Speed;
@@ -279,24 +284,21 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 				*Axis += GetInputDelta() * Speed;
 			}
 		}
-		else Out->Logf( "Bad Axis command" );
+		else Ar.Logf( TEXT("Bad Axis command") );
 		return 1;
 	}
-	else if( ParseCommand( &Str, "KEYNAME" ) )
+	else if( ParseCommand( &Str, TEXT("KEYNAME") ) )
 	{
 		INT keyNo = appAtoi(Str);
-		appStrcpy( Temp, GetKeyName(EInputKey(keyNo)));
-		Out->Log( Temp );
+		Ar.Log( GetKeyName(EInputKey(keyNo)) );
 		return 1;
 	}
-	else if( ParseCommand( &Str, "KEYBINDING" ) )
+	else if( ParseCommand( &Str, TEXT("KEYBINDING") ) )
 	{
 		EInputKey iKey;
 		if( FindKeyName(Str,iKey) )
-		{
-			appStrcpy( Temp, *Bindings[iKey] );
-			Out->Log( Temp );
-		}
+			Ar.Log( *Bindings[iKey] );
+
 		return 1;
 	}
 	else if( !InAlias && ParseToken( Str, Temp, ARRAY_COUNT(Temp), 0 ) )
@@ -310,7 +312,7 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 				{
 					guard(ExecAlias);
 					InAlias=1;
-					ExecInputCommands( Aliases[i].Command, Out );
+					ExecInputCommands( *Aliases[i].Command, Ar );
 					InAlias=0;
 					unguard;
 					return 1;
@@ -327,38 +329,47 @@ UBOOL UInput::Exec( const char* Str, FOutputDevice* Out )
 -----------------------------------------------------------------------------*/
 
 //
-// Process input. Returns 1 if handled, 0 if not.
+// Preprocess input to maintain key tables.
 //
-UBOOL UInput::Process( FOutputDevice& Out, EInputKey iKey, EInputAction State, FLOAT Delta )
+UBOOL UInput::PreProcess( EInputKey iKey, EInputAction State, FLOAT Delta )
 {
-	guard(UInput::Process);
-	check(iKey>=0&&iKey<IK_MAX);
-
-	// Update key flags.
+	guard(UInput::PreProcess);
 	switch( State )
 	{
 		case IST_Press:
 			if( KeyDownTable[iKey] )
 				return 0;
 			KeyDownTable[iKey] = 1;
-			break;
+			return 1;
 		case IST_Release:
 			if( !KeyDownTable[iKey] )
 				return 0;
 			KeyDownTable[iKey] = 0;
-			break;
+			return 1;
+		default:
+			return 1;
 	}
+	unguard;
+}
+
+//
+// Process input. Returns 1 if handled, 0 if not.
+//
+UBOOL UInput::Process( FOutputDevice& Ar, EInputKey iKey, EInputAction State, FLOAT Delta )
+{
+	guard(UInput::Process);
+	check(iKey>=0&&iKey<IK_MAX);
 
 	// Make sure there is a binding.
-	if( Bindings[iKey].Length()==0 )
-		return 0;
-
-	// Process each line of the binding string.
-	SetInputAction( State, Delta );
-	ExecInputCommands( *Bindings[iKey], &Out );
-	SetInputAction( IST_None );
-
-	return 1;
+	if( Bindings[iKey].Len() )
+	{
+		// Process each line of the binding string.
+		SetInputAction( State, Delta );
+		ExecInputCommands( *Bindings[iKey], Ar );
+		SetInputAction( IST_None );
+		return 1;
+	}
+	else return 0;
 	unguard;
 }
 
@@ -369,20 +380,20 @@ UBOOL UInput::Process( FOutputDevice& Out, EInputKey iKey, EInputAction State, F
 //
 // Read input for the viewport.
 //
-void UInput::ReadInput( FLOAT DeltaSeconds, FOutputDevice* Out )
+void UInput::ReadInput( FLOAT DeltaSeconds, FOutputDevice& Ar )
 {
 	guard(UInput::ReadInput);
-	FCacheItem* Item;
+	FCacheItem*     Item  = NULL;
 	FInputVarCache* Cache = FInputVarCache::Get( Viewport->Actor->GetClass(), Item );
 
 	// Update everything with IST_Hold.
-	if( DeltaSeconds != 0.0 )
+	if( DeltaSeconds!=-1.0 )
 		for( INT i=0; i<IK_MAX; i++ )
 			if( KeyDownTable[i] )
-				Process( *GSystem, (EInputKey)i, IST_Hold, DeltaSeconds );
+				Process( *GLog, (EInputKey)i, IST_Hold, DeltaSeconds );
 
 	// Scale the axes.
-	FLOAT Scale = DeltaSeconds!=0.0 ? 20.0/DeltaSeconds : 0.0;
+	FLOAT Scale = DeltaSeconds!=-1.0 ? 20.0/DeltaSeconds : 0.0;
 	for( INT i=0; i<Cache->Count; i++ )
 		if( Cast<UFloatProperty>(Cache->Properties[i]) )
 			*(FLOAT*)((BYTE*)Viewport->Actor + Cache->Properties[i]->Offset) *= Scale;
@@ -433,24 +444,24 @@ void UInput::ResetInput()
 //
 // Return the name of a key.
 //
-const char* UInput::GetKeyName( EInputKey Key ) const
+const TCHAR* UInput::GetKeyName( EInputKey Key ) const
 {
 	guard(UInput::GetKeyName);
 	if( Key>=0 && Key<IK_MAX )
 		if( appStrlen(*InputKeys->Names(Key)) > 3 )
 			return *InputKeys->Names(Key)+3;
-	return "";
+	return TEXT("");
 	unguard;
 }
 
 //
 // Find the index of a named key.
 //
-UBOOL UInput::FindKeyName( const char* KeyName, EInputKey& iKey ) const
+int UInput::FindKeyName( const TCHAR* KeyName, EInputKey& iKey ) const
 {
 	guard(UInput::FindKeyName);
-	char Temp[256];
-	appSprintf( Temp, "IK_%s", KeyName );
+	TCHAR Temp[256];
+	appSprintf( Temp, TEXT("IK_%s"), KeyName );
 	FName N( Temp, FNAME_Find );
 	if( N != NAME_None )
 		return InputKeys->Names.FindItem( N, *(INT*)&iKey );

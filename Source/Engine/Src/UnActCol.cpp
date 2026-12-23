@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLevCol.cpp: Actor list collision code.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Design goal:
 	To be self-contained. This collision code maintains its own collision hash
@@ -35,13 +35,20 @@ public:
 	void CheckActorNotReferenced( AActor* Actor );
 
 	// Constants.
+	enum { BULK_ALLOC  = 1024              };
+#ifdef PLATFORM_LOW_MEMORY
+	enum { NUM_BUCKETS = 8192              };
+	enum { GRAN_XY     = 512               };
+	enum { GRAN_Z      = 512               };
+#else
 	enum { NUM_BUCKETS = 16384             };
-	enum { BASIS_BITS  = 8                 };
-	enum { BASIS_MASK  = (1<<BASIS_BITS)-1 };
 	enum { GRAN_XY     = 256               };
 	enum { GRAN_Z      = 256               };
-	enum { XY_OFS      = 65536             };
-	enum { Z_OFS       = 65536             };
+#endif
+	enum { BASIS_BITS  = 8                 };
+	enum { BASIS_MASK  = (1<<BASIS_BITS)-1 };
+	enum { XY_OFS      = 32768             };
+	enum { Z_OFS       = 32768             };
 
 	// Linked list item.
 	struct FCollisionLink
@@ -50,31 +57,25 @@ public:
 		AActor*          Actor;     // The actor.
 		FCollisionLink*  Next;      // Next link belonging to this collision bucket.
 		INT				 iLocation; // Based hash location.
-
-		// Functions.
-		FCollisionLink( AActor *InActor, FCollisionLink *InNext, INT iInLocation )
-		:	Actor		(InActor)
-		,	Next        (InNext)
-		,	iLocation	(iInLocation)
-		{}
-	} *Hash[NUM_BUCKETS];
+	} *Hash[NUM_BUCKETS], *Available;
+	TArray<FCollisionLink*> LinksToFree;
 
 	// Statics.
-	static INT InitializedBasis;
+	static UBOOL Inited;
 	static INT CollisionTag;
 	static INT HashX[NUM_BUCKETS];
 	static INT HashY[NUM_BUCKETS];
 	static INT HashZ[NUM_BUCKETS];
 
 	// Implementation.
-	void GetActorExtent( AActor *Actor, INT &iX0, INT &iX1, INT &iY0, INT &iY1, INT &iZ0, INT &iZ1 );
-	void GetHashIndices( FVector Location, INT &iX, INT &iY, INT &iZ )
+	void GetActorExtent( AActor* Actor, INT& iX0, INT& iX1, INT& iY0, INT& iY1, INT& iZ0, INT& iZ1 );
+	void GetHashIndices( FVector Location, INT& iX, INT& iY, INT& iZ )
 	{
-		iX = Clamp(appRound( (Location.X + XY_OFS) * (1.0/GRAN_XY) ), 0, (int)NUM_BUCKETS-1);
-		iY = Clamp(appRound( (Location.Y + XY_OFS) * (1.0/GRAN_XY) ), 0, (int)NUM_BUCKETS-1);
-		iZ = Clamp(appRound( (Location.Z + Z_OFS ) * (1.0/GRAN_Z ) ), 0, (int)NUM_BUCKETS-1);
+		iX = Clamp<INT>(appRound( (Location.X + XY_OFS) * (1.f/GRAN_XY) ), 0, NUM_BUCKETS-1 );
+		iY = Clamp<INT>(appRound( (Location.Y + XY_OFS) * (1.f/GRAN_XY) ), 0, NUM_BUCKETS-1 );
+		iZ = Clamp<INT>(appRound( (Location.Z + Z_OFS ) * (1.f/GRAN_Z ) ), 0, NUM_BUCKETS-1 );
 	}
-	struct FCollisionLink*& GetHashLink( INT iX, INT iY, INT iZ, INT &iLocation )
+	struct FCollisionLink*& GetHashLink( INT iX, INT iY, INT iZ, INT& iLocation )
 	{
 		iLocation = iX + (iY << BASIS_BITS) + (iZ << (BASIS_BITS*2));
 		return Hash[ HashX[iX] ^ HashY[iY] ^ HashZ[iZ] ];
@@ -84,7 +85,7 @@ public:
 ENGINE_API FCollisionHashBase* GNewCollisionHash()
 {
 	guard(GNewCollisionHash);
-	return new FCollisionHash;
+	return new(TEXT("FCollisionHash"))FCollisionHash;
 	unguard;
 }
 
@@ -93,14 +94,11 @@ ENGINE_API FCollisionHashBase* GNewCollisionHash()
 -----------------------------------------------------------------------------*/
 
 // FCollisionHash statics.
-INT FCollisionHash::InitializedBasis=0;
+UBOOL FCollisionHash::Inited=0;
 INT FCollisionHash::CollisionTag=0;
 INT FCollisionHash::HashX[NUM_BUCKETS];
 INT FCollisionHash::HashY[NUM_BUCKETS];
 INT FCollisionHash::HashZ[NUM_BUCKETS];	
-
-// Global pool of available links.
-static FCollisionHash::FCollisionLink* GAvailable = NULL;
 
 // Global statistics.
 static INT GActorsAdded=0, GFragsAdded=0, GUsed=0, GChecks=0;
@@ -113,19 +111,20 @@ static INT GActorsAdded=0, GFragsAdded=0, GUsed=0, GChecks=0;
 // Initialize the actor collision information.
 //
 FCollisionHash::FCollisionHash()
+: Available( NULL )
+, LinksToFree(  )
 {
 	guard(FCollisionHash::FCollisionHash);
-	GAvailable = NULL;
 
-	// Initialize collision basis tables if necessary.
-	if( !InitializedBasis )
+	// Initialize static collision basis tables if necessary.
+	if( !Inited )
 	{
-		int i;
-		for( i=0; i<NUM_BUCKETS; i++ )
+		Inited = 1;
+		for( INT i=0; i<NUM_BUCKETS; i++ )
 		{
 			HashX[i] = HashY[i] = HashZ[i] = i;
 		}
-		for( i=0; i<NUM_BUCKETS; i++ )
+		for( INT i=0; i<NUM_BUCKETS; i++ )
 		{
 			Exchange( HashX[i], HashX[appRand() % NUM_BUCKETS] );
 			Exchange( HashY[i], HashY[appRand() % NUM_BUCKETS] );
@@ -134,7 +133,7 @@ FCollisionHash::FCollisionHash()
 	}
 
 	// Init hash table.
-	for( int i=0; i<NUM_BUCKETS; i++ )
+	for( INT i=0; i<NUM_BUCKETS; i++ )
 		Hash[i] = NULL;
 
 	unguard;
@@ -147,22 +146,10 @@ FCollisionHash::~FCollisionHash()
 {
 	guard(FCollisionHash::~FCollisionHash);
 
-	// Free all stuff.
-	for( int i=0; i<NUM_BUCKETS; i++ )
-	{
-		while( Hash[i] != NULL )
-		{
-			FCollisionLink *Link = Hash[i];
-			Hash[i]              = Hash[i]->Next;
-			delete Link;
-		}
-	}
-	while( GAvailable != NULL )
-	{
-		FCollisionLink *Link = GAvailable;
-		GAvailable           = GAvailable->Next;
-		delete Link;
-	}
+	// Free all collision links.
+	for( INT i=0; i<LinksToFree.Num(); i++ )
+		appFree( LinksToFree(i) );
+
 	unguard;
 }
 
@@ -236,19 +223,21 @@ void FCollisionHash::AddActor( AActor *Actor )
 			{
 				INT iLocation;
 				FCollisionLink*& Link = GetHashLink( X, Y, Z, iLocation );
-				if( GAvailable )
+				if( !Available )
 				{
-					// Get a link from the table.
-					FCollisionLink* NewLink = GAvailable;
-					GAvailable              = GAvailable->Next;
-					*NewLink                = FCollisionLink( Actor, Link, iLocation );
-					Link                    = NewLink;
+					// Allocate a lot of new links.
+					Available = new(TEXT("FCollisionLink"))FCollisionLink[BULK_ALLOC];
+					LinksToFree.AddItem( Available );
+					for( INT i=0; i<BULK_ALLOC-1; i++ )
+						Available[i].Next = &Available[i+1];
+					Available[BULK_ALLOC-1].Next = NULL;
 				}
-				else
-				{
-					// Allocate a new link.
-					Link = new FCollisionLink( Actor, Link, iLocation );
-				}
+				FCollisionLink* NewLink = Available;
+				Available               = Available->Next;
+				NewLink->Actor          = Actor;
+				NewLink->Next           = Link;
+				NewLink->iLocation      = iLocation;
+				Link                    = NewLink;
 				GUsed++;
 				GFragsAdded++;
 			}
@@ -267,14 +256,22 @@ void FCollisionHash::RemoveActor( AActor* Actor )
 	check(Actor->bCollideActors);
 	if( Actor->bDeleteMe )
 		return;
-	// "Moved since it was hashed" compares bits, not floats: an actor whose physics produced a NaN location was
-	// hashed at NaN and has not moved, but NaN != NaN. Physics then destroys the out-of-world actor.
-	if( appMemcmp( &Actor->Location, &Actor->ColLocation, sizeof(FVector) )!=0 )
-		appErrorf( "%s moved without proper hashing", Actor->GetFullName() );
+#ifdef PLATFORM_DREAMCAST
+	UBOOL bAdjustedLocation = 0;
+	FVector SavedLocation = Actor->Location;
+	if( Actor->Location!=Actor->ColLocation )
+	{
+		debugf( NAME_Warning, TEXT("%s moved without proper hashing, correcting"), Actor->GetFullName() );
+		Actor->Location = Actor->ColLocation;
+		bAdjustedLocation = 1;
+	}
+#else
+	if( Actor->Location!=Actor->ColLocation )
+		appErrorf( TEXT("%s moved without proper hashing"), Actor->GetFullName() );
+#endif
 
 	// Remove actor.
 	INT X0,Y0,Z0,X1,Y1,Z1;
-	INT ExpectFrags=0, FoundFrags=0;
 	GetActorExtent( Actor, X0, X1, Y0, Y1, Z0, Z1 );
 	for( INT X=X0; X<=X1; X++ )
 	{
@@ -294,8 +291,8 @@ void FCollisionHash::RemoveActor( AActor* Actor )
 					{
 						FCollisionLink* Scrap = *Link;
 						*Link                 = (*Link)->Next;
-						Scrap->Next           = GAvailable;
-						GAvailable	          = Scrap;
+						Scrap->Next           = Available;
+						Available	          = Scrap;
 						GUsed--;
 					}
 				}
@@ -303,6 +300,14 @@ void FCollisionHash::RemoveActor( AActor* Actor )
 		}
 	}
 	CheckActorNotReferenced( Actor );
+#ifdef PLATFORM_DREAMCAST
+	if( bAdjustedLocation )
+	{
+		// Restore actor transform and update collision location to current to keep hash consistent.
+		Actor->Location    = SavedLocation;
+		Actor->ColLocation = SavedLocation;
+	}
+#endif
 	unguard;
 }
 
@@ -338,7 +343,9 @@ FCheckResult* FCollisionHash::ActorPointCheck
 		for( FCollisionLink* Link = GetHashLink( X, Y, Z, iLocation ); Link; Link=Link->Next )
 		{
 			// Skip if we've already checked this actor.
-			if( Link->Actor->CollisionTag != CollisionTag )
+			if
+			(	Link->Actor->CollisionTag != CollisionTag
+			&&	Link->iLocation           == iLocation )
 			{
 				// Collision test.
 				Link->Actor->CollisionTag = CollisionTag;
@@ -361,7 +368,6 @@ FCheckResult* FCollisionHash::ActorPointCheck
 //
 // Make a list of all actors which are within a given radius.
 //
-
 FCheckResult* FCollisionHash::ActorRadiusCheck
 (
 	FMemStack&		Mem,
@@ -387,7 +393,9 @@ FCheckResult* FCollisionHash::ActorRadiusCheck
 		for( FCollisionLink* Link = GetHashLink( X, Y, Z, iLocation ); Link; Link=Link->Next )
 		{
 			// Skip if we've already checked this actor.
-			if( Link->Actor->CollisionTag != CollisionTag )
+			if
+			(	Link->Actor->CollisionTag != CollisionTag 
+			&&	Link->iLocation           == iLocation )
 			{
 				// Collision test.
 				Link->Actor->CollisionTag = CollisionTag;
@@ -437,22 +445,23 @@ FCheckResult* FCollisionHash::ActorEncroachmentCheck
 		for( FCollisionLink* Link = GetHashLink( X, Y, Z, iLocation ); Link; Link=Link->Next )
 		{
 			// Skip if we've already checked this actor.
-			if( Link->Actor->CollisionTag == CollisionTag )
-				continue;
-			Link->Actor->CollisionTag = CollisionTag;
-
-			// Collision test.
-			FCheckResult TestHit(1.0);
 			if
-			(	!Link->Actor->IsMovingBrush()
-			&&	Link->Actor!=Actor
-			&&	Actor->GetPrimitive()->PointCheck( TestHit, Actor, Link->Actor->Location, Link->Actor->GetCylinderExtent(), 0 )==0 )
+			(	Link->Actor->CollisionTag != CollisionTag
+			&&	Link->iLocation           == iLocation )
 			{
-				TestHit.Actor     = Link->Actor;
-				TestHit.Primitive = NULL;
-				*PrevLink         = new(GMem)FCheckResult;
-				**PrevLink        = TestHit;
-				PrevLink          = &(*PrevLink)->GetNext();
+				Link->Actor->CollisionTag = CollisionTag;
+				FCheckResult TestHit(1.0);
+				if
+				(	!Link->Actor->IsMovingBrush()
+				&&	Link->Actor!=Actor
+				&&	Actor->GetPrimitive()->PointCheck( TestHit, Actor, Link->Actor->Location, Link->Actor->GetCylinderExtent(), 0 )==0 )
+				{
+					TestHit.Actor     = Link->Actor;
+					TestHit.Primitive = NULL;
+					*PrevLink         = new(GMem)FCheckResult;
+					**PrevLink        = TestHit;
+					PrevLink          = &(*PrevLink)->GetNext();
+				}
 			}
 		}
 	}
@@ -515,7 +524,9 @@ FCheckResult* FCollisionHash::ActorLineCheck
 				for( FCollisionLink* Link = GetHashLink( X, Y, Z, iLocation ); Link; Link=Link->Next )
 				{
 					// Skip if we've already checked this actor.
-					if( Link->Actor->CollisionTag != CollisionTag )
+					if
+					(	Link->Actor->CollisionTag != CollisionTag
+					&&	Link->iLocation           == iLocation )
 					{
 						// Check collision.
 						FCheckResult Hit(0);
@@ -539,17 +550,18 @@ FCheckResult* FCollisionHash::ActorLineCheck
 	Checks.
 -----------------------------------------------------------------------------*/
 
+//
+// Make sure the actor isn't referenced in the collision hash.
+//
 void FCollisionHash::CheckActorNotReferenced( AActor* Actor )
 {
-#if CHECK_ALL
 	guard(FCollisionHash::CheckActorNotReferenced);
-	if( !GIsEditor )
-		for( int i=0; i<NUM_BUCKETS; i++ )
+	if( DO_GUARD_SLOW && !GIsEditor )
+		for( INT i=0; i<NUM_BUCKETS; i++ )
 			for( FCollisionLink* Link=Hash[i]; Link; Link=Link->Next )
 				if( Link->Actor == Actor )
-					appErrorf( "%s has collision hash fragments", Actor->GetFullName() );
-	unguard;
-#endif
+					appErrorf( TEXT("%s has collision hash fragments"), Actor->GetFullName() );
+	unguardf(( TEXT("(%s)"), Actor->GetFullName() ));
 }
 
 /*-----------------------------------------------------------------------------

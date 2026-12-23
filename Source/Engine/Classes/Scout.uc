@@ -1,8 +1,8 @@
 //=============================================================================
 // Scout used for path generation.
 //=============================================================================
-class Scout expands Pawn
-	intrinsic;
+class Scout extends Pawn
+	native;
 
 function PreBeginPlay()
 {

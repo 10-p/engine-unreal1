@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnMem.h: FMemStack class, ultra-fast temporary memory allocation
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -27,13 +27,13 @@ class CORE_API FMemStack
 {
 public:
 	// Get bytes.
-	inline BYTE* PushBytes( INT AllocSize, INT Align )
+	BYTE* PushBytes( INT AllocSize, INT Align )
 	{
 		// Debug checks.
 		guardSlow(FMemStack::PushBytes);
-		debug(AllocSize>=0);
-		debug((Align&(Align-1))==0);
-		debug(Top<=End);
+		checkSlow(AllocSize>=0);
+		checkSlow((Align&(Align-1))==0);
+		checkSlow(Top<=End);
 
 		// Try to get memory from the current chunk.
 		BYTE* Result = (BYTE *)(((UPTRINT)Top+(Align-1))&~(UPTRINT)(Align-1));
@@ -55,28 +55,27 @@ public:
 	void Init( INT DefaultChunkSize );
 	void Exit();
 	void Tick();
-	int  GetByteCount();
+	INT GetByteCount();
 
 	// Friends.
 	friend class FMemMark;
-	friend void* operator new( size_t Size, FMemStack& Mem, INT Count, INT Align );
+	friend void* operator new( size_t Size, FMemStack& Mem, INT Count, INT Align);
 	friend void* operator new( size_t Size, FMemStack& Mem, EMemZeroed Tag, INT Count, INT Align );
 	friend void* operator new( size_t Size, FMemStack& Mem, EMemOned Tag, INT Count, INT Align );
-
-private:
-	// Constants.
-	enum {MAX_CHUNKS=1024};
 
 	// Types.
 	struct FTaggedMemory
 	{
 		FTaggedMemory* Next;
 		INT DataSize;
-		BYTE Data[];
+		BYTE Data[1];
 	};
 
+private:
+	// Constants.
+	enum {MAX_CHUNKS=1024};
+
 	// Variables.
-	FMemCache*		GCache;				// The memory cache we use for chunk allocation.
 	BYTE*			Top;				// Top of current chunk (Top<=End).
 	BYTE*			End;				// End of current chunk.
 	INT				DefaultChunkSize;	// Maximum chunk size to allocate.
@@ -105,7 +104,15 @@ template <class T> inline T* NewZeroed( FMemStack& Mem, INT Count=1, INT Align=D
 {
 	guardSlow(FMemStack::New);
 	BYTE* Result = Mem.PushBytes( Count*sizeof(T), Align );
-	appMemset( Result, 0, Count*sizeof(T) );
+	appMemzero( Result, Count*sizeof(T) );
+	return (T*)Result;
+	unguardSlow;
+}
+template <class T> inline T* NewOned( FMemStack& Mem, INT Count=1, INT Align=DEFAULT_ALIGNMENT )
+{
+	guardSlow(FMemStack::New);
+	BYTE* Result = Mem.PushBytes( Count*sizeof(T), Align );
+	appMemset( Result, 0xff, Count*sizeof(T) );
 	return (T*)Result;
 	unguardSlow;
 }

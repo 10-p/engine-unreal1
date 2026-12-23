@@ -1,16 +1,21 @@
 //=============================================================================
 // InterpolationPoint.
 //=============================================================================
-class InterpolationPoint expands Keypoint
-	intrinsic;
+class InterpolationPoint extends Keypoint
+	native;
 
 // Sprite.
 #exec Texture Import File=Textures\IntrpPnt.pcx Name=S_Interp Mips=Off Flags=2
 
 // Number in sequence sharing this tag.
-var() int   Position;
-var() float RateModifier;
-var() bool  bEndOfPath;
+var() int    Position;
+var() float  RateModifier;
+var() float  GameSpeedModifier;
+var() float  FovModifier;
+var() bool   bEndOfPath;
+var() bool   bSkipNextPath;
+var() float  ScreenFlashScale;
+var() vector ScreenFlashFog;
 
 // Other points in this interpolation path.
 var InterpolationPoint Prev, Next;
@@ -47,7 +52,7 @@ function BeginPlay()
 function PostBeginPlay()
 {
 	Super.PostBeginPlay();
-	//log( "Interpolation point " $ Tag $ " # " $ Position $ ":" );
+	//log( "Interpolation point" @ Tag @ Position $ ":" );
 	//if( Prev != None )
 	//	log( "   Prev # " $ Prev.Position );
 	//if( Next != None )
@@ -63,16 +68,30 @@ function InterpolateEnd( actor Other )
 	{
 		if( Pawn(Other)!=None && Pawn(Other).bIsPlayer )
 		{
-			Pawn(Other).GotoState('PlayerWalking');
-			Other.SetCollision(Other.bCollideActors,true,true);
+			Other.bCollideWorld = True;
+			Other.bInterpolating = false;
+			if ( Pawn(Other).Health > 0 )
+			{
+				Other.SetCollision(true,true,true);
+				Other.SetPhysics(PHYS_Falling);
+				Other.AmbientSound = None;
+				if ( Other.IsA('PlayerPawn') )
+					Other.GotoState('PlayerWalking');
+			}
 		}
 	}
 }
 
 defaultproperties
 {
-     RateModifier=+00001.000000
+     RateModifier=1
+	 GameSpeedModifier=1
+	 FovModifier=1
      bStatic=False
      bDirectional=True
 	 Texture=S_Interp
+	 bEndOfPath=False
+	 bSkipNextPath=False
+	 ScreenFlashScale=1
+	 ScreenFlashFog=(X=0,Y=0,Z=0)
 }

@@ -2,7 +2,7 @@
 // TriggerLight.
 // A lightsource which can be triggered on or off.
 //=============================================================================
-class TriggerLight expands Light;
+class TriggerLight extends Light;
 
 //-----------------------------------------------------------------------------
 // Variables.
@@ -21,7 +21,7 @@ var   float poundTime;
 // Engine functions.
 
 // Called at start of gameplay.
-function BeginPlay()
+simulated function BeginPlay()
 {
 	// Remember initial light type and set new one.
 	Disable( 'Tick' );
@@ -36,6 +36,7 @@ function BeginPlay()
 		Alpha     = 0.0;
 		Direction = -1.0;
 	}
+	DrawType = DT_None;
 }
 
 // Called whenever time passes.
@@ -164,6 +165,8 @@ state() TriggerPound {
 
 defaultproperties
 {
-	bStatic=False
-	bMovable=True
+	RemoteRole=ROLE_SimulatedProxy
+	 bHidden=False
+     bStatic=False
+     bMovable=True
 }

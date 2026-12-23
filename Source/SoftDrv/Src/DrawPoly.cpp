@@ -1,6 +1,6 @@
 /*===========================================================================
 	DrawPoly.cpp: Actor polygon drawing functions.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -33,6 +33,7 @@
 =============================================================================*/
 
 #include "SoftDrvPrivate.h"
+#include <stdlib.h> //for _rotl and _rotr
 
 #include <float.h> // for _finite
 
@@ -121,8 +122,8 @@ struct FMMXPolyCSetup
 	Gouraud span rendering.
 ------------------------------------------------------------------------------*/
 
-// Set per DrawGouraudPolygon from VolumetricLightingMeshes (with VolumetricLighting), so mesh fog,
-// the costlier half, can be turned off independently of surface fog.
+// Set per DrawGouraudPolygon from RenDev->VolumetricLightingMeshes; lets mesh fog be turned off
+// independently of surface fog, since it is the expensive half on a weak CPU.
 static UBOOL GMeshFog=0;
 static UBOOL GDontMaskThePolygon=0;
 static UBOOL GTranslucent=0;
@@ -701,9 +702,9 @@ static void PentiumPolyC32Modulated()
 		DWORD UV = (GPolyC.UV.Q >> 32) & GPolyC.MaskUV;			
 		DWORD I  = GPolyC.TexBase[ _rotl (UV, GPolyC.UBits) ];
 
-		DWORD R = Min(appRound ((FLOAT)( (*Dest ) & 0xff0000 ) * FloatPalBase[I*4+0]* (1.0/128.0)),255<<16);
-		DWORD G = Min(appRound ((FLOAT)( (*Dest ) & 0x00ff00 ) * FloatPalBase[I*4+1]* (1.0/128.0)),255<< 8);
-		DWORD B = Min(appRound ((FLOAT)( (*Dest ) & 0x0000ff ) * FloatPalBase[I*4+2]* (1.0/128.0)),255<< 0);
+		DWORD R = Min<FLOAT>(appRound ((FLOAT)( (*Dest ) & 0xff0000 ) * FloatPalBase[I*4+0]* (1.0/128.0)),255<<16);
+		DWORD G = Min<FLOAT>(appRound ((FLOAT)( (*Dest ) & 0x00ff00 ) * FloatPalBase[I*4+1]* (1.0/128.0)),255<< 8);
+		DWORD B = Min<FLOAT>(appRound ((FLOAT)( (*Dest ) & 0x0000ff ) * FloatPalBase[I*4+2]* (1.0/128.0)),255<< 0);
 		*Dest = ( (R & 0xff0000) + (G & 0xff00) + B);
 		
 		GPolyC.UV.Q += GPolyC.DUV.Q;
@@ -718,7 +719,7 @@ static void PentiumPolyC32Modulated()
   MMX-specific triangle-only render functions
 --------------------------------------------*/
 
- void USoftwareRenderDevice::InnerGouraudMMX32(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmap* Mip,FSpanBuffer* SpanBuffer)
+inline void USoftwareRenderDevice::InnerGouraudMMX32(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmapBase* Mip,FSpanBuffer* SpanBuffer)
 {
 
 #if ASM
@@ -1470,13 +1471,9 @@ static void PentiumPolyC32Modulated()
 
 } // InnerGouraud32
 
-
-
-
- void USoftwareRenderDevice::InnerGouraudMMX15(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmap* Mip,FSpanBuffer* SpanBuffer)
+inline void USoftwareRenderDevice::InnerGouraudMMX15(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmapBase* Mip,FSpanBuffer* SpanBuffer)
 {
-	#if ASM
-
+#if ASM
 	static  BYTE*	TexBase;
 	static  FMMX*	PalBase;
 	static  FMMX	MMXCoMask,MMXCoShift; 
@@ -2415,17 +2412,18 @@ static void PentiumPolyC32Modulated()
 		}
 	}
 
+	#if ASM
 	__asm emms;
 	#endif
 
+#endif
 } // InnerGouraud15
 
 
 
- void USoftwareRenderDevice::InnerGouraudMMX16(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmap* Mip,FSpanBuffer* SpanBuffer)
+inline void USoftwareRenderDevice::InnerGouraudMMX16(DWORD PolyFlags, INT MinY, INT MaxY, FSceneNode* Frame,FMipmapBase* Mip,FSpanBuffer* SpanBuffer)
 {
-	#if ASM
-
+#if ASM
 	static  BYTE*	TexBase;
 	static  FMMX*	PalBase;
 	static  FMMX	MMXCoMask,MMXCoShift; 
@@ -3365,9 +3363,11 @@ static void PentiumPolyC32Modulated()
 		}
 	}
 
+	#if ASM
 	__asm emms;
 	#endif
 
+#endif
 } // InnerGouraud15
 
 
@@ -3401,7 +3401,7 @@ static FLOAT Magic14 = (3 << (22-13));
 	MMXRegister.DL =  (( *(DWORD*)&TempB ) & 0xFFFF) + (( *(DWORD*)&TempG ) << 16);\
 }
 
-// Fully MACROed version is slightly faster than simple  function.
+// Fully MACROed version is slightly faster than simple inline function.
 
 void USoftwareRenderDevice::MMXFlashTriangle
 (										
@@ -3411,8 +3411,7 @@ void USoftwareRenderDevice::MMXFlashTriangle
 	FSpanBuffer* SpanBuffer
 )
 {
-	#if ASM
-
+#if ASM
 	guardSlow(USoftwareRenderDevice::MMXFlashTriangle);
 
 
@@ -3423,13 +3422,13 @@ void USoftwareRenderDevice::MMXFlashTriangle
 		 ( (DWORD)Point1->IntY   == 0x80000000 ) ||
 		 ( (DWORD)Point2->IntY   == 0x80000000 ) )
 	{  
-		debugf(NAME_Log,"Indefinite ScreenY triangle coordinate error.");
+		debugf(NAME_Log,TEXT("Indefinite ScreenY triangle coordinate error."));
 		return;
 	}
 
 
 	/*
-	#if DO_SLOW_GUARD
+	#if DO_GUARD_SLOW
 	if (! _finite( Point0->U) ||
 		! _finite( Point0->V) ||		
 		! _finite( Point1->U) ||
@@ -3529,17 +3528,17 @@ void USoftwareRenderDevice::MMXFlashTriangle
 	if (PolyFlags & PF_RenderFog)		
 	{
 		
-		TriVertex[0].Fog.R = ( Point0->Fog.R * GFloatScale.R + GFloatFog.R ); 
-		TriVertex[0].Fog.G = ( Point0->Fog.G * GFloatScale.G + GFloatFog.G ); 
-		TriVertex[0].Fog.B = ( Point0->Fog.B * GFloatScale.B + GFloatFog.B ); 
+		TriVertex[0].Fog.X = ( Point0->Fog.X * GFloatScale.X + GFloatFog.X ); 
+		TriVertex[0].Fog.Y = ( Point0->Fog.Y * GFloatScale.Y + GFloatFog.Y ); 
+		TriVertex[0].Fog.Z = ( Point0->Fog.Z * GFloatScale.Z + GFloatFog.Z ); 
 
-		TriVertex[1].Fog.R = ( Point1->Fog.R * GFloatScale.R + GFloatFog.R ); 
-		TriVertex[1].Fog.G = ( Point1->Fog.G * GFloatScale.G + GFloatFog.G ); 
-		TriVertex[1].Fog.B = ( Point1->Fog.B * GFloatScale.B + GFloatFog.B ); 
+		TriVertex[1].Fog.X = ( Point1->Fog.X * GFloatScale.X + GFloatFog.X ); 
+		TriVertex[1].Fog.Y = ( Point1->Fog.Y * GFloatScale.Y + GFloatFog.Y ); 
+		TriVertex[1].Fog.Z = ( Point1->Fog.Z * GFloatScale.Z + GFloatFog.Z ); 
 
-		TriVertex[2].Fog.R = ( Point2->Fog.R * GFloatScale.R + GFloatFog.R ); 
-		TriVertex[2].Fog.G = ( Point2->Fog.G * GFloatScale.G + GFloatFog.G ); 
-		TriVertex[2].Fog.B = ( Point2->Fog.B * GFloatScale.B + GFloatFog.B ); 
+		TriVertex[2].Fog.X = ( Point2->Fog.X * GFloatScale.X + GFloatFog.X ); 
+		TriVertex[2].Fog.Y = ( Point2->Fog.Y * GFloatScale.Y + GFloatFog.Y ); 
+		TriVertex[2].Fog.Z = ( Point2->Fog.Z * GFloatScale.Z + GFloatFog.Z ); 
 		
 		//
 		// Attenuate the lightscale by the fog. 
@@ -3554,60 +3553,59 @@ void USoftwareRenderDevice::MMXFlashTriangle
 
 		//FLOAT FogScale0 = 1.0f-Point0->Fog.A;
 
-		TriVertex[0].Light.R =Point0->Light.R * (1.f-Point0->Fog.R) * GFloatScale.R;
-		TriVertex[0].Light.G =Point0->Light.G * (1.f-Point0->Fog.G) * GFloatScale.G;
-		TriVertex[0].Light.B =Point0->Light.B * (1.f-Point0->Fog.B) * GFloatScale.B;
+		TriVertex[0].Light.X =Point0->Light.X * (1.f-Point0->Fog.X) * GFloatScale.X;
+		TriVertex[0].Light.Y =Point0->Light.Y * (1.f-Point0->Fog.Y) * GFloatScale.Y;
+		TriVertex[0].Light.Z =Point0->Light.Z * (1.f-Point0->Fog.Z) * GFloatScale.Z;
 
 		//FLOAT FogScale1 = 1.0f-Point1->Fog.A;
 
-		TriVertex[1].Light.R =Point1->Light.R * (1.f-Point1->Fog.R) * GFloatScale.R;
-		TriVertex[1].Light.G =Point1->Light.G * (1.f-Point1->Fog.G) * GFloatScale.G;
-		TriVertex[1].Light.B =Point1->Light.B * (1.f-Point1->Fog.B) * GFloatScale.B;
+		TriVertex[1].Light.X =Point1->Light.X * (1.f-Point1->Fog.X) * GFloatScale.X;
+		TriVertex[1].Light.Y =Point1->Light.Y * (1.f-Point1->Fog.Y) * GFloatScale.Y;
+		TriVertex[1].Light.Z =Point1->Light.Z * (1.f-Point1->Fog.Z) * GFloatScale.Z;
 
 		//FLOAT FogScale2 = 1.0f-Point2->Fog.A;
 
-		TriVertex[2].Light.R =Point2->Light.R * (1.f-Point2->Fog.R) * GFloatScale.R;
-		TriVertex[2].Light.G =Point2->Light.G * (1.f-Point2->Fog.G) * GFloatScale.G;
-		TriVertex[2].Light.B =Point2->Light.B * (1.f-Point2->Fog.B) * GFloatScale.B;
+		TriVertex[2].Light.X =Point2->Light.X * (1.f-Point2->Fog.X) * GFloatScale.X;
+		TriVertex[2].Light.Y =Point2->Light.Y * (1.f-Point2->Fog.Y) * GFloatScale.Y;
+		TriVertex[2].Light.Z =Point2->Light.Z * (1.f-Point2->Fog.Z) * GFloatScale.Z;
 
 	}
 	else // Use the uniform screenflash-fog instead:
 	{
-		TriVertex[0].Fog.R = GFloatFog.R; 
-		TriVertex[0].Fog.G = GFloatFog.G; 
-		TriVertex[0].Fog.B = GFloatFog.B; 
+		TriVertex[0].Fog.X = GFloatFog.X;
+		TriVertex[0].Fog.Y = GFloatFog.Y; 
+		TriVertex[0].Fog.Z = GFloatFog.Z; 
 
-		TriVertex[1].Fog.R = GFloatFog.R; 
-		TriVertex[1].Fog.G = GFloatFog.G; 
-		TriVertex[1].Fog.B = GFloatFog.B; 
+		TriVertex[1].Fog.X = GFloatFog.X; 
+		TriVertex[1].Fog.Y = GFloatFog.Y; 
+		TriVertex[1].Fog.Z = GFloatFog.Z; 
 
-		TriVertex[2].Fog.R = GFloatFog.R; 
-		TriVertex[2].Fog.G = GFloatFog.G; 
-		TriVertex[2].Fog.B = GFloatFog.B; 
+		TriVertex[2].Fog.X = GFloatFog.X; 
+		TriVertex[2].Fog.Y = GFloatFog.Y; 
+		TriVertex[2].Fog.Z = GFloatFog.Z; 
 
-		
-		TriVertex[0].Light.R = MinPositiveFloat( Point0->Light.R * GFloatScale.R , GFloatRange.R );
-		TriVertex[0].Light.G = MinPositiveFloat( Point0->Light.G * GFloatScale.G , GFloatRange.G );
-		TriVertex[0].Light.B = MinPositiveFloat( Point0->Light.B * GFloatScale.B , GFloatRange.B );
+		TriVertex[0].Light.X = MinPositiveFloat( Point0->Light.X * GFloatScale.X , GFloatRange.X );
+		TriVertex[0].Light.Y = MinPositiveFloat( Point0->Light.Y * GFloatScale.Y , GFloatRange.Y );
+		TriVertex[0].Light.Z = MinPositiveFloat( Point0->Light.Z * GFloatScale.Z , GFloatRange.Z );
 			
-		TriVertex[1].Light.R = MinPositiveFloat( Point1->Light.R * GFloatScale.R , GFloatRange.R );
-		TriVertex[1].Light.G = MinPositiveFloat( Point1->Light.G * GFloatScale.G , GFloatRange.G );
-		TriVertex[1].Light.B = MinPositiveFloat( Point1->Light.B * GFloatScale.B , GFloatRange.B );
+		TriVertex[1].Light.X = MinPositiveFloat( Point1->Light.X * GFloatScale.X , GFloatRange.X );
+		TriVertex[1].Light.Y = MinPositiveFloat( Point1->Light.Y * GFloatScale.Y , GFloatRange.Y );
+		TriVertex[1].Light.Z = MinPositiveFloat( Point1->Light.Z * GFloatScale.Z , GFloatRange.Z );
 
-		TriVertex[2].Light.R = MinPositiveFloat( Point2->Light.R * GFloatScale.R , GFloatRange.R );
-		TriVertex[2].Light.G = MinPositiveFloat( Point2->Light.G * GFloatScale.G , GFloatRange.G );
-		TriVertex[2].Light.B = MinPositiveFloat( Point2->Light.B * GFloatScale.B , GFloatRange.B );
+		TriVertex[2].Light.X = MinPositiveFloat( Point2->Light.X * GFloatScale.X , GFloatRange.X );
+		TriVertex[2].Light.Y = MinPositiveFloat( Point2->Light.Y * GFloatScale.Y , GFloatRange.Y );
+		TriVertex[2].Light.Z = MinPositiveFloat( Point2->Light.Z * GFloatScale.Z , GFloatRange.Z );
 	}
 
 	    
-	FLOAT  dRdX  = (TriVertex[0].Light.R - TriVertex[2].Light.R)*SD12y - (TriVertex[1].Light.R - TriVertex[2].Light.R)*SD02y;
-	FLOAT  dGdX  = (TriVertex[0].Light.G - TriVertex[2].Light.G)*SD12y - (TriVertex[1].Light.G - TriVertex[2].Light.G)*SD02y;
-	FLOAT  dBdX  = (TriVertex[0].Light.B - TriVertex[2].Light.B)*SD12y - (TriVertex[1].Light.B - TriVertex[2].Light.B)*SD02y;
+	FLOAT  dRdX  = (TriVertex[0].Light.X - TriVertex[2].Light.X)*SD12y - (TriVertex[1].Light.X - TriVertex[2].Light.X)*SD02y;
+	FLOAT  dGdX  = (TriVertex[0].Light.Y - TriVertex[2].Light.Y)*SD12y - (TriVertex[1].Light.Y - TriVertex[2].Light.Y)*SD02y;
+	FLOAT  dBdX  = (TriVertex[0].Light.Z - TriVertex[2].Light.Z)*SD12y - (TriVertex[1].Light.Z - TriVertex[2].Light.Z)*SD02y;
 	MMX15Load(TriDeltaLight,dRdX,dGdX,dBdX);
 
-	FLOAT  dRFdX = (TriVertex[0].Fog.R - TriVertex[2].Fog.R)*SD12y - (TriVertex[1].Fog.R - TriVertex[2].Fog.R)*SD02y;
-	FLOAT  dGFdX = (TriVertex[0].Fog.G - TriVertex[2].Fog.G)*SD12y - (TriVertex[1].Fog.G - TriVertex[2].Fog.G)*SD02y;
-	FLOAT  dBFdX = (TriVertex[0].Fog.B - TriVertex[2].Fog.B)*SD12y - (TriVertex[1].Fog.B - TriVertex[2].Fog.B)*SD02y;
+	FLOAT  dRFdX = (TriVertex[0].Fog.X - TriVertex[2].Fog.X)*SD12y - (TriVertex[1].Fog.X - TriVertex[2].Fog.X)*SD02y;
+	FLOAT  dGFdX = (TriVertex[0].Fog.Y - TriVertex[2].Fog.Y)*SD12y - (TriVertex[1].Fog.Y - TriVertex[2].Fog.Y)*SD02y;
+	FLOAT  dBFdX = (TriVertex[0].Fog.Z - TriVertex[2].Fog.Z)*SD12y - (TriVertex[1].Fog.Z - TriVertex[2].Fog.Z)*SD02y;
 	MMX14Load(TriDeltaFog,dRFdX,dGFdX,dBFdX);
 
 	// Setup the edges, 3 different edges to rasterize.
@@ -3619,8 +3617,7 @@ void USoftwareRenderDevice::MMXFlashTriangle
 	
 	FMMXEdgeSetup	  MMXEdge[3]; 
 	FMMXEdgeSetup*    EdgeSetupPtr;
-	FMipmap* Mip	= Texture.Mips[iMip];
-	INT UBits       = Mip->UBits;
+	FMipmapBase* Mip = Texture.Mips[iMip];
 
 	//INT TexURotate  = 32 + 4 - Mip->UBits;  // 16:16 -> 12:Vshift:fractional.
 	//INT TexVRotate  = 32 + 4;    //16:16 -> 12:20.... for V, 12 :Ubits :20-Ubits for U.
@@ -3708,24 +3705,24 @@ guardSlow(FlashTriangle EdgeSetup);
 			EdgeSetupPtr->DUV.DL = appRound(DV);
 			EdgeSetupPtr->DUV.DH = appRound(DU);
 
-			FLOAT DR      = RDY * ( TA->Light.R - TB->Light.R );
-			FLOAT DG      = RDY * ( TA->Light.G - TB->Light.G );
-			FLOAT DB      = RDY * ( TA->Light.B - TB->Light.B );
+			FLOAT DR      = RDY * ( TA->Light.X - TB->Light.X );
+			FLOAT DG      = RDY * ( TA->Light.Y - TB->Light.Y );
+			FLOAT DB      = RDY * ( TA->Light.Z - TB->Light.Z );
 			MMX15Load(EdgeSetupPtr->DeltaLightRGB, DR, DG, DB);
 
-			FLOAT R       = TB->Light.R + YAdj * DR;
-			FLOAT G       = TB->Light.G + YAdj * DG;
-			FLOAT B       = TB->Light.B + YAdj * DB;
+			FLOAT R       = TB->Light.X + YAdj * DR;
+			FLOAT G       = TB->Light.Y + YAdj * DG;
+			FLOAT B       = TB->Light.Z + YAdj * DB;
 			MMX15Load(EdgeSetupPtr->LightRGB, R, G, B);
 
-			FLOAT DFR     = RDY * (TA->Fog.R - TB->Fog.R);
-			FLOAT DFB     = RDY * (TA->Fog.B - TB->Fog.B);
-			FLOAT DFG     = RDY * (TA->Fog.G - TB->Fog.G);
+			FLOAT DFR     = RDY * (TA->Fog.X - TB->Fog.X);
+			FLOAT DFB     = RDY * (TA->Fog.Y - TB->Fog.Y);
+			FLOAT DFG     = RDY * (TA->Fog.Z - TB->Fog.Z);
 			MMX14Load(EdgeSetupPtr->DeltaFogRGB,DFR,DFG,DFB);
 
-			FLOAT FR	   = TB->Fog.R + YAdj * DFR;
-			FLOAT FG	   = TB->Fog.G + YAdj * DFG;
-			FLOAT FB	   = TB->Fog.B + YAdj * DFB;
+			FLOAT FR	   = TB->Fog.X + YAdj * DFR;
+			FLOAT FG	   = TB->Fog.Y + YAdj * DFG;
+			FLOAT FB	   = TB->Fog.Z + YAdj * DFB;
 			MMX14Load(EdgeSetupPtr->FogRGB,FR,FG,FB);
 
 
@@ -3967,7 +3964,7 @@ unguardSlow;
 
 
 	unguardSlow;	// MMXFlashTriangle;
-	#endif
+#endif
 }
 
 
@@ -4012,7 +4009,7 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 		return;
 	}
 
-#if DO_SLOW_GUARD
+#if DO_GUARD_SLOW
 	/*
 	if (! _finite( Point0->U) ||
 		! _finite( Point0->V) ||		
@@ -4119,27 +4116,28 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 	dUdX *= MipUScale;
 	dVdX *= MipVScale;
 
-	TriVertex[0].Light.R = MinPositiveFloat( Point0->Light.R * GFloatScale.R , GFloatRange.R );
-	TriVertex[0].Light.G = MinPositiveFloat( Point0->Light.G * GFloatScale.G , GFloatRange.G );
-	TriVertex[0].Light.B = MinPositiveFloat( Point0->Light.B * GFloatScale.B , GFloatRange.B );
+	TriVertex[0].Light.X = MinPositiveFloat( Point0->Light.X * GFloatScale.X , GFloatRange.X );
+	TriVertex[0].Light.Y = MinPositiveFloat( Point0->Light.Y * GFloatScale.Y , GFloatRange.Y );
+	TriVertex[0].Light.Z = MinPositiveFloat( Point0->Light.Z * GFloatScale.Z , GFloatRange.Z );
 		
-	TriVertex[1].Light.R = MinPositiveFloat( Point1->Light.R * GFloatScale.R , GFloatRange.R );
-	TriVertex[1].Light.G = MinPositiveFloat( Point1->Light.G * GFloatScale.G , GFloatRange.G );
-	TriVertex[1].Light.B = MinPositiveFloat( Point1->Light.B * GFloatScale.B , GFloatRange.B );
+	TriVertex[1].Light.X = MinPositiveFloat( Point1->Light.X * GFloatScale.X , GFloatRange.X );
+	TriVertex[1].Light.Y = MinPositiveFloat( Point1->Light.Y * GFloatScale.Y , GFloatRange.Y );
+	TriVertex[1].Light.Z = MinPositiveFloat( Point1->Light.Z * GFloatScale.Z , GFloatRange.Z );
 
-	TriVertex[2].Light.R = MinPositiveFloat( Point2->Light.R * GFloatScale.R , GFloatRange.R );
-	TriVertex[2].Light.G = MinPositiveFloat( Point2->Light.G * GFloatScale.G , GFloatRange.G );
-	TriVertex[2].Light.B = MinPositiveFloat( Point2->Light.B * GFloatScale.B , GFloatRange.B );
+	TriVertex[2].Light.X = MinPositiveFloat( Point2->Light.X * GFloatScale.X , GFloatRange.X );
+	TriVertex[2].Light.Y = MinPositiveFloat( Point2->Light.Y * GFloatScale.Y , GFloatRange.Y );
+	TriVertex[2].Light.Z = MinPositiveFloat( Point2->Light.Z * GFloatScale.Z , GFloatRange.Z );
    
-	FLOAT  dRdX = (TriVertex[0].Light.R - TriVertex[2].Light.R)*SD12y - (TriVertex[1].Light.R - TriVertex[2].Light.R)*SD02y;
-	FLOAT  dGdX = (TriVertex[0].Light.G - TriVertex[2].Light.G)*SD12y - (TriVertex[1].Light.G - TriVertex[2].Light.G)*SD02y;
-	FLOAT  dBdX = (TriVertex[0].Light.B - TriVertex[2].Light.B)*SD12y - (TriVertex[1].Light.B - TriVertex[2].Light.B)*SD02y;
+	FLOAT  dRdX = (TriVertex[0].Light.X - TriVertex[2].Light.X)*SD12y - (TriVertex[1].Light.X - TriVertex[2].Light.X)*SD02y;
+	FLOAT  dGdX = (TriVertex[0].Light.Y - TriVertex[2].Light.Y)*SD12y - (TriVertex[1].Light.Y - TriVertex[2].Light.Y)*SD02y;
+	FLOAT  dBdX = (TriVertex[0].Light.Z - TriVertex[2].Light.Z)*SD12y - (TriVertex[1].Light.Z - TriVertex[2].Light.Z)*SD02y;
 
 	//
 	// Volumetric fog on meshes.
 	//
-	// FLightManager::Fog() fills FTransSample::Fog per vertex; like Light, it is scaled into display
-	// units here and then interpolated.
+	// FLightManager::Fog() fills FTransSample::Fog per vertex (UnMeshRn.cpp), and the MMX path
+	// interpolates it (TriVertexType::Fog, TriDeltaFog, FPolyCSetup::FogRGB); the portable path does
+	// the same, like Light: scale into display units, then interpolate.
 	//
 	// Clamped against what the light already claimed (GFloatRange minus this vertex's light) so
 	// light + fog can never exceed GMaxColor. Both interpolate linearly, so bounding the sum at the
@@ -4150,9 +4148,9 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 		for( INT v=0; v<3; v++ )
 		{
 			FTransTexture* P = (v==0) ? Point0 : (v==1) ? Point1 : Point2;
-			TriVertex[v].Fog.R = MinPositiveFloat( P->Fog.R * GFloatScale.R, GFloatRange.R - TriVertex[v].Light.R );
-			TriVertex[v].Fog.G = MinPositiveFloat( P->Fog.G * GFloatScale.G, GFloatRange.G - TriVertex[v].Light.G );
-			TriVertex[v].Fog.B = MinPositiveFloat( P->Fog.B * GFloatScale.B, GFloatRange.B - TriVertex[v].Light.B );
+			TriVertex[v].Fog.X = MinPositiveFloat( P->Fog.X * GFloatScale.X, GFloatRange.X - TriVertex[v].Light.X );
+			TriVertex[v].Fog.Y = MinPositiveFloat( P->Fog.Y * GFloatScale.Y, GFloatRange.Y - TriVertex[v].Light.Y );
+			TriVertex[v].Fog.Z = MinPositiveFloat( P->Fog.Z * GFloatScale.Z, GFloatRange.Z - TriVertex[v].Light.Z );
 		}
 	}
 	else
@@ -4160,9 +4158,9 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 		TriVertex[0].Fog = TriVertex[1].Fog = TriVertex[2].Fog = FVector(0,0,0);
 	}
 
-	FLOAT  dFRdX = (TriVertex[0].Fog.R - TriVertex[2].Fog.R)*SD12y - (TriVertex[1].Fog.R - TriVertex[2].Fog.R)*SD02y;
-	FLOAT  dFGdX = (TriVertex[0].Fog.G - TriVertex[2].Fog.G)*SD12y - (TriVertex[1].Fog.G - TriVertex[2].Fog.G)*SD02y;
-	FLOAT  dFBdX = (TriVertex[0].Fog.B - TriVertex[2].Fog.B)*SD12y - (TriVertex[1].Fog.B - TriVertex[2].Fog.B)*SD02y;
+	FLOAT  dFRdX = (TriVertex[0].Fog.X - TriVertex[2].Fog.X)*SD12y - (TriVertex[1].Fog.X - TriVertex[2].Fog.X)*SD02y;
+	FLOAT  dFGdX = (TriVertex[0].Fog.Y - TriVertex[2].Fog.Y)*SD12y - (TriVertex[1].Fog.Y - TriVertex[2].Fog.Y)*SD02y;
+	FLOAT  dFBdX = (TriVertex[0].Fog.Z - TriVertex[2].Fog.Z)*SD12y - (TriVertex[1].Fog.Z - TriVertex[2].Fog.Z)*SD02y;
 
 
 	// 3 different edges to rasterize.
@@ -4203,22 +4201,24 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 				FLOAT U       = MipUScale * PB->U + YAdj * DU;
 				FLOAT V       = MipVScale * PB->V + YAdj * DV;
 
-				FLOAT DR      = RDY * (TA->Light.R - TB->Light.R);
-				FLOAT DB      = RDY * (TA->Light.B - TB->Light.B);
-				FLOAT DG      = RDY * (TA->Light.G - TB->Light.G);
+				// X/Y/Z are R/G/B: each delta pairs with its own channel (DG steps G, DB steps B), as in
+				// the MMX path above.
+				FLOAT DR      = RDY * (TA->Light.X - TB->Light.X);
+				FLOAT DG      = RDY * (TA->Light.Y - TB->Light.Y);
+				FLOAT DB      = RDY * (TA->Light.Z - TB->Light.Z);
 
-				FLOAT R       = TB->Light.R + YAdj * DR; // prestepping required here to prevent overflow.
-				FLOAT G       = TB->Light.G + YAdj * DG; 
-				FLOAT B       = TB->Light.B + YAdj * DB;
+				FLOAT R       = TB->Light.X + YAdj * DR; // prestepping required here to prevent overflow.
+				FLOAT G       = TB->Light.Y + YAdj * DG; 
+				FLOAT B       = TB->Light.Z + YAdj * DB;
 
 				// Volumetric fog rides along the same edge, interpolated exactly like the light.
-				FLOAT DFR     = RDY * (TA->Fog.R - TB->Fog.R);
-				FLOAT DFG     = RDY * (TA->Fog.G - TB->Fog.G);
-				FLOAT DFB     = RDY * (TA->Fog.B - TB->Fog.B);
+				FLOAT DFR     = RDY * (TA->Fog.X - TB->Fog.X);
+				FLOAT DFG     = RDY * (TA->Fog.Y - TB->Fog.Y);
+				FLOAT DFB     = RDY * (TA->Fog.Z - TB->Fog.Z);
 
-				FLOAT FR      = TB->Fog.R + YAdj * DFR;
-				FLOAT FG      = TB->Fog.G + YAdj * DFG;
-				FLOAT FB      = TB->Fog.B + YAdj * DFB;
+				FLOAT FR      = TB->Fog.X + YAdj * DFR;
+				FLOAT FG      = TB->Fog.Y + YAdj * DFG;
+				FLOAT FB      = TB->Fog.Z + YAdj * DFB;
 
 				DWORD Count = TA->YFloor - TB->YFloor; // Guaranteed positive.
 				do
@@ -4278,12 +4278,11 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 
 
 	// Setup.
-	// INT     iMip    = 0;
-	FMipmap* Mip	= Texture.Mips[iMip];
-	GPolyC.TexBase	= Mip->DataPtr;
-	GPolyC.UBits	= Mip->UBits;
-	DWORD DHMask    = ( Mip->VSize-1 );
-	GPolyC.MaskUV	= ( Mip->VSize-1 )  +  ((0xffff0000) << (16-(DWORD)Mip->UBits));
+	FMipmapBase* Mip = Texture.Mips[iMip];
+	GPolyC.TexBase	 = Mip->DataPtr;
+	GPolyC.UBits	 = Mip->UBits;
+	DWORD DHMask     = ( Mip->VSize-1 );
+	GPolyC.MaskUV	 = ( Mip->VSize-1 )  +  ((0xffff0000) << (16-(DWORD)Mip->UBits));
 	
 	DWORD DU,DV;
 	*(INT*)&DU = appRound(dUdX);
@@ -4323,9 +4322,9 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 		}
 		else
 		{
-			GPolyC.FlashR	= (3<<22) + (GFloatFog.R* 32.0f)*(1<<11); // >> 3); // Built-in alignment forcing factor + fog offset.
-			GPolyC.FlashG	= (3<<22) + (GFloatFog.G* 64.0f)*(1<< 5); // >> 2); //
-			GPolyC.FlashB	= (3<<22) + (GFloatFog.B* 32.0f);		  // >> 3); //
+			GPolyC.FlashR	= (3<<22) + (GFloatFog.X* 32.0f)*(1<<11); // >> 3); // Built-in alignment forcing factor + fog offset.
+			GPolyC.FlashG	= (3<<22) + (GFloatFog.Y* 64.0f)*(1<< 5); // >> 2); //
+			GPolyC.FlashB	= (3<<22) + (GFloatFog.Z* 32.0f);		  // >> 3); //
 		}
 	}
 	else if ( Viewport->ColorBytes==2 )
@@ -4347,9 +4346,9 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 		}
 		else
 		{
-			GPolyC.FlashR	= (FLOAT)(3<<22) + (GFloatFog.R* 32.0f)*(1<<10); // >> 3);  // Built-in alignment forcing factor + fog offset.
-			GPolyC.FlashG	= (FLOAT)(3<<22) + (GFloatFog.G* 32.0f)*(1<<5);  // >> 3);  // 
-			GPolyC.FlashB	= (FLOAT)(3<<22) + (GFloatFog.B* 32.0f);         // >> 3);  //
+			GPolyC.FlashR	= (FLOAT)(3<<22) + (GFloatFog.X* 32.0f)*(1<<10); // >> 3);  // Built-in alignment forcing factor + fog offset.
+			GPolyC.FlashG	= (FLOAT)(3<<22) + (GFloatFog.Y* 32.0f)*(1<<5);  // >> 3);  // 
+			GPolyC.FlashB	= (FLOAT)(3<<22) + (GFloatFog.Z* 32.0f);         // >> 3);  //
 		}
 	}
 	else if( Viewport->ColorBytes==4 )
@@ -4371,9 +4370,9 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 		}
 		else
 		{
-			GPolyC.FlashR	= (FLOAT)(3<<22) + GFloatFog.R * 256.0f;  // Built-in alignment forcing factor + fog offset.
-			GPolyC.FlashG	= (FLOAT)(3<<22) + GFloatFog.G * 256.0f;  //
-			GPolyC.FlashB	= (FLOAT)(3<<22) + GFloatFog.B * 256.0f;  //
+			GPolyC.FlashR	= (FLOAT)(3<<22) + GFloatFog.X * 256.0f;  // Built-in alignment forcing factor + fog offset.
+			GPolyC.FlashG	= (FLOAT)(3<<22) + GFloatFog.Y * 256.0f;  //
+			GPolyC.FlashB	= (FLOAT)(3<<22) + GFloatFog.Z * 256.0f;  //
 
 		}
 	}
@@ -4384,8 +4383,9 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 	GPolyC.DG  = dGdX;
 	GPolyC.DB  = dBdX;
 
-	// Fog steps per pixel like the light, scaled into each depth's display units by the same factors
-	// FlashR/G/B use for the screen fog above: per-vertex fog and screen fog are the same 0..1 colour.
+	// Fog steps per pixel exactly like the light. Scaled into each depth's display units by the
+	// same factors FlashR/G/B use for the global screen fog just above -- per-vertex fog and screen
+	// flash fog are the same 0..1 colour, they just differ in where they come from.
 	FLOAT FogScaleR, FogScaleG, FogScaleB;
 	if( Viewport->ColorBytes==4 )
 	{
@@ -4479,11 +4479,11 @@ void USoftwareRenderDevice::PentiumFlashTriangle
 void USoftwareRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& Texture, FTransTexture** Pts, INT NumPts, DWORD PolyFlags, FSpanBuffer* SpanBuffer )
 
 {
+	guard(USoftwareRenderDevice::DrawGouraudPolygon);
 
-	guardSlow(USoftwareRenderDevice::DrawGouraudPolygon);
-
-	// Mesh fog uses the per-vertex FTransSample::Fog URender already fills, but interpolating and adding
-	// it is per-pixel work, so it has its own switch besides VolumetricLighting.
+	// Mesh fog rides on the same data URender already computes (FLightManager::Fog fills
+	// FTransSample::Fog per vertex), so it costs nothing to gather -- but interpolating and adding
+	// it is per-pixel work, hence its own switch separate from VolumetricLighting.
 	GMeshFog = VolumetricLighting && VolumetricLightingMeshes && SupportsFogMaps;
 
 	// Screen Y size not supported if bigger than our setup buffer size:
@@ -4527,7 +4527,7 @@ void USoftwareRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& 
 	// Extra check to test validity of spanbuffer input.
 	//
 
-#if DO_SLOW_GUARD
+#if DO_GUARD_SLOW
 	{
 		// Walk over the whole spanbuffer and check the sizes against the viewport.
 		//
@@ -4564,7 +4564,7 @@ void USoftwareRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& 
 
 
 	// Use cached float/MMX palette or create it.
-	FCacheItem* Item; 
+	FCacheItem* Item=NULL; 
 
 	guardSlow(PreparePalette);
 
@@ -4653,7 +4653,7 @@ void USoftwareRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& 
 	DrawTrianglePtr TriangleFunc;
 
 	if (GIsMMX)
-		TriangleFunc =&USoftwareRenderDevice::MMXFlashTriangle;
+		TriangleFunc = &USoftwareRenderDevice::MMXFlashTriangle;
 		else
 		TriangleFunc = &USoftwareRenderDevice::PentiumFlashTriangle;
 
@@ -4724,7 +4724,7 @@ void USoftwareRenderDevice::DrawGouraudPolygon(FSceneNode* Frame, FTextureInfo& 
 	unguardSlow;
 	
 	Item->Unlock();
-	unguardSlow;
+	unguard;
 }
 
 /*-----------------------------------------------------------------------------

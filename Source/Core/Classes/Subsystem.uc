@@ -7,11 +7,12 @@
 //
 // This is a built-in Unreal class and it shouldn't be modified.
 //=============================================================================
-class Subsystem expands Object
-	intrinsic;
+class Subsystem extends Object
+	native
+	noexport;
 
 // Internal.
-var private intrinsic const int ExecVtbl;
+var private native const int ExecVtbl;
 
 defaultproperties
 {

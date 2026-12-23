@@ -1,7 +1,7 @@
 //=============================================================================
 // Ammo.
 //=============================================================================
-class Ammo expands Pickup
+class Ammo extends Pickup
 	abstract;
 
 #exec Texture Import File=Textures\Ammo.pcx Name=S_Ammo Mips=Off Flags=2
@@ -32,7 +32,7 @@ event float BotDesireability(Pawn Bot)
 	else
 		AlreadyHas = Ammo(Bot.FindInventoryType(Class));
 	if ( AlreadyHas == None )
-		return (0.4 * MaxDesireability);
+		return (0.35 * MaxDesireability);
 	if ( AlreadyHas.AmmoAmount == 0 )
 		return MaxDesireability;
 	if (AlreadyHas.AmmoAmount >= AlreadyHas.MaxAmmo) 
@@ -47,7 +47,14 @@ function bool HandlePickupQuery( inventory Item )
 		(ClassIsChildOf(item.class, class'Ammo') && (class == Ammo(item).parentammo)) ) 
 	{
 		if (AmmoAmount==MaxAmmo) return true;
-		Pawn(Owner).ClientMessage(item.PickupMessage);
+		if (Level.Game.LocalLog != None)
+			Level.Game.LocalLog.LogPickup(Item, Pawn(Owner));
+		if (Level.Game.WorldLog != None)
+			Level.Game.WorldLog.LogPickup(Item, Pawn(Owner));
+		if (Item.PickupMessageClass == None)
+			Pawn(Owner).ClientMessage( Item.PickupMessage, 'Pickup' );
+		else
+			Pawn(Owner).ReceiveLocalizedMessage( Item.PickupMessageClass, 0, None, None, item.Class );
 		item.PlaySound( item.PickupSound );
 		AddAmmo(Ammo(item).AmmoAmount);
 		item.SetRespawn();
@@ -86,7 +93,7 @@ function inventory SpawnCopy( Pawn Other )
 
 	if ( parentammo != None )
 	{
-		Copy = spawn(parentammo,Other);
+		Copy = spawn(parentammo,Other,,,rot(0,0,0));
 		Copy.Tag           = Tag;
 		Copy.Event         = Event;
 		Copy.Instigator    = Other;

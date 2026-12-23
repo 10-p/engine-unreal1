@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLight.cpp: Bsp light mesh illumination builder code
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -28,11 +28,8 @@ inline FLOAT SnapTo( FLOAT V, FLOAT Grid )
 class FMeshIlluminator
 {
 public:
-
 	// Variables.
 	ULevel*			Level;
-	UVectors*		Vectors;
-	UVectors*		Points;
 	INT				NumLights, PolysLit, ActivePolys, RaysTraced, Pairs, Oversample;
 	typedef TArray<AActor*> FActorArray;
 	TArray<FActorArray> Lights;
@@ -123,7 +120,9 @@ INT FMeshIlluminator::ComputeAllLightVisibility( UBOOL Selected )
 	guard(FMeshIlluminator::ComputeAllLightVisibility);
 
 	// Open a temporary (non-visible) camera.
-	UViewport* Viewport = GEditor->Client->NewViewport( Level, NAME_None );
+	UViewport* Viewport = GEditor->Client->NewViewport( NAME_None );
+	Level->SpawnViewActor( Viewport );
+	Viewport->Input->Init( Viewport );
 	Viewport->Actor->ShowFlags = SHOW_PlayerCtrl;
 	Viewport->Actor->RendMap = REN_PlainTex;
 	Viewport->OpenWindow( 0, 1, 128, 128, INDEX_NONE, INDEX_NONE );
@@ -132,10 +131,10 @@ INT FMeshIlluminator::ComputeAllLightVisibility( UBOOL Selected )
 	// Compute all light visibility.
 	INT n=0;	
 	DOUBLE Time = appSeconds();
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		if( (i&15)==0 )
-			GSystem->StatusUpdatef( i, Level->Num(), "%s", "Computing visibility" );
+			GWarn->StatusUpdatef( i, Level->Actors.Num(), TEXT("%s"), "Computing visibility" );
 		AActor* Actor = Level->Actors(i);
 		if( Actor )
 			Actor->bLightChanged = 0;
@@ -160,10 +159,10 @@ INT FMeshIlluminator::ComputeAllLightVisibility( UBOOL Selected )
 				for( INT i=0; i<iSurfs.Num(); i++ )
 				{
 					check(iSurfs(i)>=0);
-					check(iSurfs(i)<Level->Model->Surfs->GetMax());
-					check(Lights.Num()==Level->Model->Surfs->GetMax());
-					FBspSurf& Poly = Level->Model->Surfs->Element( iSurfs(i) );
-					FPlane Plane( Level->Model->Points->Element(Poly.pBase), Level->Model->Vectors->Element(Poly.vNormal) );
+					check(iSurfs(i)<Level->Model->Surfs.Num());
+					check(Lights.Num()==Level->Model->Surfs.Num());
+					FBspSurf& Poly = Level->Model->Surfs( iSurfs(i) );
+					FPlane Plane( Level->Model->Points(Poly.pBase), Level->Model->Vectors(Poly.vNormal) );
 					if
 					(	Poly.iLightMap!=INDEX_NONE
 					&&	(Actor->bSpecialLit ? (Poly.PolyFlags&PF_SpecialLit) : !(Poly.PolyFlags&PF_SpecialLit))
@@ -178,7 +177,7 @@ INT FMeshIlluminator::ComputeAllLightVisibility( UBOOL Selected )
 		}
 	}
 	Time = appSeconds() - Time;
-	debugf( NAME_Log, "Occluded %i views in %f sec (%f msec per light)", n*6, Time, Time*1000.0/n/6 );
+	debugf( NAME_Log, TEXT("Occluded %i views in %f sec (%f msec per light)"), n*6, Time, Time*1000.0/n/6 );
 
 	// Delete viewport.
 	Viewport->Unlock(0);
@@ -199,16 +198,16 @@ INT FMeshIlluminator::ComputeAllLightVisibility( UBOOL Selected )
 void FMeshIlluminator::LightBspSurf( AMover* Mover, INT iSurf, INT iPoly )
 {
 	guard(FMeshIlluminator::LightBspSurf );
-	FBspSurf& Surf = Level->Model->Surfs->Element(iSurf);
+	FBspSurf& Surf = Level->Model->Surfs(iSurf);
 	check(Surf.iLightMap!=INDEX_NONE);
 	UModel* Model = Mover ? Mover->Brush : Level->Model;
 	FLightMapIndex* Index = &Model->LightMap( Surf.iLightMap );
 
 	// Get numbers.
-	FVector	Base      =  Points ->Element(Surf.pBase);
-	FVector	Normal    =  Vectors->Element(Surf.vNormal);
-	FVector	TextureU  =  Vectors->Element(Surf.vTextureU);
-	FVector	TextureV  =  Vectors->Element(Surf.vTextureV);
+	FVector	Base      =  Level->Model->Points (Surf.pBase);
+	FVector	Normal    =  Level->Model->Vectors(Surf.vNormal);
+	FVector	TextureU  =  Level->Model->Vectors(Surf.vTextureU);
+	FVector	TextureV  =  Level->Model->Vectors(Surf.vTextureV);
 
 	// Find extent of static world surface from all of the Bsp polygons that use the surface.
 	FLOAT MinU = +10000000.0;
@@ -235,15 +234,15 @@ void FMeshIlluminator::LightBspSurf( AMover* Mover, INT iSurf, INT iPoly )
 	else
 	{
 		guard(SetupNormalExtent);
-		for( INT i=0; i<Level->Model->Nodes->Num(); i++ )
+		for( INT i=0; i<Level->Model->Nodes.Num(); i++ )
 		{
-			FBspNode& Node = Level->Model->Nodes->Element(i);
+			FBspNode& Node = Level->Model->Nodes(i);
 			if( Node.iSurf==iSurf && Node.NumVertices>0 )
 			{
-				FVert *VertPool = &Level->Model->Verts->Element(Node.iVertPool);
+				FVert *VertPool = &Level->Model->Verts(Node.iVertPool);
 				for( BYTE B=0; B < Node.NumVertices; B++ )
 				{
-					FVector Vertex	= Points->Element(VertPool[B].pVertex) - Base;
+					FVector Vertex	= Level->Model->Points(VertPool[B].pVertex) - Base;
 					FLOAT	U		= Vertex | TextureU;
 					FLOAT	V		= Vertex | TextureV;
 					MinU            = Min(U,MinU);
@@ -258,7 +257,7 @@ void FMeshIlluminator::LightBspSurf( AMover* Mover, INT iSurf, INT iPoly )
 	}
 
 	// Calculate coordinates.
-	FVector		NewBase		 = Points->Element(Surf.pBase) + Normal * 4.0;
+	FVector		NewBase		 = Level->Model->Points(Surf.pBase) + Normal * 4.0;
 	INT			ByteSize	 = ((Index->UClamp+7)>>3) * Index->VClamp;
 	FCoords		TexCoords    = FCoords( FVector(0,0,0), TextureU, TextureV, Normal ).Inverse().Transpose();
 
@@ -351,8 +350,8 @@ void FMeshIlluminator::LightBspSurf( AMover* Mover, INT iSurf, INT iPoly )
 void FMeshIlluminator::BuildSurfList( INT iNode )
 {
 	guard(FMeshIlluminator::BuildSurfList);
-	FBspNode& Node = Level->Model->Nodes->Element(iNode);
-	FBspSurf& Surf = Level->Model->Surfs->Element(Node.iSurf);
+	FBspNode& Node = Level->Model->Nodes(iNode);
+	FBspSurf& Surf = Level->Model->Surfs(Node.iSurf);
 	if( Node.NumVertices )
 	{
 		if( !(Surf.PolyFlags & PF_NoShadows) )
@@ -378,23 +377,19 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
 {
 	guard(UEditorEngine::shadowIlluminateBsp);
 	FMeshIlluminator Illum;
+	INT i;
 
 	// Init.
 	GCache.Flush();
-	FMemMark Mark(GSceneMem);
-	Trans->Reset("Rebuilding lighting");
-	GSystem->BeginSlowTask("Raytracing",1,0);
+	Trans->Reset( TEXT("Rebuilding lighting") );
+	GWarn->BeginSlowTask( TEXT("Raytracing"), 1, 0 );
 
-	guard(Setup);
-	Illum.Level     = Level;
-	Illum.Vectors	= Illum.Level->Model->Vectors;
-	Illum.Points	= Illum.Level->Model->Points;
-	unguard;
-
-	if( Illum.Level->Model->Nodes->Num() != 0 )
+	Illum.Level = Level;
+	if( Illum.Level->Model->Nodes.Num() != 0 )
 	{
-		// Allocate a new lighting mesh.
+		// Empty lighting.
 		Level->Model->LightMap.Empty();
+		Level->Model->LightBits.Empty();
 
 		// Init stats.
 		Illum.PolysLit			= 0;
@@ -404,17 +399,17 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
 
 		// Clear all surface light mesh indices.
 		guard(ClearSurfs);
-		for( INT i=0; i<Level->Model->Surfs->Max(); i++ )
-			Level->Model->Surfs->Element(i).iLightMap = INDEX_NONE;
+		for( INT i=0; i<Level->Model->Surfs.Num(); i++ )
+			Level->Model->Surfs(i).iLightMap = INDEX_NONE;
 		unguard;
 
 		// Tell all actors that we're about to raytrace the world.
 		// This enables movable brushes to set their positions for raytracing.
 		guard(PreRaytrace);
-		for( INT i=0; i<Level->Num(); i++ )
+		for( INT i=0; i<Level->Actors.Num(); i++ )
 		{
 			if( (i&15)==0 )
-				GSystem->StatusUpdatef( i, Illum.Level->Num(), "%s", "Allocating meshes" );
+				GWarn->StatusUpdatef( i, Illum.Level->Actors.Num(), TEXT("%s"), TEXT("Allocating meshes") );
 			AMover* Actor = Cast<AMover>( Level->Actors(i) );
 			if( Actor )
 			{
@@ -424,7 +419,7 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
 				if( Model && Model->Polys )
 				{
 					Model->LightMap.Empty();
-					for( INT j=0; j<Model->Polys->Num(); j++ )
+					for( INT j=0; j<Model->Polys->Element.Num(); j++ )
 					{
 						FPoly& Poly = Model->Polys->Element(j);
 						if( !(Poly.PolyFlags & PF_NoShadows) )
@@ -444,8 +439,7 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
 		// Compute light visibility and update index with it.
 		Level->BrushTracker = GNewBrushTracker( Level );
 		Illum.BuildSurfList( 0 );
-		INT i;
-		for( i=0; i<Level->Model->Surfs->Max(); i++ )
+		for( INT i=0; i<Level->Model->Surfs.Num(); i++ )
 			new(Illum.Lights)TArray<AActor*>;
 		Illum.NumLights = Illum.ComputeAllLightVisibility( Selected );
 
@@ -458,46 +452,46 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
 
 		// Count raytraceable surfs.
 		INT n=0, c=0;
-		for( i=0; i<Level->Model->Surfs->Num(); i++ )
-			n += (Level->Model->Surfs->Element(i).iLightMap != INDEX_NONE);
+		for( i=0; i<Level->Model->Surfs.Num(); i++ )
+			n += (Level->Model->Surfs(i).iLightMap != INDEX_NONE);
 
 		// Raytrace each world surface.
-		for( i=0; i<Level->Model->Surfs->Num(); i++ )
+		for( i=0; i<Level->Model->Surfs.Num(); i++ )
 		{
-			if( Level->Model->Surfs->Element(i).iLightMap!=INDEX_NONE )
+			if
+			(	Level->Model->Surfs(i).iLightMap!=INDEX_NONE
+			&&	!Level->BrushTracker->SurfIsDynamic(i) )
 			{
-				GSystem->StatusUpdatef( c++, n, "%s", "Raytracing" );
+				GWarn->StatusUpdatef( c++, n, TEXT("%s"), TEXT("Raytracing") );
 				Illum.LightBspSurf( NULL, i, 0 );
 			}
 		}
 
 		// Raytrace the movers.
 		guard(RaytraceMoverSurfs);
-		for( INT i=0; i<Level->Num(); i++ )
+		for( INT i=0; i<Level->Actors.Num(); i++ )
 		{
 			AMover* Actor = Cast<AMover>( Level->Actors(i) );
 			if( Actor && Actor->Brush && Actor->Brush->Polys )
 			{
 				Actor->SetBrushRaytraceKey();
 				Level->BrushTracker->Flush( Actor );
-				for( INT j=0; j<Actor->Brush->Polys->Num(); j++ )
+				for( INT j=0; j<Actor->Brush->Polys->Element.Num(); j++ )
 				{
 					FPoly& Poly = Actor->Brush->Polys->Element(j);
 					if( Poly.iLink!=INDEX_NONE && Poly.iBrushPoly!=INDEX_NONE )
 						Illum.LightBspSurf( Actor, Poly.iLink, j );
 				}
-				//!!was here
 				Actor->SetWorldRaytraceKey();
 			}
 		}
-		Level->BrushTracker->Exit();
 		delete Level->BrushTracker;
 		Level->BrushTracker = NULL;
 		unguard;
 
 		// Tell all actors that we're done raytracing the world.
 		guard(PostRaytrace);
-		for( INT i=0; i<Level->Num(); i++ )
+		for( INT i=0; i<Level->Actors.Num(); i++ )
 		{
 			AActor* Actor = Illum.Level->Actors(i);
 			if( Actor )
@@ -506,14 +500,13 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
 				Cast<AMover>(Actor)->PostRaytrace();
 		}
 		unguard;
-		debugf( NAME_Log, "%i Lights, %i Polys, %i Pairs, %i Rays", Illum.NumLights, Illum.PolysLit, Illum.Pairs, Illum.RaysTraced );
+		debugf( NAME_Log, TEXT("%i Lights, %i Polys, %i Pairs, %i Rays"), Illum.NumLights, Illum.PolysLit, Illum.Pairs, Illum.RaysTraced );
 
 		// Finish up.
 		//Level->SetActorCollision( 0 );
 	}
 
-	GSystem->EndSlowTask();
-	Mark.Pop();
+	GWarn->EndSlowTask();
 	GCache.Flush();
 
 	unguard;
@@ -523,13 +516,13 @@ void UEditorEngine::shadowIlluminateBsp( ULevel* Level, INT Selected )
    Light link topic handler
 ---------------------------------------------------------------------------------------*/
 
-AUTOREGISTER_TOPIC("Light",LightTopicHandler);
-void LightTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Light"),LightTopicHandler);
+void LightTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(LightTopicHandler::Get);
 	int Meshes=0,MeshPts=0,Size=0,MaxSize=0,CacheSize=0,Meters=0,LightCount=0,SelCount=0;
 
-	for( int i=0; i<Level->Num(); i++ )
+	for( int i=0; i<Level->Actors.Num(); i++ )
 	{
 		AActor *Actor = Level->Actors(i);
 		if( Actor && Actor->LightBrightness )
@@ -555,17 +548,17 @@ void LightTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 		}
 		Meters = CacheSize / (UNITS_PER_METER * UNITS_PER_METER);
 	}
-    if      (appStricmp(Item,"Meshes")==0) 		Out.Logf("%i",Meshes);
-    else if (appStricmp(Item,"MeshPts")==0) 	Out.Logf("%i",MeshPts);
-    else if (appStricmp(Item,"MaxSize")==0) 	Out.Logf("%i",MaxSize);
-    else if (appStricmp(Item,"Meters")==0) 		Out.Logf("%i",Meters);
-    else if (appStricmp(Item,"Count")==0) 		Out.Logf("%i (%i)",LightCount,SelCount);
-    else if (appStricmp(Item,"AvgSize")==0) 	Out.Logf("%i",MeshPts/Max(1,Meshes));
-    else if (appStricmp(Item,"CacheSize")==0)	Out.Logf("%iK",CacheSize/1000);
+    if      (appStricmp(Item,TEXT("Meshes"))==0) 	Ar.Logf(TEXT("%i"),Meshes);
+    else if (appStricmp(Item,TEXT("MeshPts"))==0) 	Ar.Logf(TEXT("%i"),MeshPts);
+    else if (appStricmp(Item,TEXT("MaxSize"))==0) 	Ar.Logf(TEXT("%i"),MaxSize);
+    else if (appStricmp(Item,TEXT("Meters"))==0) 	Ar.Logf(TEXT("%i"),Meters);
+    else if (appStricmp(Item,TEXT("Count"))==0) 	Ar.Logf(TEXT("%i (%i)"),LightCount,SelCount);
+    else if (appStricmp(Item,TEXT("AvgSize"))==0) 	Ar.Logf(TEXT("%i"),MeshPts/Max(1,Meshes));
+    else if (appStricmp(Item,TEXT("CacheSize"))==0)	Ar.Logf(TEXT("%iK"),CacheSize/1000);
 
 	unguard;
 }
-void LightTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void LightTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(LightTopicHandler::Set);
 	unguard;

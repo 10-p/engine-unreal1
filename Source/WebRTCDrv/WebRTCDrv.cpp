@@ -1,9 +1,9 @@
 /*=============================================================================
-	WebRTCDrv.cpp: WebRTC network driver for UE1 (Emscripten/browser multiplayer).
+	WebRTCDrv.cpp: WebRTC network driver (browser multiplayer, Emscripten only).
 
-	Structured after IpDrv.cpp (UTcpNetDriver/UTcpipConnection), with the glue's
-	`ue_net_*` C ABI (the baked shim, forwarding to the host-injected
-	Module.UE.net) as the transport instead of BSD sockets.
+	IpDrv's UTcpNetDriver/UTcpipConnection shape with the socket transport replaced
+	by the glue C ABI (vendor/glue/net-shim.js forwards it to the host's
+	Module.UE.net): one UNetConnection per WebRTC data channel (connId).
 =============================================================================*/
 
 #include "Engine.h"
@@ -11,35 +11,42 @@
 #include "WebRTCLan.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "ue_abi.h"	// the glue ABI: ue_net_* imports, UE_NET_STATE_* (vendor/glue)
 #endif
 
 // Package.
 IMPLEMENT_PACKAGE(WebRTCDrv);
 
+// The peer-ID namespace prefix; it must match the frontend's targets/ut99/target.json network.peerPrefix
+// (the glue registers the listen peer as "<prefix>-<room>-srv").
+#define WEBRTC_PEER_PREFIX      "ut99"
 
-// This game's peer-ID namespace prefix. It must match the host's network.peerPrefix (the glue registers the
-// listen peer as "<prefix>-<room>-srv").
-#define WEBRTC_PEER_PREFIX      "u1"
+// Packet sizing (parity with UTcpipConnection's UDP model).
+#define WEBRTC_MAX_PACKET       (512)
+#define WEBRTC_PACKET_OVERHEAD  (28)      // ~UDP header, for the rate limiter
+#define WEBRTC_RECV_BUFFER      (4096)
 
-/*-----------------------------------------------------------------------------
-	Transport: the ue_net_* imports of the glue ABI (ue_abi.h). They resolve to
-	the baked net shim, which forwards to Module.UE.net.*. The guest joins through
-	the startup URL (the frontend passes "<room>?connect" as the engine's first
-	argument), so no post-boot connect poll is needed.
------------------------------------------------------------------------------*/
-#ifdef __EMSCRIPTEN__
-#include "ue_abi.h"
-#endif
-
-// The running engine, for the listen-server status push (set in SDLLaunch.cpp after InitEngine).
+// The running engine, for the listen-server status push (set in Launch.cpp after InitEngine).
 extern UEngine* GEngineForExec;
+
+// TCHAR -> a caller-owned ANSI buffer. appToAnsi() hands back one shared static string, so anything that
+// needs two converted strings alive at the same time (the listen-status push needs three) must copy.
+static void ToAnsiBuf( const TCHAR* Src, ANSICHAR* Dst, INT Max )
+{
+	const ANSICHAR* A = Src ? appToAnsi( Src ) : NULL;
+	INT i = 0;
+	if( A )
+		for( ; i < Max-1 && A[i]; i++ )
+			Dst[i] = A[i];
+	Dst[i] = 0;
+}
 
 /*-----------------------------------------------------------------------------
 	UWebRTCConnection — a UNetConnection over one WebRTC data channel (by connId).
 -----------------------------------------------------------------------------*/
-class DLL_EXPORT UWebRTCConnection : public UNetConnection
+class DLL_EXPORT_CLASS UWebRTCConnection : public UNetConnection
 {
-	DECLARE_CLASS_WITHOUT_CONSTRUCT(UWebRTCConnection,UNetConnection,CLASS_Config|CLASS_Transient)
+	DECLARE_CLASS(UWebRTCConnection,UNetConnection,CLASS_Config|CLASS_Transient)
 	NO_DEFAULT_CONSTRUCTOR(UWebRTCConnection)
 
 	// Variables.
@@ -47,14 +54,16 @@ class DLL_EXPORT UWebRTCConnection : public UNetConnection
 	UBOOL	OpenedLocally;
 
 	// Constructor.
-	UWebRTCConnection( INT InWebRTCConnId, UNetDriver* InDriver, EConnectionState InState, UBOOL InOpenedLocally )
-	:	UNetConnection	( InDriver )
+	UWebRTCConnection( INT InWebRTCConnId, UNetDriver* InDriver, EConnectionState InState, UBOOL InOpenedLocally, const FURL& InURL )
+	:	UNetConnection	( InDriver, InURL )
 	,	WebRTCConnId	( InWebRTCConnId )
 	,	OpenedLocally	( InOpenedLocally )
 	{
 		guard(UWebRTCConnection::UWebRTCConnection);
-		State     = InState;
-		MaxPacket = UNetConnection::MAX_PACKET_SIZE;
+		State          = InState;
+		MaxPacket      = WEBRTC_MAX_PACKET;
+		PacketOverhead = WEBRTC_PACKET_OVERHEAD;
+		InitOut();
 		unguard;
 	}
 	void Destroy()
@@ -65,43 +74,39 @@ class DLL_EXPORT UWebRTCConnection : public UNetConnection
 			Channels[0]->Close();
 			FlushNet();
 		}
-		if( WebRTCConnId > 0 )
+		if( WebRTCConnId >= 0 )
 			ue_net_close( WebRTCConnId );
 		Super::Destroy();
 		unguard;
 	}
 
-	// UNetConnection interface.
-	void ReadInput( FLOAT ) {}
-	void FlushNet( UBOOL Duplicate=0 )
+	// UNetConnection interface (v400: send one packet via LowLevelSend; base packs OutData -> here).
+	void LowLevelSend( void* Data, INT Count )
 	{
-		guard(UWebRTCConnection::FlushNet);
-		Super::FlushNet( Duplicate );
-		if( OutNum>0 || Driver->Time-LastSendTime>Driver->KeepAliveTime )
-		{
-			LastSendTime = Driver->Time;
-			// WebRTCConnId < 0 means this connection has been detached from the transport (a newer
-			// client driver took the one client slot; see UWebRTCNetDriver::Init). Drop its traffic
-			// rather than posting it into somebody else's session.
-			if( OutNum > 0 && WebRTCConnId >= 0 )
-				ue_net_send( WebRTCConnId, OutData, OutNum );
-			QueuedBytes += OutNum + 28; // ~UDP header, for the rate limiter (parity with UTcpipConnection)
-			OutNum = 0;
-		}
+		guard(UWebRTCConnection::LowLevelSend);
+		// connId 0 is valid: it is the client's own outbound pipe (server-side accepted connections start at 1).
+		if( WebRTCConnId >= 0 && Count > 0 )
+			ue_net_send( WebRTCConnId, Data, Count );
 		unguard;
 	}
-	char* Describe( char* String256 )
+	FString LowLevelGetRemoteAddress()
 	{
-		guard(UWebRTCConnection::Describe);
-		const char* S = (State==USOCK_Open) ? "Open" : (State==USOCK_Pending) ? "Pending" : (State==USOCK_Closed) ? "Closed" : "Unknown";
-		appSprintf( String256, "webrtc:%i state: %s", WebRTCConnId, S );
-		return String256;
+		guard(UWebRTCConnection::LowLevelGetRemoteAddress);
+		return FString::Printf( TEXT("webrtc:%i"), WebRTCConnId );
 		unguard;
 	}
-	void AssertValid()
+	FString LowLevelDescribe()
 	{
-		guard(UWebRTCConnection::AssertValid);
-		check( State==USOCK_Closed || State==USOCK_Pending || State==USOCK_Open );
+		guard(UWebRTCConnection::LowLevelDescribe);
+		return FString::Printf
+		(
+			TEXT("webrtc:%i state: %s"),
+			WebRTCConnId,
+				State==USOCK_Pending	?	TEXT("Pending")
+			:	State==USOCK_Open		?	TEXT("Open")
+			:	State==USOCK_Closed		?	TEXT("Closed")
+			:								TEXT("Invalid")
+		);
 		unguard;
 	}
 };
@@ -112,12 +117,11 @@ IMPLEMENT_CLASS(UWebRTCConnection);
 -----------------------------------------------------------------------------*/
 class UWebRTCNetDriver;
 
-// The client has exactly one transport slot: the glue hands every client connect the same conn id (0),
-// so only one client driver can own the wire at a time. Tracked here so a second Init(connect) can take
-// the slot cleanly instead of silently sharing it. Server-side ids are allocated per peer and unaffected.
+// The client has exactly one transport slot: the glue hands every client connect conn id 0, so one client
+// driver owns the wire at a time and a second InitConnect takes the slot over. Server-side ids are per peer.
 static UWebRTCNetDriver* GClientDriver = NULL;
 
-class DLL_EXPORT UWebRTCNetDriver : public UNetDriver
+class DLL_EXPORT_CLASS UWebRTCNetDriver : public UNetDriver
 {
 	DECLARE_CLASS(UWebRTCNetDriver,UNetDriver,CLASS_Transient|CLASS_Config)
 
@@ -125,302 +129,273 @@ class DLL_EXPORT UWebRTCNetDriver : public UNetDriver
 	FString	RoomName;
 	FString	ServerName;      // ?ServerName= for browser discovery
 	UBOOL	bIsListenServer;
-	// Set when a newer client driver has taken the one client transport slot from us. See Init/Destroy.
+	// Set when a newer client driver has taken the client transport slot.
 	UBOOL	bDetached;
-	// Pipes the level told us to ignore (not refuse), re-offered on a later Tick. See Tick().
+	// Pipes the level said to ignore (not refuse), re-offered on a later tick. See TickDispatch().
 	TArray<INT>	ParkedAccepts;
 
-	// UObject interface.
-	void Destroy()
+	// Constructor.
+	UWebRTCNetDriver()
+	{}
+
+	// Long timeouts: the WebRTC handshake (signaling + ICE) and map downloads take far longer than a UDP connect,
+	// and LastReceiveTime goes stale while a package streams. ICE monitors the real link underneath.
+	void SetWebRTCTimeouts()
 	{
-		guard(UWebRTCNetDriver::Destroy);
-		debugf( NAME_Exit, "[WebRTC] Destroy: room='%s'%s", *RoomName, bDetached ? " (detached — transport left alone)" : "" );
-		// The parked pipes are about to be closed wholesale by ue_net_destroy(); just drop our list.
-		ParkedAccepts.Empty();
-		if( GClientDriver==this )
-			GClientDriver = NULL;
-		// A departing driver must not destroy the arriving driver's transport: ue_net_destroy() is global. On a
-		// client the two drivers overlap: Init(connect) for the pending level runs first and the old level's
-		// driver is destroyed later, inside LoadMap, when conn 0 already belongs to the new pending connection.
-		// Init marks that old driver detached, and it leaves the transport alone. On the host the old driver is
-		// destroyed before Init(listen).
-		if( !bDetached )
-			ue_net_destroy();
-		Super::Destroy();
-		unguard;
+		ConnectionTimeout     = 300.f;
+		InitialConnectTimeout = 600.f;
+	}
+
+	// Read and drop every datagram queued on the client slot (glue conn 0).
+	static void DiscardQueuedClientData()
+	{
+		BYTE Data[WEBRTC_RECV_BUFFER];
+		INT Discarded = 0;
+		while( ue_net_recv( 0, Data, sizeof(Data) ) > 0 )
+			Discarded++;
+		if( Discarded )
+			debugf( NAME_DevNet, TEXT("[WebRTC] InitConnect: discarded %i datagram(s) queued for the previous client connection"), Discarded );
 	}
 
 	// UNetDriver interface.
-	UBOOL Init( UBOOL Connect, FNetworkNotify* InNotify, FURL& URL, char* Error256 );
-	void Tick();
-	UBOOL IsInternet() { return 1; }
-	UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem ) { return 0; }
-
-	UWebRTCConnection* GetServerConnection() { return (UWebRTCConnection*)ServerConnection; }
-};
-IMPLEMENT_CLASS(UWebRTCNetDriver);
-
-// Read and drop every datagram queued on the client slot (glue conn 0).
-static void DiscardQueuedClientData()
-{
-	BYTE Data[UNetConnection::MAX_PACKET_SIZE];
-	INT Discarded = 0;
-	while( ue_net_recv( 0, Data, sizeof(Data) ) > 0 )
-		Discarded++;
-	if( Discarded )
-		debugf( NAME_DevNet, "[WebRTC] Init(connect): discarded %i datagram(s) queued for the previous client connection", Discarded );
-}
-
-/*-----------------------------------------------------------------------------
-	UWebRTCNetDriver::Init.
------------------------------------------------------------------------------*/
-UBOOL UWebRTCNetDriver::Init( UBOOL Connect, FNetworkNotify* InNotify, FURL& URL, char* Error256 )
-{
-	guard(UWebRTCNetDriver::Init);
-
-	// Init base.
-	if( !UNetDriver::Init( Connect, InNotify, URL, Error256 ) )
-		return 0;
-
-	// The WebRTC handshake (signaling + ICE) and map downloads take far longer than a TCP connect. The
-	// engine's sleeps stop while a package streams, so LastReceiveTime goes stale; generous timeouts prevent
-	// an immediate disconnect on the first post-download tick (ICE monitors the real link underneath).
-	ConnectionTimeout     = 300.f;
-	InitialConnectTimeout = 600.f;
-
-	if( Connect )
+	UBOOL InitConnect( FNetworkNotify* InNotify, FURL& ConnectURL, FString& Error )
 	{
-		// Client. URL.Host carries the room (HostID); the server registered as "<prefix>-<room>-srv".
+		guard(UWebRTCNetDriver::InitConnect);
+		if( !Super::InitConnect( InNotify, ConnectURL, Error ) )
+			return 0;
+		SetWebRTCTimeouts();
+
+		// Client. ConnectURL.Host carries the room (HostID); the server registered as "<prefix>-<room>-srv".
 		bIsListenServer = 0;
-		bDetached       = 0;
-		RoomName = URL.Host;
-		// A join from "Find Local Servers" arrives as a dotted address, not a room: the
-		// stock menu can only carry an IPv4 string through to the travel URL. The synthetic LAN handed
-		// that address out, so it can hand the room back. A real address that is not one of ours
-		// translates to "" and is left alone.
+		RoomName = ConnectURL.Host;
+		// A join from the server browser arrives as a dotted address (the stock browsers carry only an IPv4
+		// string to the travel URL); the synthetic LAN handed that address out, so it hands the room back. An
+		// address that is not one of ours translates to "" and is left alone.
 		{
 			FString FromBrowser = WebRTCLan_RoomForHost( *RoomName );
-			if( FromBrowser.Length() )
+			if( FromBrowser.Len() )
 			{
-				debugf( NAME_DevNet, "[WebRTC] Init(connect): browser address %s -> room '%s'", *RoomName, *FromBrowser );
+				debugf( NAME_DevNet, TEXT("[WebRTC] InitConnect: browser address %s -> room '%s'"),
+					*RoomName, *FromBrowser );
 				RoomName = FromBrowser;
 			}
 		}
-		if( RoomName.Length() <= 0 )
-			RoomName = "default";
-		FString ServerPeerId;
-		ServerPeerId.Setf( "%s-%s-srv", WEBRTC_PEER_PREFIX, *RoomName );
-		debugf( NAME_DevNet, "[WebRTC] Init(connect): room='%s' -> peer '%s'", *RoomName, *ServerPeerId );
-		// Take the one client slot. A server travel calls Init(connect) again while the old level is still
-		// ticking and flushing (UE1 keeps you playing until the new level has loaded). On UDP the two
-		// connections have different local ports and coexist; here they would share glue conn 0, and the
-		// departing level's driver would write its actor bunches into the new session, which refuses them.
+		if( RoomName.Len() <= 0 )
+			RoomName = TEXT("default");
+		FString ServerPeerId = FString::Printf( TEXT("%s-%s-srv"), TEXT(WEBRTC_PEER_PREFIX), *RoomName );
+		debugf( NAME_DevNet, TEXT("[WebRTC] InitConnect: room='%s' -> peer '%s'"), *RoomName, *ServerPeerId );
+		// Take the client slot: a server map change calls InitConnect while the old level still ticks and
+		// flushes, and the two drivers would otherwise share glue conn 0.
+		bDetached = 0;
 		if( GClientDriver && GClientDriver!=this && GClientDriver->GetServerConnection() )
 		{
-			debugf( NAME_DevNet, "[WebRTC] Init(connect): detaching the previous client connection (one transport slot)" );
-			// Detached, not closed: marking it USOCK_Closed makes the engine treat the departing level as
-			// "connection lost" and abort the travel. It must go quiet (no sends, no receives, no transport
-			// polling); the level change destroys it a moment later.
+			debugf( NAME_DevNet, TEXT("[WebRTC] InitConnect: detaching the previous client connection (one transport slot)") );
+			// Detached, not closed: USOCK_Closed would read as "connection lost" and abort the travel.
 			GClientDriver->GetServerConnection()->WebRTCConnId = -1;
-			// When that destroy comes, it must not call ue_net_destroy(): the transport it would tear down
-			// is now ours. See Destroy().
+			// …and its LowLevelDestroy leaves the transport, which is now this driver's, alone.
 			GClientDriver->bDetached = 1;
 		}
 		GClientDriver = this;
-		ue_net_connect( *ServerPeerId );
+		ue_net_connect( appToAnsi(*ServerPeerId) );
 		// The new session's pipe opens later, so every datagram already queued on the client slot belongs to an
 		// earlier connection; the pending connection must not parse it as its own.
 		DiscardQueuedClientData();
 
-		// Pending server connection + control channel (channel 0) — UE1's UTcpNetDriver creates it here
-		// too (IpDrv.cpp: GetServerConnection()->CreateChannel(CHTYPE_Control,1,0)).
-		ServerConnection = new UWebRTCConnection( 0, this, USOCK_Pending, 1 );
-		ServerConnection->URL = URL;
+		// Pending server connection + control channel (channel 0) — like UTcpNetDriver::InitConnect.
+		ServerConnection = new UWebRTCConnection( 0, this, USOCK_Pending, 1, ConnectURL );
 		GetServerConnection()->CreateChannel( CHTYPE_Control, 1, 0 );
+
+		return 1;
+		unguard;
 	}
-	else
+	UBOOL InitListen( FNetworkNotify* InNotify, FURL& ListenURL, FString& Error )
 	{
+		guard(UWebRTCNetDriver::InitListen);
+		if( !Super::InitListen( InNotify, ListenURL, Error ) )
+			return 0;
+		SetWebRTCTimeouts();
+
 		// Listen server. Room + display name come from the travel URL options.
 		bIsListenServer = 1;
-		bDetached       = 0;
-		RoomName   = URL.GetOption( "room=", "default" );
-		ServerName = URL.GetOption( "ServerName=", "" );
+		RoomName   = ListenURL.GetOption( TEXT("room="), TEXT("default") );
+		ServerName = ListenURL.GetOption( TEXT("ServerName="), TEXT("") );
 
-		// When the URL does not name the server, read this driver's own config. A room can hold several
-		// servers, and the transport identifies one as `<room>_<slug of the server name>`, so the name is half
-		// of the address other players dial. The stock in-game listen path sends a travel URL with neither
-		// option; without this, every menu-hosted game would register under a bare room and two of them in one
-		// room would collide on the broker. This engine has no GameReplicationInfo to hold a `ServerName`, so
-		// it lives in this CLASS_Config driver's own section (`-ini:` can seed it) and is read at listen time.
-		if( !ServerName.Length() )
-		{
-			char Cfg[256] = "";
-			if( GetConfigString( "WebRTCDrv.WebRTCNetDriver", "ServerName", Cfg, ARRAY_COUNT(Cfg) ) && Cfg[0] )
-				ServerName = Cfg;
-		}
+		// Without ?ServerName= (the in-game LISTEN button sends none), take [Engine.GameReplicationInfo] ServerName
+		// from the config: a room holds several servers and the transport addresses one as
+		// `<room>_<slug of the server name>`. The GameReplicationInfo object does not exist yet (the level is not up).
+		if( !ServerName.Len() )
+			GConfig->GetString( TEXT("Engine.GameReplicationInfo"), TEXT("ServerName"), ServerName );
 
-		debugf( NAME_DevNet, "[WebRTC] Init(listen): room='%s' name='%s'", *RoomName, *ServerName );
-		// Tell the synthetic LAN which room is ours, so a host browsing its own server
-		// list does not find itself and try to connect a peer to itself.
+		debugf( NAME_DevNet, TEXT("[WebRTC] InitListen: room='%s' name='%s'"), *RoomName, *ServerName );
+		// The synthetic LAN skips this room, so a host browsing its own server list does not find itself.
 		WebRTCLan_SetLocalRoom( *RoomName );
 		// `room/serverName` — the transport slugs the name and builds `<prefix>-<room>_<slug>-srv`. The
 		// separator is a `/` because a server name may contain anything, including the `_` the peer id uses.
-		FString ListenKey = ServerName.Length() ? (RoomName + FString("/") + ServerName) : RoomName;
-		ue_net_init_listen( *ListenKey );
+		FString ListenKey = ServerName.Len() ? (RoomName + TEXT("/") + ServerName) : RoomName;
+		ue_net_init_listen( appToAnsi(*ListenKey) );
+
+		return 1;
+		unguard;
 	}
-
-	return 1;
-	unguard;
-}
-
-/*-----------------------------------------------------------------------------
-	UWebRTCNetDriver::Tick.
------------------------------------------------------------------------------*/
-void UWebRTCNetDriver::Tick()
-{
-	guard(UWebRTCNetDriver::Tick);
-	Time = appSeconds();
-
-	BYTE Data[UNetConnection::MAX_PACKET_SIZE];
-
-	// Server: accept newly-opened peer connections.
-	//
-	// ACCEPTC_Ignore is not a refusal. ULevel::NotifyAcceptingConnection (UnLevel.cpp) returns it for every
-	// incoming connection while a server travel is pending (`NextURL` set), i.e. for the whole
-	// ServerTravelPause window. On UDP that means "drop this connect packet": nothing is torn down, and the
-	// client keeps retrying and gets in once the new level is listening.
-	//
-	// This transport is a pipe, and closing it is visible: the client's glue sees the data channel die, tears
-	// the peer down, reconnects, is ignored again, and the two sides livelock. So park the pipe and re-offer it
-	// on a later Tick, leaving the transport untouched. The parked ids are re-offered before new arrivals are
-	// drained, or a client that has been waiting would lose its place to a newer one.
-	TArray<INT> Incoming = ParkedAccepts;
-	ParkedAccepts.Empty();
-	INT NewConnId;
-	while( (NewConnId = ue_net_accept_connection()) > 0 )
-		Incoming.AddItem( NewConnId );
-
-	for( INT i=0; i<Incoming.Num(); i++ )
+	void TickDispatch( FLOAT DeltaTime )
 	{
-		INT ConnId = Incoming(i);
-		// The client may have given up (or the page closed) while we were ignoring it.
-		if( ue_net_get_connection_state( ConnId ) == UE_NET_STATE_CLOSED )
-			continue;
-		EAcceptConnection Acc = Notify->NotifyAcceptingConnection();
-		if( Acc == ACCEPTC_Ignore )
-		{
-			ParkedAccepts.AddItem( ConnId );
-			continue;
-		}
-		if( Acc != ACCEPTC_Accept )
-		{
-			ue_net_close( ConnId );
-			continue;
-		}
-		UWebRTCConnection* Conn = new UWebRTCConnection( ConnId, this, USOCK_Open, 0 );
-		Conn->URL.Host.Setf( "webrtc:%i", ConnId );
-		Notify->NotifyAcceptedConnection( Conn );
-		Connections.AddItem( Conn );
-		debugf( NAME_DevNet, "[WebRTC] Accepted connection connId=%i (clients=%i)", ConnId, Connections.Num() );
-	}
+		guard(UWebRTCNetDriver::TickDispatch);
+		Super::TickDispatch( DeltaTime );
 
-	// Poll receive on the client's server connection + all server-side client connections.
-	// (The pending server connection is not promoted to Open here: the engine's join flow owns that, as with
-	// the native driver; only a dead transport is surfaced, as USOCK_Closed.)
-	// A detached connection (WebRTCConnId < 0) has had the client transport slot taken from it by a newer
-	// driver (see Init). Nothing is polled for it: the glue would report a connId it no longer owns as closed,
-	// and the engine would treat the departing level as "connection lost".
-	if( GetServerConnection() && GetServerConnection()->WebRTCConnId >= 0 )
-	{
-		UWebRTCConnection* SC = GetServerConnection();
-		if( ue_net_get_connection_state( SC->WebRTCConnId ) == UE_NET_STATE_CLOSED && SC->State != USOCK_Closed )
+		BYTE Data[WEBRTC_RECV_BUFFER];
+
+		// Server: accept newly-opened peer connections.
+		//
+		// ACCEPTC_Ignore is not a refusal: ULevel::NotifyAcceptingConnection returns it while a server travel is
+		// pending, and on UDP the client simply retries. Closing a pipe would make the client's glue reconnect in a
+		// loop, so the pipe is parked and re-offered on a later tick, parked ids before new arrivals.
+		TArray<INT> Incoming = ParkedAccepts;
+		ParkedAccepts.Empty();
+		INT NewConnId;
+		while( (NewConnId = ue_net_accept_connection()) > 0 )
+			Incoming.AddItem( NewConnId );
+
+		for( INT i=0; i<Incoming.Num(); i++ )
 		{
-			debugf( NAME_DevNet, "[WebRTC] Server connection transport closed" );
-			SC->State = USOCK_Closed;
-		}
-		if( SC->State == USOCK_Open || SC->State == USOCK_Pending )
-		{
-			INT Size;
-			while( (Size = ue_net_recv( SC->WebRTCConnId, Data, sizeof(Data) )) > 0 )
+			INT ConnId = Incoming(i);
+			// The client may have given up (or the page closed) while we were ignoring it.
+			if( ue_net_get_connection_state( ConnId ) == UE_NET_STATE_CLOSED )
+				continue;
+			EAcceptConnection Acc = Notify->NotifyAcceptingConnection();
+			if( Acc == ACCEPTC_Ignore )
 			{
-				SC->LastReceiveTime = Time;
-				SC->ReceivedPacket( Data, Size );
+				ParkedAccepts.AddItem( ConnId );
+				continue;
+			}
+			if( Acc != ACCEPTC_Accept )
+			{
+				ue_net_close( ConnId );
+				continue;
+			}
+			UWebRTCConnection* Conn = new UWebRTCConnection( ConnId, this, USOCK_Open, 0, FURL() );
+			Conn->URL.Host = FString::Printf( TEXT("webrtc:%i"), ConnId );
+			Notify->NotifyAcceptedConnection( Conn );
+			ClientConnections.AddItem( Conn );
+			debugf( NAME_DevNet, TEXT("[WebRTC] Accepted connection connId=%i (clients=%i)"), ConnId, ClientConnections.Num() );
+		}
+
+		// Poll receive on the client's server connection + all server-side client connections.
+		// A detached connection (WebRTCConnId < 0) no longer owns the slot: the glue would report its old connId
+		// CLOSED and the departing level would read "connection lost".
+		if( GetServerConnection() && GetServerConnection()->WebRTCConnId >= 0 )
+		{
+			UWebRTCConnection* SC = GetServerConnection();
+			if( ue_net_get_connection_state( SC->WebRTCConnId ) == UE_NET_STATE_CLOSED && SC->State != USOCK_Closed )
+			{
+				debugf( NAME_DevNet, TEXT("[WebRTC] Server connection transport closed") );
+				SC->State = USOCK_Closed;
+			}
+			if( SC->State == USOCK_Open || SC->State == USOCK_Pending )
+			{
+				INT Size;
+				while( (Size = ue_net_recv( SC->WebRTCConnId, Data, sizeof(Data) )) > 0 )
+					SC->ReceivedRawPacket( Data, Size );
 			}
 		}
-	}
-	for( INT i=0; i<Connections.Num(); i++ )
-	{
-		UWebRTCConnection* Conn = (UWebRTCConnection*)Connections(i);
-		// Log a remote close, so the log shows the engine acting on it and not only the glue's transport
-		// giving up.
-		if( ue_net_get_connection_state( Conn->WebRTCConnId ) == UE_NET_STATE_CLOSED && Conn->State != USOCK_Closed )
+		for( INT i=0; i<ClientConnections.Num(); i++ )
 		{
-			debugf( NAME_DevNet, "[WebRTC] TickDispatch: Client connId=%i connection CLOSED by remote", Conn->WebRTCConnId );
-			Conn->State = USOCK_Closed;
-		}
-		if( Conn->State == USOCK_Open || Conn->State == USOCK_Pending )
-		{
-			INT Size;
-			while( (Size = ue_net_recv( Conn->WebRTCConnId, Data, sizeof(Data) )) > 0 )
+			UWebRTCConnection* Conn = (UWebRTCConnection*)ClientConnections(i);
+			// Log a peer's transport closing, so the engine's own reaction is visible.
+			if( ue_net_get_connection_state( Conn->WebRTCConnId ) == UE_NET_STATE_CLOSED && Conn->State != USOCK_Closed )
 			{
-				Conn->LastReceiveTime = Time;
-				Conn->ReceivedPacket( Data, Size );
+				debugf( NAME_DevNet, TEXT("[WebRTC] TickDispatch: Client connId=%i connection CLOSED by remote"), Conn->WebRTCConnId );
+				Conn->State = USOCK_Closed;
+			}
+			if( Conn->State == USOCK_Open || Conn->State == USOCK_Pending )
+			{
+				INT Size;
+				while( (Size = ue_net_recv( Conn->WebRTCConnId, Data, sizeof(Data) )) > 0 )
+					Conn->ReceivedRawPacket( Data, Size );
 			}
 		}
-	}
-
-	// Poll all connections.
-	if( GetServerConnection() )
-		GetServerConnection()->Tick();
-	for( INT i=0; i<Connections.Num(); i++ )
-		Connections(i)->Tick();
 
 #ifdef __EMSCRIPTEN__
-	// Listen server: publish current status for browser discovery (~1s throttle). The synthetic LAN feeds
-	// these fields into the beacon text the stock UnrealListenMenu lists.
-	//
-	// Players comes from the transport (connections + the local listen player), not the GameInfo: v200's
-	// native AGameInfo exports neither NumPlayers nor MaxPlayers (they are script-side properties, so there
-	// is no C++ field to read). MaxPlayers has no native source here, so the row shows a fixed 16.
-	if( bIsListenServer )
-	{
-		static DOUBLE LastPush = 0.0;
-		DOUBLE Now = appSeconds();
-		if( Now - LastPush > 1.0 )
+		// Listen server: publish current status for browser discovery (~1s throttle).
+		//
+		// The synthetic LAN feeds these fields into the stock beacon and \info\ replies. The player count is
+		// the transport's (the client connections plus the listen host), not the GameInfo's.
+		if( bIsListenServer )
 		{
-			LastPush = Now;
-			FString SName = ServerName, MapName = "?", GType = "";
-			INT Players = 1 + Connections.Num();   // the listen host counts
-			const INT MaxPl = 16;
-			UGameEngine* GE = Cast<UGameEngine>( GEngineForExec );
-			if( GE && GE->GLevel )
+			static DOUBLE LastPush = 0.0;
+			DOUBLE Now = appSeconds();
+			if( Now - LastPush > 1.0 )
 			{
-				if( GE->GLevel->URL.Map.Length() )
-					MapName = GE->GLevel->URL.Map;
-				ALevelInfo* LI = GE->GLevel->GetLevelInfo();
-				AGameInfo* GI = LI ? LI->Game : NULL;
-				if( GI )
-					GType = GI->GetClass()->GetName();
+				LastPush = Now;
+				FString SName = ServerName, MapName = TEXT("?"), GType = TEXT("");
+				INT Players = 1 + ClientConnections.Num();   // the listen host counts
+				INT MaxPl   = 16;
+				UGameEngine* GE = Cast<UGameEngine>( GEngineForExec );
+				if( GE && GE->GLevel )
+				{
+					if( GE->GLevel->URL.Map.Len() )
+						MapName = GE->GLevel->URL.Map;
+					ALevelInfo* LI = GE->GLevel->GetLevelInfo();
+					AGameInfo* GI = LI ? LI->Game : NULL;
+					if( GI )
+					{
+						if( GI->MaxPlayers > 0 )
+							MaxPl = GI->MaxPlayers;
+						// GameName is the human label ("DeathMatch"); the class name is the fallback so the
+						// browser row is never blank.
+						if( GI->GameName.Len() )
+							GType = GI->GameName;
+						else
+							GType = FString( GI->GetClass()->GetName() );
+						if( !SName.Len() && GI->GameReplicationInfo )
+							SName = GI->GameReplicationInfo->ServerName;
+					}
+				}
+				if( !SName.Len() )
+					SName = TEXT("UT Server");
+				// appToAnsi() returns one shared static buffer: copy each string into its own buffer.
+				ANSICHAR NameBuf[128], MapBuf[128], GTypeBuf[128];
+				ToAnsiBuf( *SName, NameBuf, ARRAY_COUNT(NameBuf) );
+				ToAnsiBuf( *MapName, MapBuf, ARRAY_COUNT(MapBuf) );
+				ToAnsiBuf( *GType, GTypeBuf, ARRAY_COUNT(GTypeBuf) );
+				ue_net_set_listen_status( NameBuf, MapBuf, Players, MaxPl, GTypeBuf );
 			}
-			if( !SName.Length() )
-				SName = "Unreal Server";
-			// TCHAR is char on v200, so these are already ANSI: no conversion, and no shared static
-			// buffer to clobber.
-			ue_net_set_listen_status( *SName, *MapName, Players, MaxPl, *GType );
 		}
-	}
 
-	// Yield to the event loop while the WebRTC handshake completes (signaling + ICE need
-	// several event-loop turns). Only sleep while waiting to establish — never during the data phase, so
-	// asset streaming isn't throttled.
-	if( bIsListenServer && Connections.Num()==0 )
-		emscripten_sleep( 50 );
-	else if( GetServerConnection() && ue_net_get_connection_state( GetServerConnection()->WebRTCConnId ) != UE_NET_STATE_OPEN )
-		emscripten_sleep( 50 );
+		// Yield to the browser event loop while the WebRTC handshake completes (signaling and ICE need several
+		// event-loop turns); never during the data phase, so asset streaming is not throttled.
+		if( bIsListenServer && ClientConnections.Num()==0 )
+			emscripten_sleep( 50 );
+		else if( GetServerConnection() && ue_net_get_connection_state( GetServerConnection()->WebRTCConnId ) != UE_NET_STATE_OPEN )
+			emscripten_sleep( 50 );
 #endif
 
-	unguard;
-}
+		unguard;
+	}
+	void LowLevelDestroy()
+	{
+		guard(UWebRTCNetDriver::LowLevelDestroy);
+		debugf( NAME_Exit, TEXT("[WebRTC] LowLevelDestroy: room='%s'%s"), *RoomName, bDetached ? TEXT(" (detached — transport left alone)") : TEXT("") );
+		// The parked pipes are about to be closed wholesale by ue_net_destroy(); just drop our list.
+		ParkedAccepts.Empty();
+		if( GClientDriver==this )
+			GClientDriver = NULL;
+		// A departing driver must not destroy the arriving driver's transport: ue_net_destroy() is global, and on a
+		// client the pending level's InitConnect runs before the old driver is destroyed inside LoadMap. (On a host
+		// the old driver dies before InitListen.)
+		if( !bDetached )
+			ue_net_destroy();
+		unguard;
+	}
+	FString LowLevelGetNetworkNumber()
+	{
+		guard(UWebRTCNetDriver::LowLevelGetNetworkNumber);
+		return FString::Printf( TEXT("webrtc:%s"), *RoomName );
+		unguard;
+	}
+
+	UWebRTCConnection* GetServerConnection() { return (UWebRTCConnection*)ServerConnection; }
+};
+IMPLEMENT_CLASS(UWebRTCNetDriver);
 
 /*-----------------------------------------------------------------------------
 	The End.

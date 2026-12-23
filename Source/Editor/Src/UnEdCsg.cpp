@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnEdCsg.cpp: High-level CSG tracking functions for editor
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
@@ -10,13 +10,13 @@
 
 //
 // Globals:
-//!!augh wastes 128K
+//!!wastes 128K, fixed size
 //
 BYTE GFlags1 [MAXWORD+1]; // For fast polygon selection
 BYTE GFlags2 [MAXWORD+1];
 
 /*-----------------------------------------------------------------------------
-	Level brush tracking
+	Level brush tracking.
 -----------------------------------------------------------------------------*/
 
 //
@@ -28,10 +28,10 @@ void UEditorEngine::csgPrepMovingBrush( ABrush* Actor )
 	check(Actor);
 	check(Actor->Brush);
 	check(Actor->Brush->RootOutside);
-	debugf( NAME_Log, "Preparing brush %s", Actor->GetName() );
+	debugf( NAME_Log, TEXT("Preparing brush %s"), Actor->GetName() );
 
 	// Allocate tables
-	Actor->Brush->AllocDatabases( 0 );
+	Actor->Brush->EmptyModel( 1, 0 );
 
 	// Build bounding box.
 	Actor->Brush->BuildBound();
@@ -60,41 +60,32 @@ void UEditorEngine::csgCopyBrush
 	guard(UEditorEngine::csgCopyBrush);
 	check(Src);
 	check(Src->Brush);
-	check(Src->IsA(ABrush::StaticClass));
-	check(Dest->IsA(ABrush::StaticClass));
 
-	if( Src->Brush->Polys->Num() == 0 )
+	// Handle empty brush.
+	if( !Src->Brush->Polys->Element.Num() )
 	{
 		Dest->Brush = NULL;
 		return;
 	}
 
 	// Duplicate the brush and its polys.
-	Dest->Brush              = new( Src->Brush->GetParent(), NAME_None, ResFlags )UModel( NULL, Src->Brush->RootOutside );
-	Dest->Brush->Polys       = new( Src->Brush->GetParent(), NAME_None, ResFlags )UPolys;
-
-	// Set new brush's properties.
-	Dest->PolyFlags = PolyFlags;
+	Dest->PolyFlags				= PolyFlags;
+	Dest->Brush					= new( Src->Brush->GetOuter(), NAME_None, ResFlags )UModel( NULL, Src->Brush->RootOutside );
+	Dest->Brush->Polys			= new( Src->Brush->GetOuter(), NAME_None, ResFlags )UPolys;
+	check(Dest->Brush->Polys->Element.GetOwner()==Dest->Brush->Polys);
+	Dest->Brush->Polys->Element = Src->Brush->Polys->Element;
+	check(Dest->Brush->Polys->Element.GetOwner()==Dest->Brush->Polys);
 
 	// Update poly textures.
-	Dest->Brush->Polys->Add( Src->Brush->Polys->Num() );
-	for( INT i=0; i<Dest->Brush->Polys->Num(); i++ )
-	{
-		FPoly& Poly     = Dest->Brush->Polys->Element(i);
-		Poly            = Src->Brush->Polys->Element(i);
-		Poly.Texture    = Poly.Texture ? Poly.Texture : CurrentTexture;
-		Poly.iBrushPoly = INDEX_NONE;
-	}
+	for( INT i=0; i<Dest->Brush->Polys->Element.Num(); i++ )
+		Dest->Brush->Polys->Element(i).iBrushPoly = INDEX_NONE;
 
-	// Build bounding box.
-	Dest->Brush->BuildBound();
+	// Copy positioning, and build bounding box.
+	Dest->CopyPosRotScaleFrom( Src );
 
 	// If it's a moving brush, prep it.
 	if( IsMovingBrush )
 		csgPrepMovingBrush( Dest );
-
-	// Copy vital info.
-	Dest->CopyPosRotScaleFrom( Src );
 
 	unguard;
 }
@@ -117,7 +108,7 @@ ABrush* UEditorEngine::csgAddOperation
 	check(Actor->Brush->Polys);
 
 	// Can't do this if brush has no polys.
-	if( !Actor->Brush->Polys->Num() )
+	if( !Actor->Brush->Polys->Element.Num() )
 		return NULL;
 
 	// Spawn a new actor for the brush.
@@ -130,7 +121,7 @@ ABrush* UEditorEngine::csgAddOperation
 		Result,
 		Actor,
 		PolyFlags,
-		RF_NotForClient | RF_NotForServer,
+		RF_NotForClient | RF_NotForServer | RF_Transactional,
 		0
 	);
 	check(Result->Brush);
@@ -142,10 +133,10 @@ ABrush* UEditorEngine::csgAddOperation
 	unguard;
 }
 
-const char* UEditorEngine::csgGetName( ECsgOper CSG )
+const TCHAR* UEditorEngine::csgGetName( ECsgOper CSG )
 {
 	guard(UEditorEngine::csgGetName);
-	return *(FindObjectChecked<UEnum>( ANY_PACKAGE, "ECsgOper" ) )->Names(CSG);
+	return *(FindObjectChecked<UEnum>( ANY_PACKAGE, TEXT("ECsgOper") ) )->Names(CSG);
 	unguard;
 }
 
@@ -164,10 +155,10 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 {
 	guard(UEditorEngine::csgRebuild);
 
-	int		NodeCount,PolyCount,LastPolyCount;
-	char	TempStr[80];
+	INT NodeCount,PolyCount,LastPolyCount;
+	TCHAR TempStr[80];
 
-	GSystem->BeginSlowTask( "Rebuilding geometry", 1, 0 );
+	BeginSlowTask( "Rebuilding geometry", 1, 0 );
 	FastRebuild = 1;
 
 	FinishAllSnaps(Level);
@@ -190,7 +181,7 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 			continue;
 		BrushCount++;
 		appSprintf(TempStr,"Applying brush %i of %i",BrushCount,BrushTotal);
-		GSystem->StatusUpdate( TempStr, BrushCount, BrushTotal );
+		StatusUpdate( TempStr, BrushCount, BrushTotal );
 
 		// See if the Bsp has become badly fragmented and, if so, rebuild.
 		PolyCount = Level->Model->Surfs->Num();
@@ -198,7 +189,7 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 		if( PolyCount>2000 && PolyCount>=3*LastPolyCount )
 		{
 			appStrcat( TempStr, ": Refreshing Bsp..." );
-			GSystem->StatusUpdate( TempStr, BrushCount, BrushTotal );
+			StatusUpdate( TempStr, BrushCount, BrushTotal );
 
 			debugf 				( NAME_Log, "Map: Rebuilding Bsp" );
 			bspBuildFPolys		( Level->Model, 1, 0 );
@@ -220,7 +211,7 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 
 	// Done.
 	FastRebuild = 0;
-	GSystem->EndSlowTask();
+	EndSlowTask();
 	unguard;
 }
 #endif
@@ -248,7 +239,7 @@ void UEditorEngine::bspRepartition( UModel* Model, INT iNode, INT Simple )
 static void EnlistLeaves( UModel* Model, TArray<INT>& iFronts, TArray<INT>& iBacks, INT iNode )
 {
 	guard(EnlistLeaves);
-	FBspNode& Node=Model->Nodes->Element(iNode);
+	FBspNode& Node=Model->Nodes(iNode);
 
 	if( Node.iFront==INDEX_NONE ) iFronts.AddItem(iNode);
 	else EnlistLeaves( Model, iFronts, iBacks, Node.iFront );
@@ -265,8 +256,9 @@ static void EnlistLeaves( UModel* Model, TArray<INT>& iFronts, TArray<INT>& iBac
 void UEditorEngine::csgRebuild( ULevel* Level )
 {
 	guard(UEditorEngine::csgRebuild);
+	FStaticBrushIterator It(Level);
 
-	GSystem->BeginSlowTask( "Rebuilding geometry", 1, 0 );
+	GWarn->BeginSlowTask( TEXT("Rebuilding geometry"), 1, 0 );
 	FastRebuild = 1;
 
 	FinishAllSnaps(Level);
@@ -294,7 +286,7 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 				if( It->PolyFlags & PF_Portal )
 					It->PolyFlags = (It->PolyFlags & ~PF_Semisolid) | PF_NotSolid;
 				BrushCount++;
-				GSystem->StatusUpdatef( BrushCount, BrushTotal, "Applying structural brush %i of %i", BrushCount, BrushTotal );
+				GWarn->StatusUpdatef( BrushCount, BrushTotal, TEXT("Applying structural brush %i of %i"), BrushCount, BrushTotal );
 				bspBrushCSG( *It, Level->Model, It->PolyFlags, (ECsgOper)It->CsgOper, 0 );
 			}
 		}
@@ -306,12 +298,11 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 
 	// Remember leaves.
 	TArray<INT> iFronts, iBacks;
-	if( Level->Model->Nodes->Num() )
+	if( Level->Model->Nodes.Num() )
 		EnlistLeaves( Level->Model, iFronts, iBacks, 0 );
 
-#if 1
 	// Compose all detail brushes.
-	for( FStaticBrushIterator It=FStaticBrushIterator(Level); It; ++It )
+	for( It=FStaticBrushIterator(Level); It; ++It )
 	{
 		if
 		(	*It!=Level->Brush()
@@ -320,20 +311,19 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 		&&	It->CsgOper==CSG_Add )
 		{
 			BrushCount++;
-			GSystem->StatusUpdatef( BrushCount, BrushTotal, "Applying detail brush %i of %i", BrushCount, BrushTotal );
+			GWarn->StatusUpdatef( BrushCount, BrushTotal, TEXT("Applying detail brush %i of %i"), BrushCount, BrushTotal );
 			bspBrushCSG( *It, Level->Model, It->PolyFlags, (ECsgOper)It->CsgOper, 0 );
 		}
 	}
 
 	// Optimize the sub-bsp's.
 	INT iNode;
-	for( TIterator<INT>ItF(iFronts); ItF; ++ItF )
-		if( (iNode=Level->Model->Nodes->Element(*ItF).iFront)!=INDEX_NONE )
+	for( TArray<INT>::TIterator ItF(iFronts); ItF; ++ItF )
+		if( (iNode=Level->Model->Nodes(*ItF).iFront)!=INDEX_NONE )
 			bspRepartition( Level->Model, iNode, 2 );
-	for( TIterator<INT>ItB(iBacks); ItB; ++ItB )
-		if( (iNode=Level->Model->Nodes->Element(*ItB).iBack)!=INDEX_NONE )
+	for( TArray<INT>::TIterator ItB(iBacks); ItB; ++ItB )
+		if( (iNode=Level->Model->Nodes(*ItB).iBack)!=INDEX_NONE )
 			bspRepartition( Level->Model, iNode, 2 );
-#endif
 
 	// Build bounding volumes.
 	bspOptGeom( Level->Model );
@@ -341,7 +331,7 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 
 	// Done.
 	FastRebuild = 0;
-	GSystem->EndSlowTask();
+	GWarn->EndSlowTask();
 	unguard;
 }
 #endif
@@ -357,15 +347,15 @@ void UEditorEngine::csgRebuild( ULevel* Level )
 void UEditorEngine::polySetAndClearPolyFlags(UModel *Model, DWORD SetBits, DWORD ClearBits,int SelectedOnly, int UpdateMaster)
 {
 	guard(UEditorEngine::polySetAndClearPolyFlags);
-	for( INT i=0; i<Model->Surfs->Num(); i++ )
+	for( INT i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf& Poly = Model->Surfs->Element(i);
+		FBspSurf& Poly = Model->Surfs(i);
 		if( !SelectedOnly || (Poly.PolyFlags & PF_Selected) )
 		{
 			DWORD NewFlags = (Poly.PolyFlags & ~ClearBits) | SetBits;
 			if( NewFlags != Poly.PolyFlags )
 			{
-				Model->Surfs->ModifyItem( i, UpdateMaster );
+				Model->ModifySurf( i, UpdateMaster );
 				Poly.PolyFlags = NewFlags;
 				if( UpdateMaster )
 					polyUpdateMaster( Model, i, 0, 0 );
@@ -386,7 +376,7 @@ int UEditorEngine::polyFindMaster(UModel *Model, INT iSurf, FPoly &Poly)
 {
 	guard(UEditorEngine::polyFindMaster);
 
-	FBspSurf &Surf = Model->Surfs->Element(iSurf);
+	FBspSurf &Surf = Model->Surfs(iSurf);
 	if( !Surf.Actor )
 	{
 		return 0;
@@ -415,7 +405,7 @@ void UEditorEngine::polyUpdateMaster
 {
 	guard(UEditorEngine::polyUpdateMaster);
 
-	FBspSurf &Poly = Model->Surfs->Element(iSurf);
+	FBspSurf &Poly = Model->Surfs(iSurf);
 	if( !Poly.Actor )
 		return;
 
@@ -423,12 +413,12 @@ void UEditorEngine::polyUpdateMaster
 	if( UpdateTexCoords || UpdateBase )
 		Poly.Actor->BuildCoords( NULL, &Uncoords );
 
-	for( INT iEdPoly = Poly.iBrushPoly; iEdPoly < Poly.Actor->Brush->Polys->Num(); iEdPoly++ )
+	for( INT iEdPoly = Poly.iBrushPoly; iEdPoly < Poly.Actor->Brush->Polys->Element.Num(); iEdPoly++ )
 	{
 		FPoly& MasterEdPoly = Poly.Actor->Brush->Polys->Element(iEdPoly);
 		if( iEdPoly==Poly.iBrushPoly || MasterEdPoly.iLink==Poly.iBrushPoly )
 		{
-			Poly.Actor->Brush->Polys->ModifyItem(iEdPoly);
+			Poly.Actor->Brush->Polys->Element.ModifyItem( iEdPoly );
 
 			MasterEdPoly.Texture   = Poly.Texture;
 			MasterEdPoly.PanU      = Poly.PanU;
@@ -439,13 +429,13 @@ void UEditorEngine::polyUpdateMaster
 			{
 				if( UpdateTexCoords )
 				{
-					MasterEdPoly.TextureU = Model->Vectors->Element(Poly.vTextureU).TransformVectorBy(Uncoords.VectorXform);
-					MasterEdPoly.TextureV = Model->Vectors->Element(Poly.vTextureV).TransformVectorBy(Uncoords.VectorXform);
+					MasterEdPoly.TextureU = Model->Vectors(Poly.vTextureU).TransformVectorBy(Uncoords.VectorXform);
+					MasterEdPoly.TextureV = Model->Vectors(Poly.vTextureV).TransformVectorBy(Uncoords.VectorXform);
 				}
 				if( UpdateBase )
 				{
 					MasterEdPoly.Base
-					=	(Model->Points->Element(Poly.pBase) - Poly.Actor->Location)
+					=	(Model->Points(Poly.pBase) - Poly.Actor->Location)
 					.	TransformVectorBy(Uncoords.PointXform)
 					+	Poly.Actor->PrePivot;
 				}
@@ -461,9 +451,9 @@ void UEditorEngine::polyUpdateMaster
 void UEditorEngine::polyFindByFlags(UModel *Model, DWORD SetBits, DWORD ClearBits, POLY_CALLBACK Callback)
 	{
 	guard(UEditorEngine::polyFindByFlags);
-	FBspSurf *Poly = &Model->Surfs->Element(0);
+	FBspSurf *Poly = &Model->Surfs(0);
 	//
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
 		if (((Poly->PolyFlags&SetBits)!=0) || ((Poly->PolyFlags&~ClearBits)!=0))
 			{
@@ -482,9 +472,9 @@ void UEditorEngine::polyFindByFlags(UModel *Model, DWORD SetBits, DWORD ClearBit
 void UEditorEngine::polyFindByBrush( UModel* Model, ABrush* Actor, INT iBrushPoly, POLY_CALLBACK Callback )
 	{
 	guard(UEditorEngine::polyFindByBrush);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf &Poly = Model->Surfs->Element(i);
+		FBspSurf &Poly = Model->Surfs(i);
 		if (
 			(Poly.Actor == Actor) && 
 			((iBrushPoly == INDEX_NONE) || (Poly.iBrushPoly == iBrushPoly))
@@ -503,9 +493,9 @@ void UEditorEngine::polyFindByBrush( UModel* Model, ABrush* Actor, INT iBrushPol
 void UEditorEngine::polyResetSelection(UModel *Model)
 	{
 	guard(UEditorEngine::polyResetSelection);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		Poly->PolyFlags |= ~(PF_Selected | PF_Memorized);
 		Poly++;
 		};
@@ -519,44 +509,47 @@ void UEditorEngine::polySelectAll(UModel *Model)
 	unguard;
 	};
 
-void UEditorEngine::polySelectMatchingGroups(UModel *Model)
-	{
+void UEditorEngine::polySelectMatchingGroups( UModel* Model )
+{
 	guard(UEditorEngine::polySelectMatchingGroups);
-	appMemset( GFlags1, 0, sizeof(GFlags1) );
-	//
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	INT i;
+
+	appMemzero( GFlags1, sizeof(GFlags1) );
+	for( INT i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Surf = &Model->Surfs->Element(i);
-		if (Surf->PolyFlags&PF_Selected)
+		FBspSurf *Surf = &Model->Surfs(i);
+		if( Surf->PolyFlags&PF_Selected )
 		{
 			FPoly Poly; polyFindMaster(Model,i,Poly);
 			GFlags1[Poly.Actor->Group.GetIndex()]=1;
 		}
 	}
-	for (INT i=0; i<Model->Surfs->Num(); i++)
-		{
-		FBspSurf *Surf = &Model->Surfs->Element(i);
+	for( i=0; i<Model->Surfs.Num(); i++ )
+	{
+		FBspSurf *Surf = &Model->Surfs(i);
 		FPoly Poly; polyFindMaster(Model,i,Poly);
-		if ((GFlags1[Poly.Actor->Group.GetIndex()]) 
-			&& (!(Surf->PolyFlags & PF_Selected)))
+		if
+		(	(GFlags1[Poly.Actor->Group.GetIndex()]) 
+		&&	(!(Surf->PolyFlags & PF_Selected)) )
 			{
-			Model->Surfs->ModifyItem(i,0);
+			Model->ModifySurf( i, 0 );
 			Surf->PolyFlags |= PF_Selected;
 			};
-		};
+	}
 	unguard;
-	};
+}
 
 void UEditorEngine::polySelectMatchingItems(UModel *Model)
 {
 	guard(UEditorEngine::polySelectMatchingItems);
+	INT i;
 
-	appMemset(GFlags1,0,sizeof(GFlags1));
-	appMemset(GFlags2,0,sizeof(GFlags2));
+	appMemzero(GFlags1,sizeof(GFlags1));
+	appMemzero(GFlags2,sizeof(GFlags2));
 
-	for( INT i=0; i<Model->Surfs->Num(); i++ )
+	for( INT i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Surf = &Model->Surfs->Element(i);
+		FBspSurf *Surf = &Model->Surfs(i);
 		if( Surf->Actor )
 		{
 			if( Surf->PolyFlags & PF_Selected )
@@ -568,9 +561,9 @@ void UEditorEngine::polySelectMatchingItems(UModel *Model)
 			GFlags1[Poly.ItemName.GetIndex()]=1;
 		}
 	}
-	for( INT i=0; i<Model->Surfs->Num(); i++ )
+	for( i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Surf = &Model->Surfs->Element(i);
+		FBspSurf *Surf = &Model->Surfs(i);
 		if( Surf->Actor )
 		{
 			FPoly Poly; polyFindMaster(Model,i,Poly);
@@ -578,7 +571,7 @@ void UEditorEngine::polySelectMatchingItems(UModel *Model)
 				( GFlags2[Surf->Actor->Brush->GetIndex()]) &&
 				(!(Surf->PolyFlags & PF_Selected)))
 			{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Surf->PolyFlags |= PF_Selected;
 			}
 		}
@@ -609,17 +602,17 @@ int TagAdjacentsType(UModel *Model, EAdjacentsType AdjacentType)
 	int			Selected,Found;
 	//
 	Selected = 0;
-	appMemset( GFlags1, 0, sizeof(GFlags1) );
+	appMemzero( GFlags1, sizeof(GFlags1) );
 	//
 	// Find all points corresponding to selected vertices:
 	//
-	for (i=0; i<Model->Nodes->Num(); i++)
+	for (i=0; i<Model->Nodes.Num(); i++)
 		{
-		FBspNode &Node = Model->Nodes->Element(i);
-		FBspSurf &Poly = Model->Surfs->Element(Node.iSurf);
+		FBspNode &Node = Model->Nodes(i);
+		FBspSurf &Poly = Model->Surfs(Node.iSurf);
 		if (Poly.PolyFlags & PF_Selected)
 			{
-			VertPool = &Model->Verts->Element(Node.iVertPool);
+			VertPool = &Model->Verts(Node.iVertPool);
 			//
 			for (b=0; b<Node.NumVertices; b++) GFlags1[(VertPool++)->pVertex] = 1;
 			};
@@ -627,17 +620,17 @@ int TagAdjacentsType(UModel *Model, EAdjacentsType AdjacentType)
 	//
 	// Select all unselected nodes for which two or more vertices are selected:
 	//
-	for (i=0; i<Model->Nodes->Num(); i++)
+	for (i=0; i<Model->Nodes.Num(); i++)
 		{
-		FBspNode &Node = Model->Nodes->Element(i);
-		FBspSurf &Poly = Model->Surfs->Element(Node.iSurf);
+		FBspNode &Node = Model->Nodes(i);
+		FBspSurf &Poly = Model->Surfs(Node.iSurf);
 		if (!(Poly.PolyFlags & PF_Selected))
 			{
 			Found    = 0;
-			VertPool = &Model->Verts->Element(Node.iVertPool);
+			VertPool = &Model->Verts(Node.iVertPool);
 			//
-			Base   = &Model->Points->Element(Poly.pBase);
-			Normal = &Model->Vectors->Element(Poly.vNormal);
+			Base   = &Model->Points (Poly.pBase);
+			Normal = &Model->Vectors(Poly.vNormal);
 			//
 			for (b=0; b<Node.NumVertices; b++) Found += GFlags1[(VertPool++)->pVertex];
 			//
@@ -659,13 +652,13 @@ int TagAdjacentsType(UModel *Model, EAdjacentsType AdjacentType)
 				if (Abs(Normal->Z) < 0.10) Found = 0;
 				};
 			if (Found > 0)
-				{
-				Model->Surfs->ModifyItem(Node.iSurf,0);
+			{
+				Model->ModifySurf( Node.iSurf, 0 );
 				Poly.PolyFlags |= PF_Selected;
 				Selected++;
-				};
-			};
-		};
+			}
+		}
+	}
 	return Selected;
 	unguard;
 	};
@@ -676,21 +669,21 @@ void TagCoplanars(UModel *Model)
 	FBspSurf	*SelectedPoly,*Poly;
 	FVector		*SelectedBase,*SelectedNormal,*Base,*Normal;
 	//
-	appMemset(GFlags2,0,sizeof(GFlags2));
+	appMemzero(GFlags2,sizeof(GFlags2));
 	//
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		SelectedPoly = &Model->Surfs->Element(i);
+		SelectedPoly = &Model->Surfs(i);
 		if (SelectedPoly->PolyFlags & PF_Selected)
 			{
-			SelectedBase   = &Model->Points->Element(SelectedPoly->pBase);
-			SelectedNormal = &Model->Vectors->Element(SelectedPoly->vNormal);
+			SelectedBase   = &Model->Points (SelectedPoly->pBase);
+			SelectedNormal = &Model->Vectors(SelectedPoly->vNormal);
 			//
-			for (INT j=0; j<Model->Surfs->Num(); j++)
+			for (INT j=0; j<Model->Surfs.Num(); j++)
 				{
-				Poly = &Model->Surfs->Element(j);
-				Base   = &Model->Points->Element(Poly->pBase);
-				Normal = &Model->Vectors->Element(Poly->vNormal);
+				Poly = &Model->Surfs(j);
+				Base   = &Model->Points (Poly->pBase);
+				Normal = &Model->Vectors(Poly->vNormal);
 				//
 				if (FCoplanar(*Base,*Normal,*SelectedBase,*SelectedNormal) && (!(Poly->PolyFlags & PF_Selected)))
 					{
@@ -720,25 +713,26 @@ void UEditorEngine::polySelectCoplanars(UModel *Model)
 void UEditorEngine::polySelectMatchingBrush(UModel *Model)
 	{
 	guard(UEditorEngine::polySelectMatchingBrush);
+	INT i;
 	//
-	appMemset( GFlags1, 0, sizeof(GFlags1) );
+	appMemzero( GFlags1, sizeof(GFlags1) );
 	//
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if( Poly->Actor->Brush )
 			if( Poly->PolyFlags & PF_Selected )
 				GFlags1[Poly->Actor->Brush->GetIndex()]=1;
 		Poly++;
 		};
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if( Poly->Actor->Brush )
 			{
 			if ((GFlags1[Poly->Actor->Brush->GetIndex()])&&(!(Poly->PolyFlags&PF_Selected)))
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags |= PF_Selected;
 				};
 			};
@@ -751,21 +745,21 @@ void UEditorEngine::polySelectMatchingTexture(UModel *Model)
 	{
 	guard(UEditorEngine::polySelectMatchingTexture);
 	INT		i,Blank=0;
-	appMemset( GFlags1, 0, sizeof(GFlags1) );
+	appMemzero( GFlags1, sizeof(GFlags1) );
 	//
-	for (i=0; i<Model->Surfs->Num(); i++)
+	for (i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (Poly->Texture && (Poly->PolyFlags&PF_Selected)) GFlags1[Poly->Texture->GetIndex()]=1;
 		else if (!Poly->Texture) Blank=1;
 		Poly++;
 		};
-	for (i=0; i<Model->Surfs->Num(); i++)
+	for (i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (Poly->Texture && (GFlags1[Poly->Texture->GetIndex()]) && (!(Poly->PolyFlags&PF_Selected)))
 			{
-			Model->Surfs->ModifyItem(i,0);
+			Model->ModifySurf( i, 0 );
 			Poly->PolyFlags |= PF_Selected;
 			}
 		else if (Blank & !Poly->Texture) Poly->PolyFlags |= PF_Selected;
@@ -798,10 +792,10 @@ void UEditorEngine::polySelectAdjacentSlants(UModel *Model)
 void UEditorEngine::polySelectReverse(UModel *Model)
 	{
 	guard(UEditorEngine::polySelectReverse);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
-		Model->Surfs->ModifyItem(i,0);
+		FBspSurf *Poly = &Model->Surfs(i);
+		Model->ModifySurf( i, 0 );
 		Poly->PolyFlags ^= PF_Selected;
 		//
 		Poly++;
@@ -812,14 +806,14 @@ void UEditorEngine::polySelectReverse(UModel *Model)
 void UEditorEngine::polyMemorizeSet(UModel *Model)
 	{
 	guard(UEditorEngine::polyMemorizeSet);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (Poly->PolyFlags & PF_Selected) 
 			{
 			if (!(Poly->PolyFlags & PF_Memorized))
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags |= (PF_Memorized);
 				};
 			}
@@ -827,7 +821,7 @@ void UEditorEngine::polyMemorizeSet(UModel *Model)
 			{
 			if (Poly->PolyFlags & PF_Memorized)
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags &= (~PF_Memorized);
 				};
 			};
@@ -839,14 +833,14 @@ void UEditorEngine::polyMemorizeSet(UModel *Model)
 void UEditorEngine::polyRememberSet(UModel *Model)
 	{
 	guard(UEditorEngine::polyRememberSet);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (Poly->PolyFlags & PF_Memorized) 
 			{
 			if (!(Poly->PolyFlags & PF_Selected))
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags |= (PF_Selected);
 				};
 			}
@@ -854,7 +848,7 @@ void UEditorEngine::polyRememberSet(UModel *Model)
 			{
 			if (Poly->PolyFlags & PF_Selected)
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags &= (~PF_Selected);
 				};
 			};
@@ -868,9 +862,9 @@ void UEditorEngine::polyXorSet(UModel *Model)
 	int			Flag1,Flag2;
 	//
 	guard(UEditorEngine::polyXorSet);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		Flag1 = (Poly->PolyFlags & PF_Selected ) != 0;
 		Flag2 = (Poly->PolyFlags & PF_Memorized) != 0;
 		//
@@ -878,7 +872,7 @@ void UEditorEngine::polyXorSet(UModel *Model)
 			{
 			if (!(Poly->PolyFlags & PF_Selected))
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags |= PF_Selected;
 				};
 			}
@@ -886,7 +880,7 @@ void UEditorEngine::polyXorSet(UModel *Model)
 			{
 			if (Poly->PolyFlags & PF_Selected)
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags &= (~PF_Selected);
 				};
 			};
@@ -898,14 +892,14 @@ void UEditorEngine::polyXorSet(UModel *Model)
 void UEditorEngine::polyUnionSet(UModel *Model)
 	{
 	guard(UEditorEngine::polyUnionSet);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (!(Poly->PolyFlags & PF_Memorized))
 			{
 			if (Poly->PolyFlags | PF_Selected)
 				{
-				Model->Surfs->ModifyItem(i,0);
+				Model->ModifySurf( i, 0 );
 				Poly->PolyFlags &= (~PF_Selected);
 				};
 			};
@@ -917,9 +911,9 @@ void UEditorEngine::polyUnionSet(UModel *Model)
 void UEditorEngine::polyIntersectSet(UModel *Model)
 	{
 	guard(UEditorEngine::polyIntersectSet);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if ((Poly->PolyFlags & PF_Memorized) && !(Poly->PolyFlags & PF_Selected))
 			{
 			Poly->PolyFlags |= PF_Selected;
@@ -928,6 +922,44 @@ void UEditorEngine::polyIntersectSet(UModel *Model)
 		};
 	unguard;
 	};
+
+#if 1 //LEGEND
+void UEditorEngine::polySelectZone( UModel* Model )
+{
+	guard(UEditorEngine::polySelectZone);
+	INT i;
+
+	// identify the list of currently selected zones
+	TArray<INT> iZoneList;
+	for( INT i = 0; i < Model->Nodes.Num(); i++ )
+	{
+		FBspNode* Node = &Model->Nodes(i);
+		FBspSurf* Poly = &Model->Surfs( Node->iSurf );
+		if( Poly->PolyFlags & PF_Selected )
+		{
+			if( Node->iZone[1] != 0 )
+				iZoneList.AddUniqueItem( Node->iZone[1] ); //front zone
+			if( Node->iZone[0] != 0 )
+				iZoneList.AddUniqueItem( Node->iZone[0] ); //back zone
+		}
+	}
+
+	// select all polys that are match one of the zones identified above
+	for( i = 0; i < Model->Nodes.Num(); i++ )
+	{
+		FBspNode* Node = &Model->Nodes(i);
+		for( INT j = 0; j < iZoneList.Num(); j++ ) 
+		{
+			if( Node->iZone[1] == iZoneList(j) || Node->iZone[0] == iZoneList(j) )
+			{
+				FBspSurf* Poly = &Model->Surfs( Node->iSurf );
+				Poly->PolyFlags |= PF_Selected;
+			}
+		}
+	}
+	unguard;
+}
+#endif
 
 /*---------------------------------------------------------------------------------------
    Brush selection functions
@@ -1008,8 +1040,6 @@ void UEditorEngine::mapSelectFirst( ULevel *Level )
 	guard(UEditorEngine::mapSelectFirst);
 
 	MapSelect( Level, BrushSelectNoneFunc, 0 );
-
-	ABrush* Found=NULL;
 	for( FStaticBrushIterator It(Level); It; ++It )
 	{
 		if( *It != Level->Brush() )
@@ -1047,37 +1077,19 @@ void UEditorEngine::mapSelectLast( ULevel *Level )
    Other map brush functions
 ---------------------------------------------------------------------------------------*/
 
-void CopyBrushEdPolys( UModel *DestBrush, UModel *SourceBrush )
-{
-	guard(CopyBrushEdPolys);
-
-	// Save all old destination EdPolys for undo.
-	DestBrush->Polys->Modify();
-	DestBrush->Polys->ModifyAllItems();
-	DestBrush->Polys->Empty();
-	DestBrush->Polys->Add( SourceBrush->Polys->Num() );
-	appMemcpy
-	(
-		&DestBrush->Polys->Element(0),
-		&SourceBrush->Polys->Element(0),
-		SourceBrush->Polys->Num() * sizeof(FPoly)
-	);
-	unguard;
-}
-
 //
 // Put the first selected brush into the current Brush.
 //
 void UEditorEngine::mapBrushGet( ULevel* Level )
 {
 	guard(UEditorEngine::mapBrushGet);
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		ABrush* Actor = Cast<ABrush>(Level->Actors(i));
 		if( Actor && Actor!=Level->Brush() && Actor->bSelected )
 		{
 			Level->Brush()->Modify();
-			CopyBrushEdPolys( Level->Brush()->Brush, Actor->Brush );
+			Level->Brush()->Brush->Polys->Element = Actor->Brush->Polys->Element;
 			Level->Brush()->CopyPosRotScaleFrom( Actor );
 			break;
 		}
@@ -1086,18 +1098,18 @@ void UEditorEngine::mapBrushGet( ULevel* Level )
 }
 
 //
-// Replace all selected brushes with the current Brush->
+// Replace all selected brushes with the current Brush.
 //
 void UEditorEngine::mapBrushPut( ULevel* Level )
 {
 	guard(UEditorEngine::mapBrushPut);
-	for( INT i=0; i<Level->Num(); i++ )
+	for( INT i=0; i<Level->Actors.Num(); i++ )
 	{
 		ABrush* Actor = Cast<ABrush>(Level->Actors(i));
 		if( Actor && Actor!=Level->Brush() && Actor->bSelected )
 		{
 			Actor->Modify();
-			CopyBrushEdPolys( Actor->Brush, Level->Brush()->Brush );
+			Actor->Brush->Polys->Element = Level->Brush()->Brush->Polys->Element;
 			Actor->CopyPosRotScaleFrom( Level->Brush() );
 		}
 	}
@@ -1110,30 +1122,21 @@ void UEditorEngine::mapBrushPut( ULevel* Level )
 void SendTo( ULevel* Level, int bSendToFirst )
 {
 	guard(SendTo);
+	INT i;
 	FMemMark Mark(GMem);
 
-	// Setup.
-	Level->Modify();
-	Level->ModifyAllItems();
-	AActor** Lists[2];
-	int      Count[2];
-
 	// Partition.
-	for( int i=0; i<2; i++ )
-	{
-		Lists[i] = new(GMem,Level->Num())AActor*;
-		Count[i] = 0;
-		for( int j=2; j<Level->Num(); j++ )
-			if( Level->Actors(j) && (Level->Actors(j)->bSelected ^ bSendToFirst ^ i) )
-				Lists[i][Count[i]++] = Level->Actors(j);
-	}
+	TArray<AActor*> Lists[2];
+	for( INT i=2; i<Level->Actors.Num(); i++ )
+		if( Level->Actors(i) )
+			Lists[Level->Actors(i)->bSelected ^ bSendToFirst ^ 1].AddItem( Level->Actors(i) );
 
 	// Refill.
-	check(Level->Num()>=2);
-	Level->Remove(2,Level->Num()-2);
-	for( int i=0; i<2; i++ )
-		for( int j=0; j<Count[i]; j++ )
-			Level->AddItem( Lists[i][j] );
+	check(Level->Actors.Num()>=2);
+	Level->Actors.Remove(2,Level->Actors.Num()-2);
+	for( i=0; i<2; i++ )
+		for( INT j=0; j<Lists[i].Num(); j++ )
+			Level->Actors.AddItem( Lists[i](j) );
 
 	Mark.Pop();
 	unguard;
@@ -1142,7 +1145,7 @@ void SendTo( ULevel* Level, int bSendToFirst )
 //
 // Send all selected brushes in a level to the front of the hierarchy
 //
-void UEditorEngine::mapSendToFirst(ULevel *Level)
+void UEditorEngine::mapSendToFirst( ULevel* Level )
 {
 	guard(UEditorEngine::mapSendToFirst);
 	SendTo( Level, 0 );
@@ -1152,7 +1155,7 @@ void UEditorEngine::mapSendToFirst(ULevel *Level)
 //
 // Send all selected brushes in a level to the back of the hierarchy
 //
-void UEditorEngine::mapSendToLast(ULevel *Level)
+void UEditorEngine::mapSendToLast( ULevel* Level )
 {
 	guard(UEditorEngine::mapSendToLast);
 	SendTo( Level, 1 );
@@ -1172,12 +1175,13 @@ void UEditorEngine::mapSetBrush
 	guard(UEditorEngine::mapSetBrush);
 	for( FStaticBrushIterator It(Level); It; ++It )
 	{
-		UModel* Brush = It->Brush;
 		if( *It!=Level->Brush() && It->bSelected )
 		{
-			It->Modify();
 			if( PropertiesMask & MSB_PolyFlags )
+			{
+				It->Modify();
 				It->PolyFlags = (It->PolyFlags & ~ClearPolyFlags) | SetPolyFlags;
+			}
 		}
 	}
 	unguard;
@@ -1193,9 +1197,9 @@ void UEditorEngine::mapSetBrush
 void UEditorEngine::polyTexPan(UModel *Model,int PanU,int PanV,int Absolute)
 	{
 	guard(UEditorEngine::polyTexPan);
-	for (INT i=0; i<Model->Surfs->Num(); i++)
+	for (INT i=0; i<Model->Surfs.Num(); i++)
 		{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (Poly->PolyFlags & PF_Selected)
 			{
 			if (Absolute)
@@ -1222,13 +1226,13 @@ void UEditorEngine::polyTexScale( UModel* Model, FLOAT UU, FLOAT UV, FLOAT VU, F
 {
 	guard(UEditorEngine::polyTexScale);
 
-	for( INT i=0; i<Model->Surfs->Num(); i++ )
+	for( INT i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Poly = &Model->Surfs->Element(i);
+		FBspSurf *Poly = &Model->Surfs(i);
 		if (Poly->PolyFlags & PF_Selected)
 		{
-			FVector OriginalU = Model->Vectors->Element(Poly->vTextureU);
-			FVector OriginalV = Model->Vectors->Element(Poly->vTextureV);
+			FVector OriginalU = Model->Vectors(Poly->vTextureU);
+			FVector OriginalV = Model->Vectors(Poly->vTextureV);
 
 			if( Absolute )
 			{
@@ -1264,13 +1268,13 @@ void UEditorEngine::polyTexAlign( UModel *Model, ETexAlign TexAlignType, DWORD T
 	FModelCoords	Coords,Uncoords;
 	FLOAT			Orientation,k;
 
-	for( INT i=0; i<Model->Surfs->Num(); i++ )
+	for( INT i=0; i<Model->Surfs.Num(); i++ )
 	{
-		FBspSurf* Poly = &Model->Surfs->Element(i);
+		FBspSurf* Poly = &Model->Surfs(i);
 		if( Poly->PolyFlags & PF_Selected )
 		{
 			polyFindMaster( Model, i, EdPoly );
-			Normal = Model->Vectors->Element( Poly->vNormal );
+			Normal = Model->Vectors( Poly->vNormal );
 			switch( TexAlignType )
 			{
 				case TEXALIGN_Default:
@@ -1297,7 +1301,7 @@ void UEditorEngine::polyTexAlign( UModel *Model, ETexAlign TexAlignType, DWORD T
 					if( Abs(Normal.Z) > 0.05 )
 					{
 						// Shouldn't change base point, just base U,V.
-						Base           	= Model->Points->Element( Poly->pBase );
+						Base           	= Model->Points( Poly->pBase );
 						Base       		= FVector(0,0,(Base | Normal) / Normal.Z);
 			      		Poly->pBase 	= bspAddPoint( Model, &Base, 1 );
 
@@ -1341,9 +1345,9 @@ void UEditorEngine::polyTexAlign( UModel *Model, ETexAlign TexAlignType, DWORD T
 					}
 					break;
 				case TEXALIGN_WallPan:
-					Base = Model->Points ->Element(Poly->pBase);
-					U    = Model->Vectors->Element(Poly->vTextureU);
-					V    = Model->Vectors->Element(Poly->vTextureV);
+					Base = Model->Points (Poly->pBase);
+					U    = Model->Vectors(Poly->vTextureU);
+					V    = Model->Vectors(Poly->vTextureV);
 					if( Abs(Normal.Z)<0.95 && Abs(V.Z)>0.05 )
 					{
 						k     = -Base.Z/V.Z;
@@ -1363,15 +1367,15 @@ void UEditorEngine::polyTexAlign( UModel *Model, ETexAlign TexAlignType, DWORD T
 		}
 		Poly++;
 	}
-	unguardf(( "(Type=%i,Texels=%i)", TexAlignType, Texels ));
+	unguardf(( TEXT("(Type=%i,Texels=%i)"), TexAlignType, Texels ));
 }
 
 /*---------------------------------------------------------------------------------------
    Map geometry link topic handler
 ---------------------------------------------------------------------------------------*/
 
-AUTOREGISTER_TOPIC("Map",MapTopicHandler);
-void MapTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
+AUTOREGISTER_TOPIC(TEXT("Map"),MapTopicHandler);
+void MapTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(MapTopicHandler::Get);
 
@@ -1391,27 +1395,27 @@ void MapTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
 		else if (It->CsgOper == CSG_Subtract)	NumSubtract++;
 		else									NumSpecial++;
 
-		NumPolys += BrushEdPolys->Num();
+		NumPolys += BrushEdPolys->Element.Num();
 	}
 
-	if     ( appStricmp(Item,"Brushes"      )==0 ) Out.Logf("%i",NumBrushes-1);
-	else if( appStricmp(Item,"Add"          )==0 ) Out.Logf("%i",NumAdd);
-	else if( appStricmp(Item,"Subtract"     )==0 ) Out.Logf("%i",NumSubtract);
-	else if( appStricmp(Item,"Special"      )==0 ) Out.Logf("%i",NumSpecial);
-	else if( appStricmp(Item,"AvgPolys"     )==0 ) Out.Logf("%i",NumPolys/Max(1,NumBrushes-1));
-	else if( appStricmp(Item,"TotalPolys"   )==0 ) Out.Logf("%i",NumPolys);
-	else if( appStricmp(Item,"Points"		)==0 ) Out.Logf("%i",Level->Model->Points->Num());
-	else if( appStricmp(Item,"Vectors"		)==0 ) Out.Logf("%i",Level->Model->Vectors->Num());
-	else if( appStricmp(Item,"Sides"		)==0 ) Out.Logf("%i",Level->Model->Verts->NumSharedSides);
-	else if( appStricmp(Item,"Zones"		)==0 ) Out.Logf("%i",Level->Model->Nodes->NumZones-1);
-	else if( appStricmp(Item,"Bounds"		)==0 ) Out.Logf("%i",Level->Model->Bounds.Num());
-	else if( appStricmp(Item,"DuplicateBrush")==0 )
+	if     ( appStricmp(Item,TEXT("Brushes"       ))==0 ) Ar.Logf(TEXT("%i"),NumBrushes-1);
+	else if( appStricmp(Item,TEXT("Add"           ))==0 ) Ar.Logf(TEXT("%i"),NumAdd);
+	else if( appStricmp(Item,TEXT("Subtract"      ))==0 ) Ar.Logf(TEXT("%i"),NumSubtract);
+	else if( appStricmp(Item,TEXT("Special"       ))==0 ) Ar.Logf(TEXT("%i"),NumSpecial);
+	else if( appStricmp(Item,TEXT("AvgPolys"      ))==0 ) Ar.Logf(TEXT("%i"),NumPolys/Max(1,NumBrushes-1));
+	else if( appStricmp(Item,TEXT("TotalPolys"    ))==0 ) Ar.Logf(TEXT("%i"),NumPolys);
+	else if( appStricmp(Item,TEXT("Points"		  ))==0 ) Ar.Logf(TEXT("%i"),Level->Model->Points.Num());
+	else if( appStricmp(Item,TEXT("Vectors"		  ))==0 ) Ar.Logf(TEXT("%i"),Level->Model->Vectors.Num());
+	else if( appStricmp(Item,TEXT("Sides"		  ))==0 ) Ar.Logf(TEXT("%i"),Level->Model->NumSharedSides);
+	else if( appStricmp(Item,TEXT("Zones"		  ))==0 ) Ar.Logf(TEXT("%i"),Level->Model->NumZones-1);
+	else if( appStricmp(Item,TEXT("Bounds"		  ))==0 ) Ar.Logf(TEXT("%i"),Level->Model->Bounds.Num());
+	else if( appStricmp(Item,TEXT("DuplicateBrush"))==0 )
 	{
 		// Duplicate brush.
-		for( int i=0; i<Level->Num(); i++ )
+		for( INT i=0; i<Level->Actors.Num(); i++ )
 			if
 			(	Level->Actors(i)
-			&&	Level->Actors(i)->IsA(ABrush::StaticClass)
+			&&	Cast<ABrush>(Level->Actors(i))
 			&&	Level->Actors(i)->bSelected )
 			{
 				ABrush* Actor    = (ABrush*)Level->Actors(i);
@@ -1421,19 +1425,19 @@ void MapTopicHandler::Get( ULevel *Level, const char *Item, FOutputDevice &Out )
 				GEditor->csgCopyBrush( Actor, Level->Brush(), 0, 0, 1 );
 				break;
 			}
-		debugf( NAME_Log, "Duplicated brush" );
+		debugf( NAME_Log, TEXT("Duplicated brush") );
 	}
 	unguard;
 }
-void MapTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void MapTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {}
 
 /*---------------------------------------------------------------------------------------
    Polys link topic handler
 ---------------------------------------------------------------------------------------*/
 
-AUTOREGISTER_TOPIC("Polys",PolysTopicHandler);
-void PolysTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
+AUTOREGISTER_TOPIC(TEXT("Polys"),PolysTopicHandler);
+void PolysTopicHandler::Get( ULevel* Level, const TCHAR* Item, FOutputDevice& Ar )
 {
 	guard(PolysTopicHandler::Get);
 	DWORD		OnFlags,OffFlags;
@@ -1441,9 +1445,9 @@ void PolysTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 	int n=0, StaticLights=0, Meshels=0, MeshU=0, MeshV=0;
 	OffFlags = (DWORD)~0;
 	OnFlags  = (DWORD)~0;
-	for( INT i=0; i<Level->Model->Surfs->Num(); i++ )
+	for( INT i=0; i<Level->Model->Surfs.Num(); i++ )
 	{
-		FBspSurf *Poly = &Level->Model->Surfs->Element(i);
+		FBspSurf *Poly = &Level->Model->Surfs(i);
 		if( Poly->PolyFlags&PF_Selected )
 		{
 			OnFlags  &=  Poly->PolyFlags;
@@ -1461,17 +1465,21 @@ void PolysTopicHandler::Get(ULevel *Level, const char *Item, FOutputDevice &Out)
 			}
 		}
 	}
-	if      (!appStricmp(Item,"NumSelected"))			Out.Logf("%i",n);
-	else if (!appStricmp(Item,"StaticLights"))			Out.Logf("%i",StaticLights);
-	else if (!appStricmp(Item,"Meshels"))				Out.Logf("%i",Meshels);
-	else if (!appStricmp(Item,"SelectedSetFlags"))		Out.Logf("%u",OnFlags  & ~PF_NoEdit);
-	else if (!appStricmp(Item,"SelectedClearFlags"))	Out.Logf("%u",OffFlags & ~PF_NoEdit);
-	else if (!appStricmp(Item,"MeshSize") && n==1)		Out.Logf("%ix%i",MeshU,MeshV);
+	if      (!appStricmp(Item,TEXT("NumSelected")))				Ar.Logf(TEXT("%i"),n);
+	else if (!appStricmp(Item,TEXT("StaticLights")))			Ar.Logf(TEXT("%i"),StaticLights);
+	else if (!appStricmp(Item,TEXT("Meshels")))					Ar.Logf(TEXT("%i"),Meshels);
+	else if (!appStricmp(Item,TEXT("SelectedSetFlags")))		Ar.Logf(TEXT("%u"),OnFlags  & ~PF_NoEdit);
+	else if (!appStricmp(Item,TEXT("SelectedClearFlags")))		Ar.Logf(TEXT("%u"),OffFlags & ~PF_NoEdit);
+	else if (!appStricmp(Item,TEXT("MeshSize")) && n==1)		Ar.Logf(TEXT("%ix%i"),MeshU,MeshV);
 
 	unguard;
 }
-void PolysTopicHandler::Set(ULevel *Level, const char *Item, const char *Data)
+void PolysTopicHandler::Set( ULevel* Level, const TCHAR* Item, const TCHAR* Data )
 {
 	guard(PolysTopicHandler::Set);
 	unguard;
 }
+
+/*-----------------------------------------------------------------------------
+	The End.
+-----------------------------------------------------------------------------*/

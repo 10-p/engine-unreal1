@@ -1,6 +1,6 @@
 /*=============================================================================
 	UnLight.cpp: Unreal global lighting subsystem implementation.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 Description:
 	Computes all point lighting information and builds surface light meshes 
@@ -117,6 +117,68 @@ static INT SavedESP,SavedEBP;
 	Subsystem definition
 ------------------------------------------------------------------------------------*/
 
+// Function pointer types.
+typedef void (*LIGHT_SPATIAL_FUNC)( FTextureInfo& Tex, class FLightInfo* Info, BYTE* Src, BYTE* Dest );
+
+// Information about one special lighting effect.
+struct FLocalEffectEntry
+{
+	LIGHT_SPATIAL_FUNC	SpatialFxFunc;		// Function to perform spatial lighting
+	INT					IsSpatialDynamic;	// Indicates whether light spatiality changes over time.
+	INT					IsMergeDynamic;		// Indicates whether merge function changes over time.
+};
+
+// Light classification.
+enum ELightKind
+{
+	ALO_StaticLight		= 0,	// Actor is a non-moving, non-changing lightsource
+	ALO_DynamicLight	= 1,	// Actor is a non-moving, changing lightsource
+	ALO_MovingLight		= 2,	// Actor is a moving, changing lightsource
+	ALO_NotLight		= 3,	// Not a surface light (probably volumetric only).
+};
+
+// Information about a lightsource.
+class FLightInfo
+{
+public:
+	// For all lights.
+	AActor*		Actor;					// All actor drawing info.
+	ELightKind	Opt;					// Light type.
+	FVector		Location;				// Transformed screenspace location of light.
+	FLOAT		Radius;					// Maximum effective radius.
+	FLOAT		RRadius;				// 1.0 / Radius.
+	FLOAT		RRadiusMult;			// 16383.0 / (Radius * Radius).
+	FLOAT		Brightness;				// Center brightness at this instance, 1.0=max, 0.0=none.
+	FLOAT		Diffuse;				// BaseNormalDelta * RRadius.
+	BYTE*		IlluminationMap;		// Temporary illumination map pointer.
+	BYTE*		ShadowBits;				// Temporary shadow map.
+	UBOOL		IsVolumetric;			// Whether it's volumetric.
+
+	// Clipping region.
+	INT MinU, MaxU, MinV, MaxV;
+
+	// For volumetric lights.
+	FLOAT		VolRadius;				// Volumetric radius.
+	FLOAT		VolRadiusSquared;		// VolRadius*VolRadius.
+	FLOAT		VolBrightness;			// Volumetric lighting brightness.
+	FLOAT		LocationSizeSquared;	// Location.SizeSqurated().
+	FLOAT		RVolRadius;				// 1/Volumetric radius.
+	FLOAT		RVolRadiusSquared;		// 1/VolRadius*VolRadius.
+	UBOOL       VolInside;               // Viewpoint is inside the sphere.
+
+	// Information about the lighting effect.
+	FLocalEffectEntry Effect;
+
+	// Coloring.
+	FPlane		FloatColor;				// Incident lighting color.
+	FPlane		VolumetricColor;		// Volumetric lighting color.
+	FColor*		Palette;				// Brightness scaler.
+	FColor*     VolPalette;             // Volumetric color scaler.
+	
+	// Functions.
+	void ComputeFromActor( FTextureInfo* Map, FSceneNode* Frame );
+};
+
 //
 // Lighting manager definition.
 //
@@ -127,75 +189,15 @@ public:
 	void Init();
 	void Exit();
 	DWORD SetupForActor( FSceneNode* Frame, AActor* Actor, FVolActorLink* LeafLights, FActorLink* Volumetrics );
-	void SetupForSurf( FSceneNode* Frame, FCoords& FacetCoords, FBspDrawList* Draw, FTextureInfo*& LightMap, FTextureInfo*& FogMap, FTextureInfo* BumpMap, UBOOL Merged );
+	void SetupForSurf( FSceneNode* Frame, FCoords& FacetCoords, FBspDrawList* Draw, FTextureInfo*& LightMap, FTextureInfo*& FogMap, UBOOL Merged );
 	void FinishSurf();
 	void FinishActor();
 	FPlane Light( FTransSample& Point, DWORD PolyFlags );
 	FPlane Fog( FTransSample& Point, DWORD PolyFlags );
 
-	// Constants.
-	class FLightInfo;
+	// Constants and types.
 	enum {MAX_LIGHTS=256};
-
-	// Function pointer types.
-	typedef void (*LIGHT_SPATIAL_FUNC)( FTextureInfo& Tex, FLightInfo* Info, BYTE* Src, BYTE* Dest );
 	typedef DWORD FILTER_TAB[4];
-
-	// Information about one special lighting effect.
-	struct FLocalEffectEntry
-	{
-		LIGHT_SPATIAL_FUNC	SpatialFxFunc;		// Function to perform spatial lighting
-		INT					IsSpatialDynamic;	// Indicates whether light spatiality changes over time.
-		INT					IsMergeDynamic;		// Indicates whether merge function changes over time.
-	};
-	enum ELightKind
-	{
-		ALO_StaticLight		= 0,	// Actor is a non-moving, non-changing lightsource
-		ALO_DynamicLight	= 1,	// Actor is a non-moving, changing lightsource
-		ALO_MovingLight		= 2,	// Actor is a moving, changing lightsource
-		ALO_NotLight		= 3,	// Not a surface light (probably volumetric only).
-	};
-
-	// Information about a lightsource.
-	class FLightInfo
-	{
-	public:
-		// For all lights.
-		AActor*		Actor;					// All actor drawing info.
-		ELightKind	Opt;					// Light type.
-		FVector		Location;				// Transformed screenspace location of light.
-		FLOAT		Radius;					// Maximum effective radius.
-		FLOAT		RRadius;				// 1.0 / Radius.
-		FLOAT		RRadiusMult;			// 16383.0 / (Radius * Radius).
-		FLOAT		Brightness;				// Center brightness at this instance, 1.0=max, 0.0=none.
-		FLOAT		Diffuse;				// BaseNormalDelta * RRadius.
-		BYTE*		IlluminationMap;		// Temporary illumination map pointer.
-		BYTE*		ShadowBits;				// Temporary shadow map.
-		UBOOL		IsVolumetric;			// Whether it's volumetric.
-
-		// Clipping region.
-		INT MinU, MaxU, MinV, MaxV;
-
-		// For volumetric lights.
-		FLOAT		VolRadius;				// Volumetric radius.
-		FLOAT		VolRadiusSquared;		// VolRadius*VolRadius.
-		FLOAT		VolBrightness;			// Volumetric lighting brightness.
-		FLOAT		LocationSizeSquared;	// Location.SizeSqurated().
-		FLOAT		RVolRadius;				// 1/Volumetric radius.
-		FLOAT		RVolRadiusSquared;		// 1/VolRadius*VolRadius.
-		UBOOL       VolInside;               // Viewpoint is inside the sphere.
-
-		// Information about the lighting effect.
-		FLocalEffectEntry Effect;
-
-		// Coloring.
-		FPlane		FloatColor;				// Incident lighting color.
-		FPlane		VolumetricColor;		// Volumetric lighting color.
-		FColor*		Palette;				// Brightness scaler.
-		FColor*     VolPalette;             // Volumetric color scaler.
-		// Functions.
-		void ComputeFromActor( FTextureInfo& Map, FSceneNode* Frame, UBOOL Surface );
-	};
 
 	// Spatial lighting functions.
 	static void spatial_None		( FTextureInfo& Tex, FLightInfo* Info, BYTE* Src, BYTE* Dest );
@@ -229,9 +231,9 @@ public:
 	static INT				StaticLights, DynamicLights, MovingLights, StaticLightingChanged;
 	static FTextureInfo		LightMap, FogMap;
 	static FMipmap			LightMip, FogMip;
-	static FLightInfo*		LastLight;
+	static FLightInfo*		LastLight, **LastVtric;
 	static FLightInfo*const FinalLight;
-	static FLightInfo		FirstLight[MAX_LIGHTS];
+	static FLightInfo		FirstLight[MAX_LIGHTS], *FirstVtric[MAX_LIGHTS];
 	static ALevelInfo*		LevelInfo;
 	static AZoneInfo*		Zone;
 	static FPlane			AmbientVector;
@@ -240,14 +242,31 @@ public:
 	static FLOAT			BackdropBrightness;
 	static FLOAT            LightSqrt[4096];
 	static FILTER_TAB		FilterTab[128];
-	static BYTE				ByteMuck[0x4000];
+	static BYTE				ByteFog[0x4000];
 	static AActor*			Actor;
 	static const FLocalEffectEntry Effects[LE_MAX];
 
-	// Memory cache info.
-	enum {MAX_UNLOCKED_ITEMS=256};
+	// Memory cache info. The cache items locked while lighting one surface, unlocked by FinishSurf. A surface
+	// can push more than one item per light (a colour palette in the fog pass and again in the dynamic pass,
+	// plus a shadow or illumination map), so the array is a multiple of MAX_LIGHTS.
+	enum {MAX_UNLOCKED_ITEMS=MAX_LIGHTS*4};
 	static FCacheItem* ItemsToUnlock[MAX_UNLOCKED_ITEMS];
 	static FCacheItem** TopItemToUnlock;
+	static FCacheItem* UnlockOverflow;
+	static FCacheItem** LastUnlock;
+
+	// Every push goes through here, and the GCache.Create that may follow it fills the same slot
+	// (LastPushed). A full array hands out UnlockOverflow instead of writing past the end (the item then
+	// stays locked: a bounded leak).
+	static FCacheItem*& PushUnlock()
+	{
+		LastUnlock = TopItemToUnlock < &ItemsToUnlock[MAX_UNLOCKED_ITEMS] ? TopItemToUnlock++ : &UnlockOverflow;
+		return *LastUnlock;
+	}
+	static FCacheItem*& LastPushed()
+	{
+		return *LastUnlock;
+	}
 };
 
 FCoords*						FLightManager::MapCoords;
@@ -269,23 +288,27 @@ FTextureInfo					FLightManager::LightMap;
 FTextureInfo					FLightManager::FogMap;
 FMipmap							FLightManager::LightMip;
 FMipmap							FLightManager::FogMip;
-FLightManager::FLightInfo*		FLightManager::LastLight;
-FLightManager::FLightInfo*const	FLightManager::FinalLight = &FirstLight[MAX_LIGHTS];
-FLightManager::FLightInfo		FLightManager::FirstLight[MAX_LIGHTS];
+FLightInfo*						FLightManager::LastLight;
+FLightInfo**					FLightManager::LastVtric;
+FLightInfo*const				FLightManager::FinalLight = &FirstLight[MAX_LIGHTS];
+FLightInfo						FLightManager::FirstLight[MAX_LIGHTS];
+FLightInfo*						FLightManager::FirstVtric[MAX_LIGHTS];
 FLightManager::FILTER_TAB		FLightManager::FilterTab[128];
 ALevelInfo*						FLightManager::LevelInfo;
 AZoneInfo*						FLightManager::Zone;
 FPlane							FLightManager::AmbientVector;
 FLOAT							FLightManager::Diffuse;
-BYTE							FLightManager::ByteMuck[0x4000];
+BYTE							FLightManager::ByteFog[0x4000];
 AActor*							FLightManager::Actor;
 INT								FLightManager::TemporaryTablesBuilt;
 FLOAT							FLightManager::BackdropBrightness;
 FLOAT							FLightManager::LightSqrt[4096];
 FCacheItem*						FLightManager::ItemsToUnlock[MAX_UNLOCKED_ITEMS];
 FCacheItem**					FLightManager::TopItemToUnlock;
+FCacheItem*						FLightManager::UnlockOverflow;
+FCacheItem**					FLightManager::LastUnlock = &FLightManager::UnlockOverflow;
 
-const FLightManager::FLocalEffectEntry FLightManager::Effects[LE_MAX] =
+const FLocalEffectEntry FLightManager::Effects[LE_MAX] =
 {
 // LE_ tag			Spatial func			SpacDyn MergeDyn
 // ----------------	-----------------------	------- --------
@@ -323,8 +346,7 @@ static void SetupTable( FLOAT* ManTbl, FLOAT* ExpTbl, FLOAT Power )
 	union {FLOAT F; DWORD D;} Temp;
 
 	Temp.F = 1.0;
-	DWORD i;
-	for( i=0; i<(1<<APPROX_EXP_BITS); i++ )
+	for( DWORD i=0; i<(1<<APPROX_EXP_BITS); i++ )
 	{
 		Temp.D = (Temp.D & 0x007fffff ) + (i << (32-APPROX_EXP_BITS));
 		ExpTbl[ i ] = appPow( Abs(Temp.F), Power );
@@ -334,6 +356,7 @@ static void SetupTable( FLOAT* ManTbl, FLOAT* ExpTbl, FLOAT Power )
 	}
 
 	Temp.F = 1.0;
+	INT i;
 	for( i=0; i<(1<<APPROX_MAN_BITS); i++ )
 	{
 		Temp.D = (Temp.D & 0xff800000 ) + (i << (32-APPROX_EXP_BITS-APPROX_MAN_BITS));
@@ -350,12 +373,13 @@ static void SetupTable( FLOAT* ManTbl, FLOAT* ExpTbl, FLOAT Power )
 void FLightManager::Init()
 {
 	guard(FLightManager::Init);
+	appMemset( &LightMap, 0, sizeof(LightMap) );
+	appMemset( &FogMap,   0, sizeof(FogMap  ) );
 
 	// Mutual occlusion blending.
-	INT i;
-	for( i=0; i<128; i++ )
-		for( int j=0; j<128; j++ )
-			ByteMuck[i*128+j] = i + j - (i*j/127); 
+	for( INT i=0; i<128; i++ )
+		for( INT j=0; j<128; j++ )
+			ByteFog[i*128+j] = (127-i)*j/127;
 
 	// Filtering table.
 	INT FilterWeight[8][8] = 
@@ -383,9 +407,9 @@ void FLightManager::Init()
 	}
 	SetupTable(DivSqrtManTbl,DivSqrtExpTbl,-0.5);
 	SetupTable(DivManTbl,    DivExpTbl,    -1.0);
-
 	
 	// Init square roots.
+	INT i;
 	for( i=0; i<ARRAY_COUNT(LightSqrt); i++ )
 	{
 		FLOAT S = appSqrt((FLOAT)(i+1) * (1.0/ARRAY_COUNT(LightSqrt)));
@@ -399,7 +423,7 @@ void FLightManager::Init()
 	}
 
 	// Generate filter lookup table
-	int FilterSum=0;
+	INT FilterSum=0;
 	for( i=0; i<8; i++ )
 		for( int j=0; j<8; j++ )
 			FilterSum += FilterWeight[i][j];
@@ -432,7 +456,7 @@ void FLightManager::Init()
 	TopItemToUnlock = &ItemsToUnlock[0];
 
 	// Success.
-	debugf( NAME_Init, "Lighting subsystem initialized" );
+	debugf( NAME_Init, TEXT("Lighting subsystem initialized") );
 	unguard;
 }
 
@@ -443,7 +467,7 @@ void FLightManager::Exit()
 {
 	guard(FLightManager::Exit);
 
-	debugf( NAME_Exit, "Lighting subsystem shut down" );
+	debugf( NAME_Exit, TEXT("Lighting subsystem shut down") );
 	unguard;
 }
 
@@ -454,16 +478,10 @@ void FLightManager::Exit()
 //
 // Generate the shadow map for one lightsource that applies to a Bsp surface.
 //
-// Input: 1-bit-deep occlusion bitmask.
-//
-// Output: Floating point representation of the fraction of occlusion
-// between each point and the lightsource, and range from 0.0 (fully occluded) to
-// 1.0 (fully unoccluded).  These values refer only to occlusion and say nothing
-// about resultant lighting (brightness, incidence, etc) which IlluminationMapGen handles.
-//
 void FLightManager::ShadowMapGen( FTextureInfo& Tex, BYTE* SrcBits, BYTE* Dest1 )
 {
 	guardSlow(FLightManager::ShadowMapGen);
+	checkSlow(((INT)Dest1 & 3)==0);
 
 	// If no source, fill it.
 	if( !SrcBits )
@@ -471,11 +489,10 @@ void FLightManager::ShadowMapGen( FTextureInfo& Tex, BYTE* SrcBits, BYTE* Dest1 
 		appMemset( Dest1, 127, ShadowMaskSpace*8 );
 		return;
 	}
-	debug(((UPTRINT)Dest1 & 3)==0);
 
 	// Generate smooth shadow map by convolving the shadow bitmask with a smoothing filter.
 	INT Size4 = (ShadowMaskU*8)/4;
-	appMemset( Dest1, 0, ShadowMaskSpace*8 );
+	appMemzero( Dest1, ShadowMaskSpace*8 );
 	DWORD* Dests[3] = { (DWORD*)Dest1, (DWORD*)Dest1, (DWORD*)Dest1 + Size4 };
 	for( INT V=0; V<Tex.VClamp; V++ )
 	{
@@ -492,7 +509,6 @@ void FLightManager::ShadowMapGen( FTextureInfo& Tex, BYTE* SrcBits, BYTE* Dest1 
 			D = D >> 8;
 			D += (U<ShadowMaskU-1) ? (((DWORD)*Src++) << (8+2)) : (D&0x200) ? 0xC00 : 0;
 
-
 			FILTER_TAB& Tab1 = FilterTab[D & 0x7f];
 			*Dests[0]++     += Tab1[0];
 			*Dests[1]++     += Tab1[1];
@@ -507,14 +523,6 @@ void FLightManager::ShadowMapGen( FTextureInfo& Tex, BYTE* SrcBits, BYTE* Dest1 
 		if( V == 0            ) Dests[0] -= Size4;
 		if( V == Tex.VClamp-2 ) Dests[2] -= Size4;
 	}
-#if !__INTEL_BYTE_ORDER__
-	Size4 = (ShadowMaskSpace*8)/4;
-	DWORD* DestDW = (DWORD*)Dest1;
-	for( INT i=0; i<Size4; i++ )
-	{
-		DestDW[i] = LittleEndian( DestDW[i] );
-	}
-#endif
 	unguardSlow;
 }
 
@@ -525,7 +533,7 @@ void FLightManager::ShadowMapGen( FTextureInfo& Tex, BYTE* SrcBits, BYTE* Dest1 
 FPlane FLightManager::Light( FTransSample& Vert, DWORD PolyFlags )
 {
 	guard(FLightManager::Light);
-	STAT(uclock(GStat.MeshLightTime));
+	STAT(clock(GStat.MeshLightTime));
 
 	FPlane Color(0,0,0,0);
 	if( !(PolyFlags & PF_Unlit) )
@@ -542,12 +550,12 @@ FPlane FLightManager::Light( FTransSample& Vert, DWORD PolyFlags )
 				FLOAT   LightSquared = LightVector.SizeSquared();
 				FLOAT   LightSize    = SqrtApprox( LightSquared );
 				FLOAT   G            = Square(1.0 + (LightVector | Vert.Normal) / LightSize) - 1.5;
-				if ( G < 0.0)
+				if( G < 0.0)
 					G = 0.0;
 
 				// Specular lighting.
 				FLOAT Specular = (Light->Location.MirrorByPlane(Vert.Normal) | Vert.Point) - PointSquared;
-				if ( Specular > 0.0 )
+				if( Specular > 0.0 )
 					G += 6.0 * Square(Specular)/(LightSquared*PointSquared);
 
 				// Radial falloff.
@@ -562,121 +570,47 @@ FPlane FLightManager::Light( FTransSample& Vert, DWORD PolyFlags )
 	else Color = FPlane(0.5,0.5,0.5,0);
 
 	// Add ambient light.
-	Color.R = Min( Diffuse * Color.R + AmbientVector.R, 1.f );
-	Color.G = Min( Diffuse * Color.G + AmbientVector.G, 1.f );
-	Color.B = Min( Diffuse * Color.B + AmbientVector.B, 1.f );
+	FLOAT D = Diffuse * 1.4;
+	Color.X = Min( D * Color.X + AmbientVector.X, 1.f );
+	Color.Y = Min( D * Color.Y + AmbientVector.Y, 1.f );
+	Color.Z = Min( D * Color.Z + AmbientVector.Z, 1.f );
 
 	// Editor highlighting.
 	if( (PolyFlags & PF_Selected) && GIsEditor )
 		Color = Color*0.5 + FVector(0.5,0.5,0.5);
 
-	STAT(uunclock(GStat.MeshLightTime));
+	STAT(unclock(GStat.MeshLightTime));
 	return Color;
 	unguard;
 }
+#pragma warning (default:4799)
 
-
-
-/*
-
-FPlane FLightManager::Fog( FTransSample& Vert, DWORD PolyFlags )
+FPlane FLightManager::Fog(FTransSample& Vert, DWORD PolyFlags )
 {
 	guard(FLightManager::Fog);
 	if( PolyFlags & PF_RenderFog )
 	{
-		STAT(uclock(GStat.MeshLightTime));
+		STAT(clock(GStat.MeshLightTime));
 		FPlane Fog(0,0,0,0);
-		for( FLightInfo* LightInfo=FirstLight; LightInfo<LastLight; LightInfo++ )
+		for( FLightInfo** Ptr=FirstVtric; Ptr<LastVtric; Ptr++ )
 		{
-			if( LightInfo->IsVolumetric )
+			FLightInfo* LightInfo = *Ptr;
+			FLOAT VolumeValue = 2.0f * Volumetric( LightInfo, Vert.Point);
+			if( *(DWORD*)&VolumeValue )
 			{
-				FVector LocalFog = LightInfo->FloatColor * Volumetric( LightInfo, Vert.Point )/256.0;
-				Fog = Fog + LocalFog - Fog*LocalFog;
+				FLOAT A = MinPositiveFloat( LightInfo->VolumetricColor.W * VolumeValue, 1.0 );
+				Fog.X   = MinPositiveFloat( LightInfo->VolumetricColor.X * VolumeValue + Fog.X*(1-A), 1.0f );
+				Fog.Y   = MinPositiveFloat( LightInfo->VolumetricColor.Y * VolumeValue + Fog.Y*(1-A), 1.0f );
+				Fog.Z   = MinPositiveFloat( LightInfo->VolumetricColor.Z * VolumeValue + Fog.Z*(1-A), 1.0f );
+				Fog.W   = MinPositiveFloat( A + Fog.W, 1.0f );
 			}
-		}
-		STAT(uunclock(GStat.MeshLightTime));
-		return Fog*(FVector(2,2,2)-Fog);
-	}
-	else return FPlane(0,0,0,0);
-	unguard;
-}
-*/
-
-
-inline FPlane FLightManager::Fog(FTransSample& Vert, DWORD PolyFlags )
-{
-	guard(FLightManager::Fog);
-	if( PolyFlags & PF_RenderFog )
-	{
-		STAT(uclock(GStat.MeshLightTime));
-		FPlane Fog(0,0,0,0);
-
-		// First fog light is copied, all next lights are merged.
-		// Look for the first volumetric light.
-
-		// Todo: zero/bailout test probably also useful here. Try higher level
-		// optims (bounding spheres etc) first !
-
-		FLightInfo* LightInfo;
-		for( LightInfo=FirstLight; LightInfo<LastLight; LightInfo++ )
-		{
-			if( LightInfo->IsVolumetric ) 
-			{
-				FPlane LocalFog;
-				FLOAT VolumeValue = 2.0f * Volumetric( LightInfo, Vert.Point);
-				LocalFog.R = LightInfo->VolumetricColor.R * VolumeValue;
-				LocalFog.G = LightInfo->VolumetricColor.G * VolumeValue;
-				LocalFog.B = LightInfo->VolumetricColor.B * VolumeValue;
-				LocalFog.A = LightInfo->VolumetricColor.A * VolumeValue;
-
-				Fog.R = MinPositiveFloat( LocalFog.R, 1.0f );
-				Fog.G = MinPositiveFloat( LocalFog.G, 1.0f );
-				Fog.B = MinPositiveFloat( LocalFog.B, 1.0f );				
-				Fog.A = MinPositiveFloat( LocalFog.A, 1.0f );
-				break; 
-			}		
-		}
-
-		// Continue merging.
-		// Really should be sorted & Z order dependent !
-		while( ++LightInfo < LastLight)
-		{
-			if( LightInfo->IsVolumetric ) 
-			{
-				// Todo: Alpha-merging r		
-				// Todo: many Volumetric==0 - values go through these calculations unnecessarily.
-				// todo: MinPositiveFloat scaling shouldn't be necessary ??
-
-				FPlane LocalFog;
-				FLOAT VolumeValue = 2.0f * Volumetric( LightInfo, Vert.Point);
-				if (*(DWORD*)&VolumeValue != 0)	// quick zero test 
-				{
-					LocalFog.R = LightInfo->VolumetricColor.R * VolumeValue;
-					LocalFog.G = LightInfo->VolumetricColor.G * VolumeValue;
-					LocalFog.B = LightInfo->VolumetricColor.B * VolumeValue;
-					LocalFog.A = LightInfo->VolumetricColor.A * VolumeValue;
-
-					LocalFog.R = MinPositiveFloat( LocalFog.R, 1.0f );
-					LocalFog.G = MinPositiveFloat( LocalFog.G, 1.0f );
-					LocalFog.B = MinPositiveFloat( LocalFog.B, 1.0f );
-					LocalFog.A = MinPositiveFloat( LocalFog.A, 1.0f );
-
-					// Fog = Fog + LocalFog - (LocalFog*Fog); 
-					Fog.R = Fog.R + LocalFog.R - ( LocalFog.R * Fog.R ); 
-					Fog.G = Fog.G + LocalFog.G - ( LocalFog.G * Fog.G );
-					Fog.B = Fog.B + LocalFog.B - ( LocalFog.B * Fog.B );
-					Fog.A = Fog.A + LocalFog.A - ( LocalFog.A * Fog.A );
-				}
-			}
-		}
-		
-		STAT(uunclock(GStat.MeshLightTime));
+		}		
+		STAT(unclock(GStat.MeshLightTime));
 		return Fog; 
 	}
 	else return FPlane(0,0,0,0);
 	unguard;
 }
-
 
 /*------------------------------------------------------------------------------------
 	Light merging.
@@ -704,7 +638,6 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 	Dest   += Info->MinV * Tex.USize;
 	Stream += Info->MinV * Tex.USize;
 
-
 	for( INT i=Info->MinV; i<Info->MaxV; i++ )
 	{
 		BYTE* NewSrc = Src;
@@ -731,10 +664,109 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 			}
 		}
 
+
 		// Scale and merge the lighting.
+	#if ASM 
+		__asm
+		{
+			// esi = Stream
+			// edi = Dest
+			// eax = Temp
+			// ebx = Palette
+			// ecx = Loop counter
+			// edx = Temp
+			// ebp = Light element
+			// esp = NewSrc
+
+			// Setup.
+			mov		[SavedESP], esp
+			mov		[SavedEBP], ebp
+			mov		edx, [Skip]
+			mov		esi, [Stream]
+			mov		edi, [Dest]
+			mov		ebx, [Palette]
+			mov		esp, [NewSrc]
+			xor		ecx, ecx
+			mov     ebp, [Count]
+			lea     esi, [esi+edx*4]
+			lea     edi, [edi+edx*4]
+			lea     esp, [esp+edx]
+
+			// lead-in
+			xor		edx, edx
+			dec     ebp   // Compensate for leadin/out plus test for 1.
+			mov     dl, [esp+ecx]
+			jz      LeadOut 
+			
+			align 16
+			// Get scaled light element - 6 cycles
+			LightLoop:
+			mov		eax, [esi+ecx*4] // Get stream
+			mov		edx, [ebx+edx*4] // Get color from palette
+			add		eax, edx         // Add stream and color		
+			xor     edx, edx
+			test	eax, 0x80808080  // Check for saturation
+			jnz		LightSaturate    // Fix up after saturation
+			mov		dl,[esp+ecx+1]
+			mov		[edi+ecx*4], eax // Store result
+			inc		ecx
+			cmp		ecx, ebp
+			jb		LightLoop
+
+			// lead-out
+			LeadOut:
+			mov		eax, [esi+ecx*4] // Get stream
+			mov		edx, [ebx+edx*4] // Get color from palette
+			add		eax, edx         // Add stream and color		
+			test	eax, 0x80808080  // Check for saturation
+			jnz		LastLightSaturate    // Fix up after saturation
+			mov		[edi+ecx*4], eax     // Store result
+			jmp		LightOut
+
+			align 16
+			// Handle saturation - about 9 cycles
+			LightSaturate:
+			mov		edx,eax
+			and		edx,0x80808080
+			mov		ebp,edx
+			shr		edx,7
+			and		eax,0x7F7F7F7F	// mask out all overflowed bits
+			sub		ebp,edx			// Creates 7f in each overflowing channel
+			xor     edx,edx
+			or		eax,ebp			// Set saturated channels
+			mov     ebp,[Count]     // reload end indicator
+			mov		[edi+ecx*4],eax // Store result
+			mov		dl,[esp+ecx+1]
+			dec     ebp             // compensate for leadin/out
+			inc		ecx
+			cmp		ecx, ebp
+			jb		LightLoop
+			jmp		LeadOut
+
+
+			align 16
+			LastLightSaturate:
+			mov		edx,eax
+			and		edx,0x80808080
+			mov		ebp,edx
+			shr     edx,7
+			and     eax,0x7f7f7f7f
+			sub     ebp,edx
+			or      eax,ebp
+			mov     [edi+ecx*4],eax
+
+			///
+			align 16
+			LightOut:
+			mov ebp, [SavedEBP]
+			mov esp, [SavedESP]
+		}		
+
+	#else
+
 		for( INT j=Info->MinU; j<Info->MaxU; j++ )
 		{
-			Dest[j] = Stream[j] + Palette[NewSrc[j]].D;
+			Dest[j] = Stream[j] + GET_COLOR_DWORD(Palette[NewSrc[j]]);
 			if( Dest[j] & 0x80808080 )
 			{
 				// Handle saturation.
@@ -743,6 +775,8 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 				Dest[j] = (Dest[j] & 0x7f7f7f7f) | SatMask;
 			}
 		}
+
+	#endif
 
 		Src    += Tex.UClamp;
 		Stream += Tex.USize;
@@ -782,6 +816,7 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 	FVector Location    = Info->Actor->Location; \
 	FLOAT	RRadiusMult = Info->RRadiusMult; \
 	FLOAT   Diffuse     = Info->Diffuse; \
+	(void)Diffuse; /* Shut up compiler warning */ \
 	for( INT UCounter=Info->MinU; UCounter<Info->MaxU; UCounter++,Vertex+=VertexDU,Src++,Dest++ ) { \
 		if( *Src ) { \
 			DWORD SqrtOfs = appRound( FDistSquared(Vertex,Location) * RRadiusMult ); \
@@ -792,6 +827,7 @@ void FLightManager::Merge( FTextureInfo& Tex, BYTE Effect, INT Key, FLightInfo* 
 	FVector Vertex = Vertex1 - Info->Actor->Location; \
 	FLOAT	RRadiusMult = Info->RRadiusMult; \
 	FLOAT   Diffuse     = Info->Diffuse; \
+	(void)Diffuse; /* Shut up compiler warning */ \
 	for( INT UCounter=Info->MinU; UCounter<Info->MaxU; UCounter++,Vertex+=VertexDU,Src++,Dest++ ) { \
 		if( *Src ) { \
 			DWORD SqrtOfs = appRound( Vertex.SizeSquared() * RRadiusMult ); \
@@ -1000,7 +1036,7 @@ void FLightManager::spatial_SearchLight( FTextureInfo& Map, FLightInfo* Info, BY
 		FLOAT Angle = appFmod( Offset + 4.0 * appAtan2( Vertex.X, Vertex .Y), 8.*PI );
 		if( Angle<PI || Angle>PI*3.0 )
 		{
-			*Dest = 0.0;
+			*Dest = (BYTE) 0.0;
 		}
 		else
 		{
@@ -1110,7 +1146,7 @@ void FLightManager::spatial_Shock( FTextureInfo& Map, FLightInfo* Info, BYTE* Sr
 {
 	guardSlow(FLightManager::spatial_Shock);
 	SPATIAL_BEGIN1
-		int Dist = 8.0 * SqrtApprox(Vertex.SizeSquared());
+		int Dist = INT (8.0 * SqrtApprox(Vertex.SizeSquared()));
 		FLOAT Brightness  = 0.9 + 0.1 * GMath.SinTab(((Dist<<1) - (LevelInfo->TimeSeconds * 4000.0))*16.0);
 		Brightness       *= 0.9 + 0.1 * GMath.CosTab(((Dist   ) + (LevelInfo->TimeSeconds * 4000.0))*16.0);
 		Brightness       *= 0.9 + 0.1 * GMath.SinTab(((Dist>>1) - (LevelInfo->TimeSeconds * 4000.0))*16.0);
@@ -1147,7 +1183,7 @@ void FLightManager::spatial_Cylinder( FTextureInfo& Map, FLightInfo* Info, BYTE*
 	SPATIAL_PRE
 		FVector Vertex = Vertex1 - Info->Actor->Location;
 		for( INT i=Info->MinU; i<Info->MaxU; i++,Vertex+=VertexDU,Src++,Dest++ )
-			*Dest = Max(0,appFloor(*Src * (1.0 - ( Square(Vertex.X) + Square(Vertex.Y) ) * Square(Info->RRadius)) ));
+			*Dest = Max<INT>( 0, appFloor(*Src * (1.0 - ( Square(Vertex.X) + Square(Vertex.Y) ) * Square(Info->RRadius)) ) );
 	SPATIAL_POST
 	unguardSlow;
 }
@@ -1264,7 +1300,7 @@ static void global_Flicker( AActor* Owner, FLOAT& Brightness, FVector& Color )
 {
 	guardSlow(global_Flicker);
 
-	FLOAT Random = GRandoms->RandomBase(Owner->GetIndex()); // the object index, not a truncated address
+	FLOAT Random = GRandoms->RandomBase(Owner->GetIndex());
 	if( Random < 0.5 )	Brightness = 0.0;
 	else				Brightness *= Random;
 	unguardSlow;
@@ -1374,111 +1410,109 @@ void URender::GlobalLighting( UBOOL Realtime, AActor* Owner, FLOAT& Brightness, 
 //
 // Compute lighting information based on an actor lightsource.
 //
-void FLightManager::FLightInfo::ComputeFromActor( FTextureInfo& Map, FSceneNode* Frame, UBOOL Surface )
+void FLightInfo::ComputeFromActor( FTextureInfo* Map, FSceneNode* Frame )
 {
-	guard(FLightManager::FLightInfo::ComputeFromActor);
+	guard(FLightInfo::ComputeFromActor);
 
-	// Compute coords.
-	if( MapCoords && !TemporaryTablesBuilt )
-	{
-		TemporaryTablesBuilt = 1;
-		MapUncoords = MapCoords->Inverse().Transpose();
-		VertexBase  = MapCoords->Origin + MapUncoords.XAxis*Map.Pan.X + MapUncoords.YAxis*Map.Pan.Y;
-		VertexDU    = MapUncoords.XAxis * Map.UScale;
-		VertexDV    = MapUncoords.YAxis * Map.VScale;
-	}
-
-	// Setupstuff.
+	// General setup.
 	Radius			= Actor->WorldLightRadius();
 	RRadius			= 1.0/Max((FLOAT)1.0,Radius);
 	RRadiusMult		= 4093.0 * RRadius * RRadius;
 	Location		= Actor->Location.TransformPointBy( Frame->Coords );
 	Brightness      = Actor->LightBrightness/255.f;
-	Effect          = Effects[(Actor->LightEffect<LE_MAX) ? Actor->LightEffect : 0];
+	Effect          = FLightManager::Effects[(Actor->LightEffect<LE_MAX) ? Actor->LightEffect : 0];
 	GRender->GlobalLighting( (Frame->Viewport->Actor->ShowFlags&SHOW_PlayerCtrl)!=0, Actor, Brightness, FloatColor );
-
-	// Other precomputed info.
-	if( MapCoords )
-		Diffuse = Abs(((Actor->Location-MapCoords->Origin) | MapCoords->ZAxis) * RRadius);
-
-	// Adjust color.
-	FloatColor *= Brightness * Actor->Level->Brightness;
+	FloatColor     *= Brightness * Actor->Level->Brightness;
 
 	// Surface setup.
-	if( Surface )
+	if( Map )
 	{
+		// Compute coords.
+		if( !FLightManager::TemporaryTablesBuilt )
+		{
+			FLightManager::TemporaryTablesBuilt = 1;
+			FLightManager::MapUncoords = FLightManager::MapCoords->Inverse().Transpose();
+			FLightManager::VertexBase  = FLightManager::MapCoords->Origin + FLightManager::MapUncoords.XAxis*Map->Pan.X + FLightManager::MapUncoords.YAxis*Map->Pan.Y;
+			FLightManager::VertexDU    = FLightManager::MapUncoords.XAxis * Map->UScale;
+			FLightManager::VertexDV    = FLightManager::MapUncoords.YAxis * Map->VScale;
+		}
+
+		// Surface lighting.
+		Diffuse = Abs(((Actor->Location-FLightManager::MapCoords->Origin) | FLightManager::MapCoords->ZAxis) * RRadius);
+
 		// Cache the scaler palette.
-		uclock(GStat.ExtraTime);
+		STAT(clock(GStat.ExtraTime));
 		QWORD CacheID = MakeCacheID( CID_LightPalette, Actor );
-		FVector* Color = (FVector*)GCache.Get(CacheID,*TopItemToUnlock++);
+		FVector* Color = (FVector*)GCache.Get(CacheID,FLightManager::PushUnlock());
 		if( !Color || *Color!=FloatColor || Actor->bLightChanged )
 		{
 			// Create or replace the palette.
 			if( !Color )
-				Color = (FVector*)GCache.Create(CacheID,TopItemToUnlock[-1],sizeof(FVector)+256*sizeof(FColor));
+				Color = (FVector*)GCache.Create(CacheID,FLightManager::LastPushed(),sizeof(FVector)+256*sizeof(FColor));
 			*Color = FloatColor;
 			Palette = (FColor*)(Color+1);
-			INT FixR = 0; INT FixDR=appFloor(FloatColor.R*65536.0);
-			INT FixG = 0; INT FixDG=appFloor(FloatColor.G*65536.0);
-			INT FixB = 0; INT FixDB=appFloor(FloatColor.B*65536.0);
+			INT FixR = 0; INT FixDR=appFloor(FloatColor.X*65536.0);
+			INT FixG = 0; INT FixDG=appFloor(FloatColor.Y*65536.0);
+			INT FixB = 0; INT FixDB=appFloor(FloatColor.Z*65536.0);
 			for( INT i=0; i<256; i++ )
 			{
-				Palette[i].B = Min(Unfix(FixR),127); FixR+=FixDR;
-				Palette[i].G = Min(Unfix(FixG),127); FixG+=FixDG;
-				Palette[i].R = Min(Unfix(FixB),127); FixB+=FixDB;
+				Palette[i].B = Min<INT>( Unfix(FixR), 127 ); FixR+=FixDR;
+				Palette[i].G = Min<INT>( Unfix(FixG), 127 ); FixG+=FixDG;
+				Palette[i].R = Min<INT>( Unfix(FixB), 127 ); FixB+=FixDB;
+				Palette[i].A = 255;
 			}
 		}
 		Palette = (FColor*)(Color+1);
-		uunclock(GStat.ExtraTime);
+		STAT(unclock(GStat.ExtraTime));
 
 		// Compute clipping region.
-		FLOAT   PlaneDot    = (Actor->Location - MapCoords->Origin) | MapCoords->ZAxis;
+		FLOAT   PlaneDot    = (Actor->Location - FLightManager::MapCoords->Origin) | FLightManager::MapCoords->ZAxis;
 		FLOAT   Radius      = Actor->WorldLightRadius();
 		FLOAT   PlaneRadius = SqrtApprox( Max( Radius*Radius*1.05 - PlaneDot*PlaneDot, 0.0 ) );
-		FVector Center      = Actor->Location - MapCoords->ZAxis*PlaneDot;
-		FLOAT   CenterU     = ((Center - MapCoords->Origin) | MapCoords->XAxis) - LightMap.Pan.X;
-		FLOAT   CenterV     = ((Center - MapCoords->Origin) | MapCoords->YAxis) - LightMap.Pan.Y;
-		FLOAT   RadiusU     = PlaneRadius * SqrtApprox(MapCoords->XAxis.SizeSquared());
-		FLOAT   RadiusV     = PlaneRadius * SqrtApprox(MapCoords->YAxis.SizeSquared());
+		FVector Center      = Actor->Location - FLightManager::MapCoords->ZAxis*PlaneDot;
+		FLOAT   CenterU     = ((Center - FLightManager::MapCoords->Origin) | FLightManager::MapCoords->XAxis) - FLightManager::LightMap.Pan.X;
+		FLOAT   CenterV     = ((Center - FLightManager::MapCoords->Origin) | FLightManager::MapCoords->YAxis) - FLightManager::LightMap.Pan.Y;
+		FLOAT   RadiusU     = PlaneRadius * SqrtApprox(FLightManager::MapCoords->XAxis.SizeSquared());
+		FLOAT   RadiusV     = PlaneRadius * SqrtApprox(FLightManager::MapCoords->YAxis.SizeSquared());
 
 		// Save clipping region.
-		MinU = Max( appRound( (CenterU - RadiusU)/LightMap.UScale), 0 );
-		MinV = Max( appRound( (CenterV - RadiusV)/LightMap.VScale), 0 );
-		MaxU = Min( appRound( (CenterU + RadiusU)/LightMap.UScale), LightMap.UClamp );//!!
-		MaxV = Min( appRound( (CenterV + RadiusV)/LightMap.VScale), LightMap.VClamp );
+		MinU = Max<INT>( appRound( (CenterU - RadiusU)/FLightManager::LightMap.UScale), 0 );
+		MinV = Max<INT>( appRound( (CenterV - RadiusV)/FLightManager::LightMap.VScale), 0 );
+		MaxU = Min<INT>( appRound( (CenterU + RadiusU)/FLightManager::LightMap.UScale), FLightManager::LightMap.UClamp );
+		MaxV = Min<INT>( appRound( (CenterV + RadiusV)/FLightManager::LightMap.VScale), FLightManager::LightMap.VClamp );
 	}
 
 	// Init volumetric lighting.
 	if( IsVolumetric )
 	{		
 		VolumetricColor   = FloatColor;   
-		VolumetricColor.A = (FLOAT)Actor->VolumeFog * (1.f/255.f);
+		VolumetricColor.W = (FLOAT)Actor->VolumeFog * (1.f/255.f);
 
 		// Cache the volumetric color scaler palette
-		uclock(GStat.ExtraTime);
-		QWORD CacheID = MakeCacheID( CID_Extra2, Actor );
-		FPlane* Color = (FPlane*)GCache.Get(CacheID,*TopItemToUnlock++);
+		STAT(clock(GStat.ExtraTime));
+		QWORD CacheID = MakeCacheID( CID_VolumetricScaler, Actor );
+		FPlane* Color = (FPlane*)GCache.Get(CacheID,FLightManager::PushUnlock());
 		if( !Color || *Color!=VolumetricColor || Actor->bLightChanged )
 		{
 			// Create or replace the palette.
 			if( !Color )
-				Color = (FPlane*)GCache.Create(CacheID,TopItemToUnlock[-1],sizeof(FPlane)+256*sizeof(FColor));
+				Color = (FPlane*)GCache.Create(CacheID,FLightManager::LastPushed(),sizeof(FPlane)+256*sizeof(FColor));
 			*Color = VolumetricColor;
 			VolPalette = (FColor*)(Color+1);
-			INT FixR = 0; INT FixDR=appFloor(VolumetricColor.R*65536.0);
-			INT FixG = 0; INT FixDG=appFloor(VolumetricColor.G*65536.0);
-			INT FixB = 0; INT FixDB=appFloor(VolumetricColor.B*65536.0);
-			INT FixA = 0; INT FixDA=appFloor(VolumetricColor.A*65536.0);
+			INT FixR = 0; INT FixDR=appFloor(VolumetricColor.X*65536.0);
+			INT FixG = 0; INT FixDG=appFloor(VolumetricColor.Y*65536.0);
+			INT FixB = 0; INT FixDB=appFloor(VolumetricColor.Z*65536.0);
+			INT FixA = 0; INT FixDA=appFloor(VolumetricColor.W*65536.0);
 			for( INT i=0; i<256; i++ )
 			{
-				VolPalette[i].B = Min(Unfix(FixR),127); FixR+=FixDR;
-				VolPalette[i].G = Min(Unfix(FixG),127); FixG+=FixDG;
-				VolPalette[i].R = Min(Unfix(FixB),127); FixB+=FixDB;
-				VolPalette[i].A = Min(Unfix(FixA),127); FixA+=FixDA;
+				VolPalette[i].B = Min<INT>( Unfix(FixR), 127 ); FixR+=FixDR;
+				VolPalette[i].G = Min<INT>( Unfix(FixG), 127 ); FixG+=FixDG;
+				VolPalette[i].R = Min<INT>( Unfix(FixB), 127 ); FixB+=FixDB;
+				VolPalette[i].A = Min<INT>( Unfix(FixA), 127 ); FixA+=FixDA;
 			}
 		}
 		VolPalette = (FColor*)(Color+1);
-		uunclock(GStat.ExtraTime);
+		STAT(unclock(GStat.ExtraTime));
 
 		VolRadius			= Actor->WorldVolumetricRadius();
 		VolRadiusSquared	= VolRadius * VolRadius;
@@ -1496,8 +1530,17 @@ void FLightManager::FLightInfo::ComputeFromActor( FTextureInfo& Map, FSceneNode*
 ------------------------------------------------------------------------------------*/
 
 //
+// For sorting volumetric lights by distance.
+//
+INT CDECL LightInfoDistCompare( const void* A, const void* B )
+{
+	return 2*((*(FLightInfo**)A)->Location.Z<(*(FLightInfo**)B)->Location.Z)-1;
+}
+
+//
 // Compute fast light list for a surface.
 //
+#pragma warning (disable : 4799)
 void FLightManager::SetupForSurf
 (
 	FSceneNode*		InFrame,
@@ -1505,12 +1548,11 @@ void FLightManager::SetupForSurf
 	FBspDrawList*	Draw,
 	FTextureInfo*&	OutLightMap,
 	FTextureInfo*&	OutFogMap,
-	FTextureInfo*	BumpMap,
 	UBOOL			Merged
 )
 {
 	guard(FLightManager::SetupForSurf);
-	STAT(uclock(GStat.IllumTime));
+	STAT(clock(GStat.IllumTime));
 	INT Key=0;
 
 #if 0
@@ -1524,63 +1566,47 @@ void FLightManager::SetupForSurf
 #endif
 
 	// Init mip pointer.
-	LightMap.TextureFlags	= 0;
-	LightMap.NumMips		= 1;
-	LightMap.Mips[0]		= &LightMip;
-	LightMap.Format			= TEXF_RGB32;
-	LightMap.Palette		= NULL;
-	LightMap.Mips[0]->DataPtr = NULL;
+	LightMap.bRealtimeChanged	= 0;
+	LightMap.NumMips			= 1;
+	LightMap.Mips[0]			= &LightMip;
+	LightMap.Format				= TEXF_RGBA7;
+	LightMap.Palette			= NULL;
+	LightMap.Mips[0]->DataPtr	= NULL;
 
 	// Fog.
-	FogMap.TextureFlags		= 0;
-	FogMap.NumMips			= 1;
-	FogMap.Mips[0]			= &FogMip;
-	FogMap.Format			= TEXF_RGB32;
-	FogMap.Palette			= NULL;
-	FogMap.Mips[0]->DataPtr = NULL;
+	FogMap.bRealtimeChanged	    = 0;
+	FogMap.NumMips				= 1;
+	FogMap.Mips[0]				= &FogMip;
+	FogMap.Format				= TEXF_RGBA7;
+	FogMap.Palette				= NULL;
+	FogMap.Mips[0]->DataPtr		= NULL;
 
 	// Set up variables.
-	Mark                    = FMemMark(GMem);
-	Frame					= InFrame;
-	Level					= Frame->Level;
-	INT iLightMap	        = Level->Model->Surfs->Element(Draw->iSurf).iLightMap;
-	LevelInfo				= Level->GetLevelInfo();
-	Zone					= NULL;
-	TemporaryTablesBuilt	= 0;	
-	AMover* Mover           = (Draw->iSurf < Level->Model->Surfs->Num()) ? NULL : (AMover*)Level->Model->Surfs->Element(Draw->iSurf).Actor;
-	UModel* Model			= Mover ? Mover->Brush : Level->Model;
-	FLightMapIndex* Index	= &Model->LightMap(iLightMap);
-	Zone					= Draw->Zone;
-	BYTE ZoneID				= Zone ? Zone->Region.ZoneNumber : 255;
-	LastLight				= FirstLight;
-	StaticLights			= 0;
-	DynamicLights			= 0;
-	MovingLights			= 0;
-	StaticLightingChanged	= 0;
-	MapCoords				= &InMapCoords;
-	ShadowMaskU				= (Index->UClamp+7) >> 3;
-	ShadowMaskSpace			= ShadowMaskU * Index->VClamp;
-	ShadowSkip              = ShadowMaskU*8 - Index->UClamp;
-	OutLightMap             = &LightMap;
+	Mark						= FMemMark(GMem);
+	Frame						= InFrame;
+	Level						= Frame->Level;
+	INT iLightMap				= Level->Model->Surfs(Draw->iSurf).iLightMap;
+	LevelInfo					= Level->GetLevelInfo();
+	Zone						= NULL;
+	TemporaryTablesBuilt		= 0;	
+	FBspSurf& Surf				= Level->Model->Surfs(Draw->iSurf);
+	AMover* Mover				= (Frame->Level->BrushTracker && Frame->Level->BrushTracker->SurfIsDynamic(Draw->iSurf)) ?  (AMover*)Surf.Actor : NULL;
+	UModel* Model				= Mover ? Mover->Brush : Level->Model;
+	FLightMapIndex* Index		= &Model->LightMap(iLightMap);
+	Zone						= Draw->Zone;
+	BYTE ZoneID					= Zone ? Zone->Region.ZoneNumber : 255;
+	LastLight					= FirstLight;
+	StaticLights				= 0;
+	DynamicLights				= 0;
+	MovingLights				= 0;
+	StaticLightingChanged		= 0;
+	MapCoords					= &InMapCoords;
+	ShadowMaskU					= (Index->UClamp+7) >> 3;
+	ShadowMaskSpace				= ShadowMaskU * Index->VClamp;
+	ShadowSkip					= ShadowMaskU*8 - Index->UClamp;
+	OutLightMap					= &LightMap;
 
-	/*if( !Mover || !Mover->bDynamicLightMover )
-	{
-		guard(SetupNormalSurface);
-		Mover = NULL;
-
-		// Static lights.
-		BYTE* ShadowBase = &Model->LightBits(Index->DataOffset);
-		if( Index->iLightActors != INDEX_NONE )
-			for( INT i=0; Model->Lights(i+Index->iLightActors); i++,ShadowBase+=ShadowMaskSpace )
-				if( AddLight( Mover, Model->Lights(i+Index->iLightActors) ) )
-					LastLight[-1].ShadowBits = ShadowBase;
-
-		// Dynamic lights.
-		for( FActorLink* Link=Draw->SurfLights; Link; Link=Link->Next )
-			AddLight( Mover, Link->Actor );
-
-		unguard;
-	}*/
+	// Handle lighting.
 	if( !Mover || !Mover->bDynamicLightMover )
 	{
 		guard(SetupNormalSurface);
@@ -1632,63 +1658,8 @@ void FLightManager::SetupForSurf
 		unguard;
 	}
 
-#if 0
-	// Omnidirectional bumpmap lighting.
-	if( BumpMap )
-	{
-		guard(SetupBumpMap);
-
-		// Prevent caching of palettes.
-		GCache.Flush( CID_TriPalette, 0xff );
-		BumpMap->MaxColor = FColor(255,255,255,255);
-		BumpMap->TextureFlags |= TF_RealtimePalette;
-
-		// Get transformed bump map normals.
-		QWORD CacheID = MakeCacheID( CID_BumpNormals, Draw->iSurf, 0, 0, Model );
-		FCacheItem* Item;
-		FVector* BumpNormals = (FVector*)GCache.Get( CacheID, Item );
-		if( !BumpNormals )
-		{
-			FCoords Uncoords = MapCoords->Inverse();
-			BumpNormals = (FVector*)GCache.Create( CacheID, Item, 256 * sizeof(FVector) );
-			FColor* Colors = BumpMap->Palette;
-			for( INT i=0; i<256; i++ )
-				BumpNormals[i] = FVector
-				( 
-					(128-Colors[i].B)/128.0,
-					(128-Colors[i].R)/128.0,
-					(Colors[i].G-128)/128.0
-				).TransformVectorBy( Uncoords );
-		}
-
-		// Compute resulting colors.
-		FVector C[256];
-		for( INT i=0; i<256; i++ )
-			C[i] = FVector(0,0,0);
-		for( FLightInfo* Light=FirstLight; Light<LastLight; Light++ )
-		{
-			if( Light->Actor->LightEffect == LE_OmniBumpMap )
-			{
-				Light->ComputeFromActor( LightMap, Frame, 1 );
-				FVector LightDir = Light->Actor->Rotation.Vector();
-				for( i=0; i<256; i++ )
-				{
-					FLOAT Dot = BumpNormals[i] | LightDir;
-					Dot = 0.5*Max(Dot,0.f);
-					C[i] += Dot * Light->FloatColor;
-				}
-			}
-		}
-		BumpMap->Palette = New<FColor>(GMem,256);
-		for( i=0; i<256; i++ )
-			BumpMap->Palette[i] = FColor(C[i]);
-		Item->Unlock();
-		unguard;
-	}
-#endif
-
 	// Volumetric lights.
-	if( Zone && Zone->bFogZone && Draw->Volumetrics && ( !Frame->Viewport->RenDev->NoVolumetricBlend || !( Draw->PolyFlags & PF_Translucent ) ) )
+	if( Zone && Zone->bFogZone && Draw->Volumetrics && !(Draw->PolyFlags&PF_Translucent) )
 	{
 		guard(SetupVolumetrics);
 		OutFogMap = &FogMap;
@@ -1708,8 +1679,8 @@ void FLightManager::SetupForSurf
 		}
 
 		// Setup FogMip and FogMap.
-		FogMip.UBits			= FLogTwo(Index->UClamp);
-		FogMip.VBits			= FLogTwo(Index->VClamp);
+		FogMip.UBits			= appCeilLogTwo(Index->UClamp);
+		FogMip.VBits			= appCeilLogTwo(Index->VClamp);
 		FogMip.USize			= 1 << FogMip.UBits;
 		FogMip.VSize			= 1 << FogMip.VBits;
 		FogMap.Pan				= Index->Pan;
@@ -1719,7 +1690,7 @@ void FLightManager::SetupForSurf
 		FogMap.VClamp			= Index->VClamp;
 		FogMap.USize			= FogMip.USize;
 		FogMap.VSize			= FogMip.VSize;
-		FogMap.TextureFlags		= TF_RealtimeChanged;
+		FogMap.bRealtimeChanged = 1;
 		FogMap.CacheID			= MakeCacheID( CID_RenderFogMap, iLightMap, ZoneID, Model );
 
 		// Setup the volumetrics.
@@ -1727,71 +1698,66 @@ void FLightManager::SetupForSurf
 		FogMap.MaxColor = (FColor*)FogMip.DataPtr; FogMip.DataPtr += sizeof(FColor);
 		*FogMap.MaxColor = FColor(255,255,255,255);
 		unguard;
-		
+
 		// Merge the volumetrics.
 		guard(MergeVolumetrics);
-		UBOOL VirginFog = true;
+		UBOOL VirginFog = 1;
+		LastVtric = FirstVtric;
 		for( FLightInfo* Info=FirstLight; Info<LastLight; Info++ )
 		{
 			if( Info->IsVolumetric )
 			{
-				// Compute the volumetric.
-				Info->ComputeFromActor( FogMap, Frame, 1 );
-
-				FVector	Vertex1  = VertexBase.TransformPointBy ( Frame->Coords );
-				FVector VertDU   = VertexDU  .TransformVectorBy( Frame->Coords );
-				FVector VertDV   = VertexDV  .TransformVectorBy( Frame->Coords );
-
-				if (VirginFog)
-				{					
-					// first-time fog calculation, no merging required.
-					FColor* Dest = (FColor*)FogMip.DataPtr;
-					for( int i=0; i<FogMap.VClamp; i++ )
-					{
-						FVector Vertex = Vertex1;
-						for( int j=0; j<FogMap.UClamp; j++ )
-						{
-							DWORD Light = appRound( Volumetric( Info, Vertex ) * 255.0f );
-							Vertex+=VertDU;
-							Dest[j] = Info->VolPalette[Light];
-						}
-						Vertex1 += VertDV;
-						Dest += FogMap.USize; 
-					}
-					VirginFog = false;
-				}
-				else
+				Info->ComputeFromActor( &FogMap, Frame );
+				*LastVtric++ = Info;
+			}
+		}
+		if( LastVtric != FirstVtric )
+			appQsort( FirstVtric, LastVtric-FirstVtric, sizeof(FLightInfo*), LightInfoDistCompare );
+		for( FLightInfo** Ptr=FirstVtric; Ptr<LastVtric; Ptr++ )
+		{
+			// Compute the volumetric.
+			FLightInfo* Info = *Ptr;
+			FVector	Vertex1  = VertexBase.TransformPointBy ( Frame->Coords );
+			FVector VertDU   = VertexDU  .TransformVectorBy( Frame->Coords );
+			FVector VertDV   = VertexDV  .TransformVectorBy( Frame->Coords );
+			if( VirginFog )
+			{					
+				// First-time fog calculation, no merging required.
+				FColor* Dest = (FColor*)FogMip.DataPtr;
+				for( INT i=0; i<FogMap.VClamp; i++ )
 				{
-					// Merge in more fog. 
-					// Todo: MMX-optimize ? & nonMMX assembly-optimize ( unpack to 15:15:15:15... )
-					// -> Optimize for recurrence, AND most merging will STILL be with one component
-					// Completely black // or saturated.... - worth a few mispredicted jumps !!!!!
-					// Todo: after alpha-aware merging is in, also check for original value being
-					// zero as a quick bailout.
-					
-					FColor* Dest = (FColor*)FogMip.DataPtr;
-
-					for( int i=0; i<FogMap.VClamp; i++ )
-					{
-						FVector Vertex = Vertex1;
-						for( int j=0; j<FogMap.UClamp; j++ )
-						{
-							FLOAT FogAdd = Volumetric( Info, Vertex );
-							Vertex +=VertDU;
-						    if (*(DWORD*)&FogAdd != 0) // bailout if 0...
-							{
-								DWORD Light = appRound( FogAdd  * 255.0f );
-								Dest[j].R = ByteMuck[Dest[j].R+128*(INT)Info->VolPalette[Light].R]; 
-								Dest[j].G = ByteMuck[Dest[j].G+128*(INT)Info->VolPalette[Light].G]; 
-								Dest[j].B = ByteMuck[Dest[j].B+128*(INT)Info->VolPalette[Light].B]; 
-								Dest[j].A = ByteMuck[Dest[j].A+128*(INT)Info->VolPalette[Light].A];
-							}
-						}
-						Vertex1 += VertDV;
-						Dest += FogMap.USize;
-					}
-
+					FVector Vertex = Vertex1;
+					for( INT j=0; j<FogMap.UClamp; j++,Vertex += VertDU )
+						Dest[j] = Info->VolPalette[appRound( Volumetric( Info, Vertex ) * 255.0f )];
+					Vertex1 += VertDV;
+					Dest    += FogMap.USize; 
 				}
+				VirginFog = 0;
+			}
+			else
+			{
+				// Merge in more fog. 
+				FColor* Dest = (FColor*)FogMip.DataPtr;
+				for( INT i=0; i<FogMap.VClamp; i++ )
+				{
+					FVector Vertex = Vertex1;
+					for( INT j=0; j<FogMap.UClamp; j++,Vertex+=VertDU )
+					{
+						FLOAT FogAdd = Volumetric( Info, Vertex );
+						if( *(DWORD*)&FogAdd )
+						{
+							DWORD Light = appRound( FogAdd  * 255.0f );
+							BYTE* Table = &ByteFog[128*(INT)Info->VolPalette[Light].A];
+							Dest[j].R = Min(Table[Dest[j].R]+Info->VolPalette[Light].R,127); 
+							Dest[j].G = Min(Table[Dest[j].G]+Info->VolPalette[Light].G,127); 
+							Dest[j].B = Min(Table[Dest[j].B]+Info->VolPalette[Light].B,127); 
+							Dest[j].A = Min(Dest[j].A+Info->VolPalette[Light].A,127); 
+						}
+					}
+					Vertex1 += VertDV;
+					Dest += FogMap.USize;
+				}
+
 			}
 		}
 		unguard;
@@ -1799,8 +1765,8 @@ void FLightManager::SetupForSurf
 
 	// Set up LightMip and LightMap.
 	guard(SetupLightMap);
-	LightMip.UBits			= FLogTwo(Index->UClamp);
-	LightMip.VBits			= FLogTwo(Index->VClamp);
+	LightMip.UBits			= appCeilLogTwo(Index->UClamp);
+	LightMip.VBits			= appCeilLogTwo(Index->VClamp);
 	LightMip.USize			= 1 << LightMip.UBits;
 	LightMip.VSize			= 1 << LightMip.VBits;
 	LightMap.Pan			= Index->Pan;
@@ -1810,12 +1776,11 @@ void FLightManager::SetupForSurf
 	LightMap.VClamp			= Index->VClamp;
 	LightMap.USize			= LightMip.USize;
 	LightMap.VSize			= LightMip.VSize;
-	LightMap.TextureFlags	= 0;
 	LightMap.CacheID		= MakeCacheID( CID_StaticMap, iLightMap, ZoneID, Model );
 	unguard;
 
 	// Handle static lighting.
-	DWORD* Stream = (DWORD*)GCache.Get(LightMap.CacheID,*TopItemToUnlock++);
+	DWORD* Stream = (DWORD*)GCache.Get(LightMap.CacheID,PushUnlock());
 	struct FMoverStamp{ INT iLeaf; FVector Location; FRotator Rotation; };
 	if( Mover && Stream )
 	{
@@ -1829,7 +1794,7 @@ void FLightManager::SetupForSurf
 		guard(StaticLighting);
 		StaticLightingChanged=1;
 		if( !Stream )
-			Stream = (DWORD*)GCache.Create( LightMap.CacheID, TopItemToUnlock[-1], (LightMap.USize*LightMap.VClamp) * sizeof(DWORD) + sizeof(FColor) + sizeof(FMoverStamp), DEFAULT_ALIGNMENT, LightMap.USize*(LightMap.VSize-LightMap.VClamp) );
+			Stream = (DWORD*)GCache.Create( LightMap.CacheID, LastPushed(), (LightMap.USize*LightMap.VClamp) * sizeof(DWORD) + sizeof(FColor) + sizeof(FMoverStamp), DEFAULT_ALIGNMENT, LightMap.USize*(LightMap.VSize-LightMap.VClamp) );
 		if( Mover )
 		{
 			((FMoverStamp*)Stream)->iLeaf    = Mover->Region.iLeaf;
@@ -1844,11 +1809,12 @@ void FLightManager::SetupForSurf
 		AmbientVector = FGetHSV( Zone->AmbientHue, Zone->AmbientSaturation, Zone->AmbientBrightness );
 		FColor AmbientColor( AmbientVector*0.25 );
 		Exchange( AmbientColor.R, AmbientColor.B );
+		AmbientColor.A = 127;
 		DWORD* Temp = Stream;
 		for( INT i=0; i<LightMap.VClamp; i++ )
 		{
 			for( INT j=0; j<LightMap.UClamp; j++ )
-				Temp[j] = AmbientColor.D;
+				Temp[j] = GET_COLOR_DWORD(AmbientColor);
 			Temp += LightMap.USize;
 		}
 
@@ -1859,7 +1825,7 @@ void FLightManager::SetupForSurf
 			if( Info->Opt == ALO_StaticLight )
 			{
 				// Static lighting.
-				Info->ComputeFromActor( LightMap, Frame, 1 );
+				Info->ComputeFromActor( &LightMap, Frame );
 				BYTE* ShadowMap = New<BYTE>(GMem,ShadowMaskSpace*8);
 				ShadowMapGen( LightMap, Info->ShadowBits, ShadowMap );
 				Info->IlluminationMap = New<BYTE>(GMem,LightMap.UClamp*LightMap.VClamp);
@@ -1891,11 +1857,11 @@ void FLightManager::SetupForSurf
 		else
 		{
 			// Cache it.
-			Stream = (DWORD*)GCache.Get( LightMap.CacheID, *TopItemToUnlock++ );
+			Stream = (DWORD*)GCache.Get( LightMap.CacheID, PushUnlock() );
 			if( !Stream || *(DOUBLE*)Stream!=Frame->Viewport->CurrentTime )
 			{
 				if( !Stream )
-					Stream = (DWORD*)GCache.Create( LightMap.CacheID, TopItemToUnlock[-1], (LightMap.USize*LightMap.VClamp + 3) * sizeof(DWORD), DEFAULT_ALIGNMENT, LightMap.USize*(LightMap.VSize-LightMap.VClamp) );
+					Stream = (DWORD*)GCache.Create( LightMap.CacheID, LastPushed(), (LightMap.USize*LightMap.VClamp + 3) * sizeof(DWORD), DEFAULT_ALIGNMENT, LightMap.USize*(LightMap.VSize-LightMap.VClamp) );
 				*(DOUBLE*)Stream = Frame->Viewport->CurrentTime;
 				Stream += 2;
 				LightMap.MaxColor = (FColor*)Stream++;
@@ -1921,14 +1887,14 @@ void FLightManager::SetupForSurf
 
 		// Merge in the dynamic lights.
 		FMemMark Mark(GMem);
-		LightMap.TextureFlags |= TF_RealtimeChanged;
+		LightMap.bRealtimeChanged = 1;
 		for( FLightInfo* Info=FirstLight; Info<LastLight; Info++ )
 		{
 			if( Info->Opt==ALO_DynamicLight || Info->Opt==ALO_MovingLight )
 			{	
 				// Set up.
 				BYTE* ShadowMap;
-				Info->ComputeFromActor( LightMap, Frame, 1 );
+				Info->ComputeFromActor( &LightMap, Frame );
 				if( Info->Opt==ALO_MovingLight )
 				{
 					// Build a temporary shadow map and fill it with max.
@@ -1945,11 +1911,11 @@ void FLightManager::SetupForSurf
 					// we will be generating its illumination map per frame.
 					//note: we use iSurf because only (iLightMap,Actor,Mover) is unique.
 					QWORD CacheID = MakeCacheID( CID_ShadowMap, Draw->iSurf/*iLightMap*/, 0, Info->Actor );
-					ShadowMap = (BYTE *)GCache.Get( CacheID, *TopItemToUnlock++ );
+					ShadowMap = (BYTE *)GCache.Get( CacheID, PushUnlock() );
 					if( !ShadowMap  )
 					{
 						// Create and generate its shadow map.
-						ShadowMap = (BYTE *)GCache.Create( CacheID, TopItemToUnlock[-1], ShadowMaskSpace*8 );
+						ShadowMap = (BYTE *)GCache.Create( CacheID, LastPushed(), ShadowMaskSpace*8 );
 						ShadowMapGen( LightMap, Info->ShadowBits, ShadowMap );
 					}
 
@@ -1963,7 +1929,7 @@ void FLightManager::SetupForSurf
 					// shadow map. See if the illumination map is already cached:
 					//note: we use iSurf because only (iLightMap,Actor,Mover) is unique.
 					QWORD CacheID = MakeCacheID( CID_IlluminationMap, Draw->iSurf/*iLightMap*/, 0, Info->Actor );
-					Info->IlluminationMap = (BYTE *)GCache.Get( CacheID, *TopItemToUnlock++ );
+					Info->IlluminationMap = (BYTE *)GCache.Get( CacheID, PushUnlock() );
 					if( !Info->IlluminationMap || Info->Actor->bLightChanged )
 					{
 						// Build a temporary shadow map.
@@ -1972,7 +1938,7 @@ void FLightManager::SetupForSurf
 
 						// Build and cache an illumination map
 						if( !Info->IlluminationMap )
-							Info->IlluminationMap = (BYTE *)GCache.Create( CacheID, TopItemToUnlock[-1], (LightMap.UClamp*(LightMap.VClamp+1)+1) * sizeof(BYTE) );
+							Info->IlluminationMap = (BYTE *)GCache.Create( CacheID, LastPushed(), (LightMap.UClamp*(LightMap.VClamp+1)+1) * sizeof(BYTE) );
 						Info->Effect.SpatialFxFunc( LightMap, Info, ShadowMap, Info->IlluminationMap );
 					}
 				}
@@ -1989,7 +1955,7 @@ void FLightManager::SetupForSurf
 	// Set pointers.
 	LightMip.DataPtr = (BYTE*)Stream;
 
-	STAT(uunclock(GStat.IllumTime));
+	STAT(unclock(GStat.IllumTime));
 	unguard;
 }
 
@@ -2047,14 +2013,16 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 	}
 	else if( Actor || Light->bDynamicLight || !(Light->bStatic || Light->bNoDelete) )
 	{
+		if( Frame->Viewport->GetOuterUClient()->NoDynamicLights )
+			return 0;
 		LastLight->Opt = ALO_MovingLight;
 		MovingLights++;
 	}
 	else if
-	(	Light->bStatic 
+	((	Light->bStatic 
 	&&	Light->LightType==LT_Steady
 	&&	!Effects[Light->LightEffect].IsSpatialDynamic
-	&&	!Effects[Light->LightEffect].IsMergeDynamic )
+	&&	!Effects[Light->LightEffect].IsMergeDynamic) || Frame->Viewport->GetOuterUClient()->NoDynamicLights)
 	{
 		LastLight->Opt = ALO_StaticLight;
 		StaticLights++;
@@ -2085,9 +2053,13 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 // Returns 1 if the actor should be lit, 0 if it should be fake-lit.
 //
 enum {MaxActorLights=16};
-enum {DesiredActorLights=6};
-static AActor* Consider[120];
-static INT NumConsider=0, ConsiderTag=0;
+#if defined(LEGEND) //LEGEND
+	extern int GLODActorLights;
+#else
+	enum {DesiredActorLights=3};
+#endif
+AActor* Consider[120];
+INT NumConsider=0, ConsiderTag=0;
 inline void AddConsider( AActor* Actor, AActor* Light, BYTE Factor )
 {
 	if( Light->ExtraTag!=ConsiderTag )
@@ -2097,14 +2069,14 @@ inline void AddConsider( AActor* Actor, AActor* Light, BYTE Factor )
 		FLOAT Radius      = Light->WorldLightRadius();
 		if( Light->bSpecialLit==Actor->bSpecialLit && DistSquared<Square(Radius) )
 		{
-			Light->LightingTag = (1.0-SqrtApprox(DistSquared)/Radius) * Light->LightBrightness * 1024;
+			Light->LightingTag = appRound((1.0-SqrtApprox(DistSquared)/Radius) * Light->LightBrightness * 1024);
 			Light->ExtraTag    = ConsiderTag;
 			Light->SpecialTag  = Factor;
 			Consider[NumConsider++] = Light;
 		}
 	}
 }
-inline INT Compare( const class AActor* A1, const class AActor* A2 )
+static INT Compare( const AActor* A1, const AActor* A2 )
 {
 	return 1 - 2*(A1->LightingTag>A2->LightingTag);
 }
@@ -2134,13 +2106,14 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 
 	// Reject if the proper data structures aren't in place.
 	if
-	(	Actor->Region.iLeaf!=INDEX_NONE
+	(	!Actor->bUnlit
+	&&	Actor->Region.iLeaf!=INDEX_NONE
 	&&	Level->Model->Leaves.Num()
 	&&	Frame->Viewport->Actor->RendMap==REN_DynLight 
-	&&	!Frame->Viewport->Client->NoLighting )
+	&&	!Frame->Viewport->GetOuterUClient()->NoLighting )
 	{
 		// Get actor light cache.
-		INT Delta      = Clamp((INT)((Frame->Viewport->CurrentTime-Frame->Viewport->LastUpdateTime)*768),0,255);
+		INT Delta      = Clamp<INT>( (INT)((Frame->Viewport->CurrentTime-Frame->Viewport->LastUpdateTime)*768), 0, 255 );
 		INT FrameCount = Frame->Viewport->FrameCount;
 		INT* Num       = NULL;
 		struct FInfo
@@ -2151,18 +2124,18 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 		} *Senders;
 		UBOOL FirstSeeActor = 0;
 		QWORD CacheID  = MakeCacheID( CID_ActorLightCache, Actor );
-		Senders        = (FInfo*)GCache.Get( CacheID, *TopItemToUnlock++ );
+		Senders        = (FInfo*)GCache.Get( CacheID, PushUnlock() );
 		if( Senders )
 		{
 			// Look up actors from cache.
 			guardSlow(CacheLook);
 			Num = (INT*)Senders++;
-			INT NewNum=0;
+			INT NewNum = 0;
 			for( INT i=0; i<*Num; i++ )
 			{
 				if( NewNum!=i )
 					Senders[NewNum] = Senders[i];
-				if( GObj.GetIndexedObject(Senders[i].Index)==Senders[i].Actor && !Senders[i].Actor->bDeleteMe )
+				if( UObject::GetIndexedObject(Senders[i].Index)==Senders[i].Actor && !Senders[i].Actor->bDeleteMe )
 					NewNum++;
 			}
 			*Num = NewNum;
@@ -2173,7 +2146,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			// Create cache item.
 			guardSlow(CacheCreate);
 			FirstSeeActor = 1;
-			Senders  = (FInfo*)GCache.Create( CacheID, TopItemToUnlock[-1], (MaxActorLights+1) * sizeof(FInfo) );
+			Senders  = (FInfo*)GCache.Create( CacheID, LastPushed(), (MaxActorLights+1) * sizeof(FInfo) );
 			Num      = (INT*)Senders++;
 			*Num     = 0;
 			unguardSlow;
@@ -2205,16 +2178,20 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 		unguardSlow;
 
 		// Sort considered lights by priority.
-		appSort( Consider, NumConsider );
+		Sort( Consider, NumConsider );
 
 		// Amortized trace visibility.
-		INT NumRealVisible=0, Threshold=-1;
+		INT NumStaticVisible=0, NumRealVisible=0, Threshold=-1;
 		guardSlow(TraceVis);
 		for( INT i=0; i<NumConsider; i++ )
 		{
 			// Determine effective visibility.
 			UBOOL IsVisible;
-			if( Consider[i]->LightingTag<Threshold || NumRealVisible>=DesiredActorLights )
+#if defined(LEGEND) //LEGEND
+			if( Consider[i]->LightingTag<Threshold || NumRealVisible>=GLODActorLights )
+#else
+			if( Consider[i]->LightingTag<Threshold || (Consider[i]->bStatic ? NumStaticVisible : NumRealVisible)>=DesiredActorLights )
+#endif
 			{
 				IsVisible = 0;
 			}
@@ -2222,7 +2199,7 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			{
 				IsVisible = 1;
 			}
-			else if( FirstSeeActor || ((FrameCount ^ Consider[i]->GetIndex())&7)==0 )
+			else if( FirstSeeActor || ((FrameCount ^ Consider[i]->GetIndex())&15)==0 )
 			{
 				FCheckResult Hit(0);
 				IsVisible = Level->Model->LineCheck( Hit, NULL, Consider[i]->Location, Actor->Location, FVector(0,0,0), 0 );
@@ -2239,18 +2216,17 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 			{
 				// This light is considered visible.
 				NumRealVisible++;
+				if( Consider[i]->bStatic )
+					NumStaticVisible++;
 				if( Threshold==-1 )
 					Threshold = Consider[i]->LightingTag/8;
 				AddLight( Actor, Consider[i] );
-				Consider[i]->SpecialTag |= 1;
-
-				// Update factor.
-				Consider[i]->SpecialTag = Min( (INT)Consider[i]->SpecialTag+Delta, 255 ) | 1;
+				Consider[i]->SpecialTag = Min<INT>( (INT)Consider[i]->SpecialTag+Delta, 255 ) | 1;
 			}
 			else
 			{
 				// This light is not considered visible.
-				Consider[i]->SpecialTag = Max( (INT)Consider[i]->SpecialTag-Delta, 0 ) & ~1;
+				Consider[i]->SpecialTag = Max<INT>( (INT)Consider[i]->SpecialTag-Delta, 0 ) & ~1;
 				if( Consider[i]->SpecialTag>0 )
 					AddLight( Actor, Consider[i] );
 			}
@@ -2293,11 +2269,16 @@ DWORD FLightManager::SetupForActor( FSceneNode* InFrame, AActor* InActor, FVolAc
 
 		// Set up the lights.
 		guardSlow(SetupLights);
+		LastVtric = FirstVtric;
 		for( FLightInfo* Light=FirstLight; Light<LastLight; Light++ )
 		{
-			Light->ComputeFromActor( LightMap, Frame, 0 );
+			Light->ComputeFromActor( NULL, Frame );
 			Light->FloatColor *= Light->Actor->SpecialTag/255.0;
+			if( Light->IsVolumetric )
+				*LastVtric++ = Light;
 		}
+		if( LastVtric != FirstVtric )
+			appQsort( FirstVtric, LastVtric-FirstVtric, sizeof(FLightInfo*), LightInfoDistCompare );
 		unguardSlow;
 	}
 	STAT(GStat.MeshLightCount+=(LastLight-FirstLight));

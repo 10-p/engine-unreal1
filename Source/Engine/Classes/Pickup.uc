@@ -1,15 +1,14 @@
 //=============================================================================
 // Pickup items.
 //=============================================================================
-class Pickup expands Inventory
-	localized
+class Pickup extends Inventory
 	abstract;
 
 var inventory Inv;
 var travel int NumCopies;
 var() bool bCanHaveMultipleCopies;  // if player can possess more than one of this
 var() bool bCanActivate;			// Item can be selected and activated
-var() localized String[64] ExpireMessage; // Messages shown when pickup charge runs out
+var() localized String ExpireMessage; // Messages shown when pickup charge runs out
 var() bool bAutoActivate;
 
 replication
@@ -17,6 +16,12 @@ replication
 	// Things the server should send to the client.
 	reliable if( Role==ROLE_Authority && bNetOwner )
 		NumCopies;
+}
+
+function TravelPostAccept()
+{
+	Super.TravelPostAccept();
+	PickupFunction(Pawn(Owner));
 }
 
 //
@@ -30,7 +35,14 @@ function bool HandlePickupQuery( inventory Item )
 		if (bCanHaveMultipleCopies) 
 		{   // for items like Artifact
 			NumCopies++;
-			Pawn(Owner).ClientMessage(PickupMessage);				
+			if (Level.Game.LocalLog != None)
+				Level.Game.LocalLog.LogPickup(Item, Pawn(Owner));
+			if (Level.Game.WorldLog != None)
+				Level.Game.WorldLog.LogPickup(Item, Pawn(Owner));
+			if ( Item.PickupMessageClass == None )
+				Pawn(Owner).ClientMessage(item.PickupMessage, 'Pickup');
+			else
+				Pawn(Owner).ReceiveLocalizedMessage( item.PickupMessageClass, 0, None, None, item.Class );
 			Item.PlaySound (Item.PickupSound,,2.0);
 			Item.SetRespawn();
 		}
@@ -38,8 +50,15 @@ function bool HandlePickupQuery( inventory Item )
 		{		
 			if ( Charge<Item.Charge )	
 				Charge= Item.Charge;
-			Pawn(Owner).ClientMessage(PickupMessage);						
-			Item.PlaySound (PickupSound,,2.0);
+			if (Level.Game.LocalLog != None)
+				Level.Game.LocalLog.LogPickup(Item, Pawn(Owner));
+			if (Level.Game.WorldLog != None)
+				Level.Game.WorldLog.LogPickup(Item, Pawn(Owner));
+			if ( Item.PickupMessageClass == None )
+				Pawn(Owner).ClientMessage(item.PickupMessage, 'Pickup');
+			else
+				Pawn(Owner).ReceiveLocalizedMessage( item.PickupMessageClass, 0, None, None, item.Class );
+			Item.PlaySound (item.PickupSound,,2.0);
 			Item.SetReSpawn();
 		}
 		return true;				
@@ -69,12 +88,19 @@ auto state Pickup
 		if ( ValidTouch(Other) ) 
 		{
 			Copy = SpawnCopy(Pawn(Other));
+			if (Level.Game.LocalLog != None)
+				Level.Game.LocalLog.LogPickup(Self, Pawn(Other));
+			if (Level.Game.WorldLog != None)
+				Level.Game.WorldLog.LogPickup(Self, Pawn(Other));
 			if (bActivatable && Pawn(Other).SelectedItem==None) 
 				Pawn(Other).SelectedItem=Copy;
 			if (bActivatable && bAutoActivate && Pawn(Other).bAutoActivate) Copy.Activate();
-			Pawn(Other).ClientMessage(PickupMessage);	// add to inventory and run pickupfunction	
+			if ( PickupMessageClass == None )
+				Pawn(Other).ClientMessage(PickupMessage, 'Pickup');
+			else
+				Pawn(Other).ReceiveLocalizedMessage( PickupMessageClass, 0, None, None, Self.Class );
 			PlaySound (PickupSound,,2.0);	
-			PickupFunction(Pawn(Other));
+			Pickup(Copy).PickupFunction(Pawn(Other));
 		}
 	}
 
@@ -96,12 +122,20 @@ function UsedUp()
 {
 	if ( Pawn(Owner) != None )
 	{
+		bActivatable = false;
 		Pawn(Owner).NextItem();
 		if (Pawn(Owner).SelectedItem == Self) {
 			Pawn(Owner).NextItem();	
 			if (Pawn(Owner).SelectedItem == Self) Pawn(Owner).SelectedItem=None;
 		}
-		Pawn(Owner).ClientMessage(ExpireMessage);	
+		if (Level.Game.LocalLog != None)
+			Level.Game.LocalLog.LogItemDeactivate(Self, Pawn(Owner));
+		if (Level.Game.WorldLog != None)
+			Level.Game.WorldLog.LogItemDeactivate(Self, Pawn(Owner));
+		if ( ItemMessageClass != None )
+			Pawn(Owner).ReceiveLocalizedMessage( ItemMessageClass, 0, None, None, Self.Class );
+		else
+			Pawn(Owner).ClientMessage(ExpireMessage);	
 	}
 	Owner.PlaySound(DeactivateSound);
 	Destroy();

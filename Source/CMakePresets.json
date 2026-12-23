@@ -4,51 +4,94 @@
   "configurePresets": [
     {
       "name": "native",
-      "displayName": "Native x86 (SDL2 + desktop GL/GLES2/Software, OpenAL audio)",
-      "description": "32-bit native build (needs a 32-bit SDL2; openal-soft is fetched, built and copied beside the binary as libopenal.so.1). The web's renderers plus desktop GL (NOpenGLDrv), and OpenAL audio. BUILD_STATIC links every package into one Unreal.bin: no Core.so/Engine.so beside it, and appGetDllHandle resolves through the internal UNREAL_STATIC registry instead of dlopen (SDL2, libGL and libopenal.so.1 stay dynamic). Builds in build-native/.",
+      "displayName": "Native x86 (SDL2, all five renderers, one binary)",
+      "description": "32-bit native build (needs a 32-bit SDL2). The full renderer set: NOpenGLESDrv, XOpenGLDrv, OpenGLDrv/UTGLR (system GL), SoftDrv and NullDrv. BUILD_STATIC links every package into one UnrealTournament binary: appGetDllHandle resolves through the internal UNREAL_STATIC registry instead of dlopen, and only system libraries (SDL2, libGL) and the bundled libopenal.so.1 stay dynamic. NOpenGLESDrv and XOpenGLDrv co-link because Thirdparty/glad_es carries a private symbol prefix. Builds in build-native/.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-native",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS": "-m32 -DASM=0",
-        "CMAKE_CXX_FLAGS": "-m32 -DASM=0",
-        "BUILD_STATIC": "ON",
+        "CMAKE_C_FLAGS": "-m32",
+        "CMAKE_CXX_FLAGS": "-m32",
         "BUILD_EDITOR": "ON",
-        "BUILD_WINDRV": "OFF",
-        "BUILD_NOPENGLDRV": "ON",
-        "BUILD_NOPENGLESDRV": "ON",
-        "BUILD_SOFTDRV": "ON",
-        "BUILD_NULLDRV": "ON",
-        "BUILD_NULLSOUNDDRV": "ON",
-        "BUILD_NOPENALDRV": "ON"
+        "BUILD_DCUTIL": "OFF",
+        "BUILD_XOPENGLDRV": "ON",
+        "BUILD_UTGLR": "ON",
+        "BUILD_NOPENALDRV": "ON",
+        "BUILD_STATIC": "ON"
       }
     },
     {
       "name": "native64",
-      "displayName": "Native x86_64 (LP64) -- the 64-bit `native`",
-      "description": "64-bit (LP64) native build: the same one-binary package set as `native`, compiled for x86_64 instead of -m32 (needs the amd64 libsdl2-dev). Retail 32-bit .u packages run unchanged. Builds in build-native64/.",
+      "displayName": "Native x86_64 (LP64), the 64-bit twin of `native`",
+      "description": "64-bit (LP64) native build: the same one-binary package set as `native`, compiled for x86_64 instead of -m32. Needs the amd64 SDL2 development files (libsdl2-dev) for the client; ucc-bin needs no SDL, GL or audio. Retail 32-bit .u packages run unchanged: script object references stay 4-byte slots holding the object index, and the reflected-class headers are pack(4). Builds in build-native64/.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-native64",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS": "-DASM=0",
-        "CMAKE_CXX_FLAGS": "-DASM=0",
         "UE_ALLOW_64BIT": "ON",
-        "BUILD_STATIC": "ON",
         "BUILD_EDITOR": "ON",
-        "BUILD_WINDRV": "OFF",
-        "BUILD_NOPENGLDRV": "ON",
-        "BUILD_NOPENGLESDRV": "ON",
-        "BUILD_SOFTDRV": "ON",
-        "BUILD_NULLDRV": "ON",
-        "BUILD_NULLSOUNDDRV": "ON",
-        "BUILD_NOPENALDRV": "ON"
+        "BUILD_DCUTIL": "OFF",
+        "BUILD_XOPENGLDRV": "ON",
+        "BUILD_UTGLR": "ON",
+        "BUILD_NOPENALDRV": "ON",
+        "BUILD_STATIC": "ON"
       }
+    },
+    {
+      "name": "android-arm64",
+      "displayName": "Android arm64 -- the game as libUT99.so",
+      "description": "The playable client as one shared library for arm64-v8a (SDL2 fetched and built shared beside it, openal-soft and libxmp static, XOpenGLDrv on GLES 3, OpenGLDrv/UTGLR through gl4es and NOpenGLESDrv on GLES 2, SoftDrv, NullDrv): the same configure the Gradle project in Android/ runs, for a build without the APK. Needs ANDROID_NDK_HOME. Builds in build-android-arm64-client/.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/../build-android-arm64-client",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-30",
+        "ANDROID_STL": "c++_shared",
+        "BUILD_STATIC": "ON",
+        "USE_SDL": "ON",
+        "BUILD_DCUTIL": "OFF"
+      }
+    },
+    {
+      "name": "android-arm64-ucc",
+      "displayName": "Android arm64 -- headless ucc-bin only",
+      "description": "The dedicated server and commandlets as one Android executable (no SDL, no renderer, no audio, no APK): the 64-bit engine on an ARM device, run from adb shell. Needs ANDROID_NDK_HOME (e.g. ~/Android/Sdk/ndk/30.0.14904198). Builds in build-android-arm64/.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/../build-android-arm64",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-24",
+        "ANDROID_STL": "c++_static",
+        "BUILD_STATIC": "ON",
+        "USE_SDL": "OFF",
+        "BUILD_UNREALTOURNAMENT": "OFF",
+        "BUILD_EDITOR": "ON",
+        "BUILD_DCUTIL": "OFF",
+        "BUILD_NOPENGLESDRV": "OFF",
+        "BUILD_XOPENGLDRV": "OFF",
+        "BUILD_UTGLR": "OFF",
+        "BUILD_SOFTDRV": "OFF",
+        "BUILD_NULLDRV": "OFF",
+        "BUILD_NULLSOUNDDRV": "OFF",
+        "BUILD_NOPENALDRV": "OFF"
+      }
+    },
+    {
+      "name": "android-armv7-ucc",
+      "inherits": "android-arm64-ucc",
+      "displayName": "Android armv7 -- headless ucc-bin only, the 32-bit control",
+      "description": "The same headless ucc-bin for armeabi-v7a: the 32-bit width control on the same ARM device. Builds in build-android-armv7/.",
+      "binaryDir": "${sourceDir}/../build-android-armv7",
+      "cacheVariables": { "ANDROID_ABI": "armeabi-v7a" }
     },
     {
       "name": "wasm",
       "displayName": "Web (Emscripten/WASM) -- dev default",
-      "description": "Emscripten web build: -O2 + DWARF + assertions. The everyday dev build — named stacks and readable errors while the engine still runs at a playable speed. Builds in build-wasm/. Run `source <emsdk>/emsdk_env.sh` first (sets EMSDK).",
+      "description": "Emscripten web build: -O2 + DWARF + assertions. The everyday dev build: named stacks and readable errors at a playable speed. Builds in build-wasm/. Run `source <emsdk>/emsdk_env.sh` first (sets EMSDK).",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-wasm",
       "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
@@ -57,7 +100,7 @@
     {
       "name": "wasm-debug",
       "displayName": "Web (Emscripten/WASM) -- -O0, last resort",
-      "description": "Emscripten web build: -O0, nothing inlined, every local live. Reach for it when the optimiser is the suspect — a bug that shows at one -O level and not another is almost always undefined behaviour. Builds in build-wasm-debug/.",
+      "description": "Emscripten web build: -O0, nothing inlined, every local live. For when the optimiser is the suspect: a bug that shows at one -O level and not another is almost always undefined behaviour. Builds in build-wasm-debug/.",
       "inherits": "wasm",
       "binaryDir": "${sourceDir}/../build-wasm-debug",
       "cacheVariables": { "UE_WEB_DEBUG": "ON" }
@@ -65,29 +108,29 @@
     {
       "name": "wasm-perf",
       "inherits": "wasm",
-      "displayName": "Web (Emscripten/WASM) -- max performance",
-      "description": "Emscripten shipping build: -O2 compile, -O3 link, no debug info, no assertions. Builds in build-wasm-perf/.",
+      "displayName": "Web (Emscripten/WASM) -- shipping build",
+      "description": "Emscripten shipping build: compiled at -O2, linked at -O3 -g0 without assertions, a symbol map beside the loader. Builds in build-wasm-perf/.",
       "binaryDir": "${sourceDir}/../build-wasm-perf",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "UE_WEB_PERF": "ON" }
     },
     {
       "name": "windows",
       "displayName": "Windows x86 (MinGW-w64) -- one .exe + OpenAL32.dll",
-      "description": "32-bit Windows build. Cross-compiles from Linux via the toolchain file (i686-w64-mingw32 + a fetched SDL2); the same preset works from an MSYS2 MINGW32 prompt, where pacman's SDL2 answers instead. BUILD_STATIC links every package into the exe — no Core.dll/Engine.dll, and appGetDllHandle resolves through the internal registry, not LoadLibrary. Renderers are NOpenGL (desktop GL via opengl32) + SoftDrv + NullDrv, the last two CPU-only so it still verifies headless under wine+Xvfb; no NOpenGLES (a GLES2 context on Windows needs ANGLE's libEGL.dll/libGLESv2.dll beside the exe). Builds in build-windows/.",
+      "description": "32-bit Windows build. Cross-compiles from Linux via the toolchain file (i686-w64-mingw32 + a fetched SDL2); the same preset works from an MSYS2 MINGW32 prompt, where pacman's SDL2 answers instead. BUILD_STATIC links every package into the exe: appGetDllHandle resolves through the internal registry, not LoadLibrary. Renderers: UTGLR (OpenGLDrv) and XOpenGLDrv, hardware GL through the system opengl32 (every entry point via SDL_GL_GetProcAddress, so nothing GL ships beside the exe), plus SoftDrv and NullDrv (CPU-only, so the build also runs headless under wine+Xvfb). Audio is NOpenALDrv (OpenAL Soft + libxmp); the build copies OpenAL32.dll next to the exe. BUILD_EDITOR is on: game content references Editor classes (bot meshes and skins). Builds in build-windows/.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/../build-windows",
       "toolchainFile": "${sourceDir}/cmake/toolchain-mingw-w64.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS": "-DASM=0",
-        "CMAKE_CXX_FLAGS": "-DASM=0",
         "BUILD_STATIC": "ON",
         "BUILD_EDITOR": "ON",
-        "BUILD_WINDRV": "OFF",
-        "BUILD_NOPENGLDRV": "ON",
-        "BUILD_NOPENGLESDRV": "OFF",
+        "BUILD_DCUTIL": "OFF",
         "BUILD_SOFTDRV": "ON",
         "BUILD_NULLDRV": "ON",
+        "BUILD_NOPENGLESDRV": "OFF",
+        "BUILD_XOPENGLDRV": "ON",
+        "BUILD_UTGLR": "ON",
+        "USE_GL4ES": "OFF",
         "BUILD_NULLSOUNDDRV": "ON",
         "BUILD_NOPENALDRV": "ON"
       }
@@ -107,6 +150,9 @@
   "buildPresets": [
     { "name": "native", "configurePreset": "native" },
     { "name": "native64", "configurePreset": "native64" },
+    { "name": "android-arm64", "configurePreset": "android-arm64" },
+    { "name": "android-arm64-ucc", "configurePreset": "android-arm64-ucc" },
+    { "name": "android-armv7-ucc", "configurePreset": "android-armv7-ucc" },
     { "name": "wasm", "configurePreset": "wasm" },
     { "name": "wasm-debug", "configurePreset": "wasm-debug" },
     { "name": "wasm-perf", "configurePreset": "wasm-perf" },

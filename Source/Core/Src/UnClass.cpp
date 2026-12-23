@@ -1,12 +1,14 @@
 /*=============================================================================
 	UnClass.cpp: Object class implementation.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
 
 #include "CorePrivate.h"
+
+#define VF_HASH_VARIABLES 0 /* Undecided!! */
 
 /*-----------------------------------------------------------------------------
 	FPropertyTag.
@@ -24,7 +26,8 @@ struct FPropertyTag
 		FArchiveCountSize( FArchive& InSaveAr )
 		: Size(0), SaveAr(InSaveAr)
 		{
-			ArIsSaving = 1;
+			ArIsSaving     = InSaveAr.IsSaving();
+			ArIsPersistent = InSaveAr.IsPersistent();
 		}
 		INT Size;
 	private:
@@ -39,10 +42,9 @@ struct FPropertyTag
 			INT Index = SaveAr.MapName(&Name);
 			return *this << AR_INDEX(Index);
 		}
-		FArchive& Serialize( void* V, int Length )
+		void Serialize( void* V, INT Length )
 		{
 			Size += Length;
-			return *this;
 		}
 	};
 
@@ -86,14 +88,14 @@ struct FPropertyTag
 		:	Size<=65536 ? 0x60
 		:			      0x70);
 		UBoolProperty* Bool = Cast<UBoolProperty>( Property );
-		if( ArrayIndex || (Bool && (*(DWORD*)Value & Bool->BitMask)) )
+		if( ArrayIndex || (Bool && (*(BITFIELD*)Value & Bool->BitMask)) )
 			Info |= 0x80;
 	}
 
 	// Serializer.
 	friend FArchive& operator<<( FArchive& Ar, FPropertyTag& Tag )
 	{
-		static char PrevTag[NAME_SIZE]="";
+		static TCHAR PrevTag[NAME_SIZE]=TEXT("");
 		guard(FPropertyTag<<);
 		BYTE SizeByte;
 		_WORD SizeWord;
@@ -176,21 +178,21 @@ struct FPropertyTag
 		}
 		else Tag.ArrayIndex = 0;
 		return Ar;
-		unguardf(( "(After %s)", PrevTag ));
+		unguardf(( TEXT("(After %s)"), PrevTag ));
 	}
 
 	// Property serializer.
 	void SerializeTaggedProperty( FArchive& Ar, UProperty* Property, BYTE* Value )
 	{
 		guard(FPropertyTag::SerializeTaggedProperty);
-		if( Property->GetClass()==UBoolProperty::StaticClass )
+		if( Property->GetClass()==UBoolProperty::StaticClass() )
 		{
-			UBoolProperty* Bool = CastChecked<UBoolProperty>( Property );
+			UBoolProperty* Bool = (UBoolProperty*)Property;
 			check(Bool->BitMask!=0);
 			if( Ar.IsLoading() )				
 			{
-				if( Info&0x80)	*(DWORD *)Value |=  Bool->BitMask;
-				else			*(DWORD *)Value &= ~Bool->BitMask;
+				if( Info&0x80)	*(BITFIELD*)Value |=  Bool->BitMask;
+				else			*(BITFIELD*)Value &= ~Bool->BitMask;
 			}
 		}
 		else
@@ -205,11 +207,11 @@ struct FPropertyTag
 	UField implementation.
 -----------------------------------------------------------------------------*/
 
-UField::UField( EIntrinsicConstructor, UClass* InClass, FName InName, FName InPackageName )
-: UObject( EC_IntrinsicConstructor, InClass, InName, InPackageName )
-, SuperField( NULL )
-, Next( NULL )
-, HashNext( NULL )
+UField::UField( ENativeConstructor, UClass* InClass, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags, UField* InSuperField )
+: UObject				( EC_NativeConstructor, InClass, InName, InPackageName, InFlags )
+, SuperField			( InSuperField )
+, Next					( NULL )
+, HashNext				( NULL )
 {}
 UField::UField( UField* InSuperField )
 :	SuperField( InSuperField )
@@ -218,7 +220,7 @@ UClass* UField::GetOwnerClass()
 {
 	guardSlow(UField::GetOwnerClass);
 	UObject* Obj;
-	for( Obj=this; Obj->GetClass()!=UClass::StaticClass; Obj=Obj->GetParent() );
+	for( Obj=this; Obj->GetClass()!=UClass::StaticClass(); Obj=Obj->GetOuter() );
 	return (UClass*)Obj;
 	unguardSlow;
 }
@@ -230,14 +232,14 @@ void UField::Bind()
 void UField::PostLoad()
 {
 	guard(UField::PostLoad);
-	UObject::PostLoad();
+	Super::PostLoad();
 	Bind();
 	unguard;
 }
 void UField::Serialize( FArchive& Ar )
 {
 	guard(UField::Serialize);
-	UObject::Serialize( Ar );
+	Super::Serialize( Ar );
 
 	Ar << SuperField << Next;
 	if( Ar.IsLoading() )
@@ -245,61 +247,29 @@ void UField::Serialize( FArchive& Ar )
 
 	unguardobj;
 }
-IMPLEMENT_CLASS(UField)
-
-/*-----------------------------------------------------------------------------
-	Hash building.
------------------------------------------------------------------------------*/
-
-// Virtual function hash builder.
-static void BuildVfHashes( UStruct* Struct )
+INT UField::GetPropertiesSize()
 {
-	guard(BuildVfHashes);
-
-	// Link the references.
-	UObjectProperty** RefLink = &Struct->RefLink;
-	for( TFieldIterator<UObjectProperty> ItR(Struct); ItR; ++ItR,RefLink=&(*RefLink)->NextReference )
-		*RefLink = *ItR;
-	*RefLink = NULL;
-
-	// Link the structs.
-	UStructProperty** StructLink = &Struct->StructLink;
-	for( TFieldIterator<UStructProperty> ItS(Struct); ItS; ++ItS,StructLink=&(*StructLink)->NextStruct )
-		*StructLink = *ItS;
-	*StructLink = NULL;
-
-	// Handle state stuff.
-	UState* State = Cast<UState>( Struct );
-	if( State )
-	{
-		// Allocate hash.
-		if( !State->VfHash )
-			State->VfHash = new UField*[UField::HASH_COUNT];
-
-		// Initialize hash.
-		UField** PrevLink[UField::HASH_COUNT];
-		for( INT i=0; i<UField::HASH_COUNT; i++ )
-		{
-			State->VfHash[i] = NULL;
-			PrevLink[i] = &State->VfHash[i];
-		}
-
-		// Add all stuff at this node to the hash.
-		for( TFieldIterator<UStruct> It(State); It; ++It )
-		{
-			INT iHash          = It->GetFName().GetIndex() & (UField::HASH_COUNT-1);
-			*PrevLink[iHash]   = *It;
-			PrevLink[iHash]    = &It->HashNext;
-			It->HashNext       = NULL;
-		}
-	}
-
-	// Build hash for child states.
-	for( TFieldIterator<UStruct> It(Struct); It && It.GetStruct()==Struct; ++It )
-		BuildVfHashes( *It );
-
+	return 0;
+}
+UBOOL UField::MergeBools()
+{
+	return 1;
+}
+void UField::AddCppProperty( UProperty* Property )
+{
+	guard(UField::AddCppProperty);
+	appErrorf(TEXT("UField::AddCppProperty"));
 	unguard;
 }
+void UField::Register()
+{
+	guard(UField::Register);
+	Super::Register();
+	if( SuperField )
+		SuperField->ConditionalRegister();
+	unguard;
+}
+IMPLEMENT_CLASS(UField)
 
 /*-----------------------------------------------------------------------------
 	UStruct implementation.
@@ -308,19 +278,24 @@ static void BuildVfHashes( UStruct* Struct )
 //
 // Constructors.
 //
-UStruct::UStruct( EIntrinsicConstructor, INT InSize, FName InName, FName InPackageName )
-:	UField( EC_IntrinsicConstructor, UClass::StaticClass, InName, InPackageName )
-,	ScriptText( NULL )
-,	Children( NULL )
-,	PropertiesSize( InSize )
-,	FriendlyName( InName )
-,	TextPos( 0 )
-,	Line( 0 )
+UStruct::UStruct( ENativeConstructor, INT InSize, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags, UStruct* InSuperStruct )
+:	UField			( EC_NativeConstructor, UClass::StaticClass(), InName, InPackageName, InFlags, InSuperStruct )
+,	ScriptText		( NULL )
+,	Children		( NULL )
+,	PropertiesSize	( InSize )
+,	Script			()
+,	TextPos			( 0 )
+,	Line			( 0 )
+,	RefLink			( NULL )
+,	StructLink		( NULL )
+,	PropertyLink	( NULL )
+,	ConfigLink	    ( NULL )
+,	ConstructorLink	( NULL )
+,	FriendlyName	( /*Uninitialized*/ )
 {
-	// Layout guard: record the native C++ sizeof (InSize) keyed by object pointer, so LinkOffsets can compare
-	// it with the size derived from the loaded .u property offsets.
-	// Plain globals (BSS): safe at the static-init time these intrinsic constructors run. The names are the
-	// ones tools/dev/layout-sweep.gdb reads.
+	// Layout guard: record the native C++ sizeof (InSize) keyed by object pointer, so UStruct::Link can
+	// compare it with the size derived from the loaded .u property offsets (a mismatch is fatal). Plain
+	// globals (BSS), safe at the static-init time these native constructors run.
 	extern UStruct* GLayoutStructs[]; extern INT GLayoutSizes[]; extern INT GLayoutCount;
 	if( GLayoutCount < 4096 ) { GLayoutStructs[GLayoutCount]=this; GLayoutSizes[GLayoutCount]=InSize; GLayoutCount++; }
 }
@@ -332,172 +307,225 @@ UStruct::UStruct( UStruct* InSuperStruct )
 {}
 
 //
-// Native placeholders. A few script variables stand in for C++ data that script never touches: the object
-// header, the vtable pointer of a secondary C++ base, a private pointer. The packages declare them as ints, sized
-// for 32-bit pointers, so on LP64 the C++ data is larger than its script stand-in. LinkOffsets gives each one the
-// size of its C++ counterpart on this target, so every later member sits at the same offset in C++ and script.
-// Sizes come from the C++ types wherever Core can see them; on 32-bit targets each equals the script's own size.
-// The layout guard in LinkOffsets and tools/dev/layout-sweep.gdb verify the result. The lookup compares
-// strings: a name cached here could be purged by garbage collection when unreferenced and its index reused.
+// Add a property.
+//
+void UStruct::AddCppProperty( UProperty* Property )
+{
+	guard(UStruct::AddCppProperty);
+	Property->Next = Children;
+	Children       = Property;
+	unguard;
+}
+
+//
+// Register.
+//
+void UStruct::Register()
+{
+	guard(UStruct::Register);
+	Super::Register();
+
+	// Friendly name.
+	FriendlyName = GetFName();
+
+	unguard;
+}
+
+//
+// Native placeholders. A few script variables stand in for C++ data that script never
+// touches: the object header, the vtable pointer of a secondary C++ base, a private pointer. The retail
+// packages declare them as ints -- sized for 32-bit pointers -- so on LP64 the C++ data is larger than
+// its script stand-in and every later member would sit at a different offset in C++ than in script.
+// Link gives each one the size of its C++ counterpart on this target instead. Sizes come from the C++
+// types wherever Core can see them; on every 32-bit target each entry equals the script's own size, so
+// nothing changes there. The layout guard below and tools/dev/layout-sweep.gdb verify the result.
 //
 static INT NativePlaceholderSize( UStruct* Owner, UProperty* Property )
 {
-	// Object.DynamicString is an empty script struct standing in for a C++ FString (Player.TravelItems): script
-	// gives it 0 bytes, C++ 12 (16 on LP64). It occupies an FString in the class layout; its element size stays
-	// 0, so script's struct copies still copy nothing -- a byte copy of an FString would share its buffer.
-	UStructProperty* StructProperty = Cast<UStructProperty>( Property );
-	if
-	(	StructProperty
-	&&	appStricmp( StructProperty->Struct->GetName(), "DynamicString" )==0
-	&&	StructProperty->Struct->GetParent() && appStricmp( StructProperty->Struct->GetParent()->GetName(), "Object" )==0 )
-		return sizeof(FString) * Property->ArrayDim;
-	if( !Cast<UIntProperty>(Property) || !Cast<UClass>(Owner) || !Owner->GetParent() )
+	// Every placeholder is an int member of a class; nothing else is looked up. The lookup is by string: a
+	// cached FName would be purged by garbage collection when unreferenced and its index reused for another name.
+	if( !Cast<UIntProperty>(Property) || !Cast<UClass>(Owner) || !Owner->GetOuter() )
 		return 0;
-	static const struct { const char* Package; const char* Struct; const char* Property; INT Size; } Placeholders[] =
+	static const struct { const TCHAR* Package; const TCHAR* Struct; const TCHAR* Property; INT Size; } Placeholders[] =
 	{
-		{ "Core",   "Object",       "ObjectInternal",    FObjectManager::ObjectHeaderSize() },	// vtable .. LinkerIndex
-		{ "Core",   "Subsystem",    "ExecVtbl",          (INT)sizeof(FExec) },
-		{ "Engine", "Console",      "vtblOut",           (INT)sizeof(FOutputDevice) },
-		{ "Engine", "Player",       "vfOut",             (INT)sizeof(FOutputDevice) },
-		{ "Engine", "Canvas",       "FramePtr",          (INT)sizeof(void*) },	// FSceneNode*
-		{ "Editor", "EditorEngine", "NotifyVtbl",        (INT)sizeof(FNotifyHook) },
-		{ "Editor", "EditorEngine", "Pad",               (INT)(4*sizeof(void*) + 4*sizeof(INT)) },	// 4 W* + AutosaveCounter + Pad[3]
-		{ "Editor", "EditorEngine", "ConstraintsVtbl",   (INT)sizeof(void*) },	// FEditorConstraints' vtable
-		{ "Fire",   "WaterTexture", "SourceFields",      (INT)sizeof(void*) },	// BYTE*
-		{ "Fire",   "WetTexture",   "LocalSourceBitmap", (INT)sizeof(void*) },	// BYTE*
-		{ "Fire",   "IceTexture",   "LocalSource",       (INT)sizeof(void*) },	// BYTE* LocalSourceBitmap
+		// vtable, Index, HashNext, StateFrame, _Linker, _LinkerIndex: everything before Outer.
+		{ TEXT("Core"),   TEXT("Object"),          TEXT("ObjectInternal"),     (INT)(sizeof(UObject) - sizeof(UObject*) - sizeof(DWORD) - sizeof(FName) - sizeof(UClass*)) },
+		{ TEXT("Core"),   TEXT("Subsystem"),       TEXT("ExecVtbl"),           (INT)sizeof(FExec) },
+		{ TEXT("Engine"), TEXT("Console"),         TEXT("vtblOut"),            (INT)sizeof(FOutputDevice) },
+		{ TEXT("Engine"), TEXT("Player"),          TEXT("vfOut"),              (INT)sizeof(FOutputDevice) },
+		{ TEXT("Engine"), TEXT("Player"),          TEXT("vfExec"),             (INT)sizeof(FExec) },
+		{ TEXT("Engine"), TEXT("Canvas"),          TEXT("FramePtr"),           (INT)sizeof(void*) },	// FSceneNode*
+		{ TEXT("Engine"), TEXT("Canvas"),          TEXT("RenderPtr"),          (INT)sizeof(void*) },	// URenderBase*
+		{ TEXT("Engine"), TEXT("ScriptedTexture"), TEXT("Junk1"),              (INT)sizeof(void*) },	// UTexture* OldSourceTex
+		{ TEXT("Engine"), TEXT("ScriptedTexture"), TEXT("Junk2"),              (INT)sizeof(void*) },	// BYTE* LocalSourceBitmap
+		{ TEXT("Engine"), TEXT("ScriptedTexture"), TEXT("Junk3"),              (INT)sizeof(void*) },	// TMap<...>* PaletteMap
+		{ TEXT("Engine"), TEXT("StatLog"),         TEXT("Context"),            (INT)sizeof(void*) },	// FMD5Context*
+		{ TEXT("Engine"), TEXT("StatLogFile"),     TEXT("LogAr"),              (INT)sizeof(void*) },	// FArchive*
+		{ TEXT("Editor"), TEXT("EditorEngine"),    TEXT("NotifyVtbl"),         (INT)sizeof(FNotifyHook) },
+		{ TEXT("Editor"), TEXT("EditorEngine"),    TEXT("Pad"),                (INT)(4*sizeof(void*) + 4*sizeof(INT)) },	// 4 W* + AutosaveCounter + Pad[3]
+		{ TEXT("Editor"), TEXT("EditorEngine"),    TEXT("ConstraintsVtbl"),    (INT)sizeof(void*) },	// FEditorConstraints' vtable
+		{ TEXT("Fire"),   TEXT("WaterTexture"),    TEXT("SourceFields"),       (INT)sizeof(void*) },	// BYTE*
+		{ TEXT("Fire"),   TEXT("WetTexture"),      TEXT("LocalSourceBitmap"),  (INT)sizeof(void*) },	// BYTE*
+		{ TEXT("Fire"),   TEXT("IceTexture"),      TEXT("LocalSource"),        (INT)sizeof(void*) },	// BYTE*
+		{ TEXT("IpDrv"),  TEXT("InternetLink"),    TEXT("PrivateResolveInfo"), (INT)sizeof(void*) },	// FResolveInfo*
+		{ TEXT("UWeb"),   TEXT("WebResponse"),     TEXT("ReplacementMap"),     (INT)sizeof(TMap<FString,FString>) },
+		{ TEXT("UWeb"),   TEXT("WebRequest"),      TEXT("VariableMap"),        (INT)sizeof(TMultiMap<FString,FString>) },
 	};
-	const char* StructName = Owner->GetName();
+	const TCHAR* StructName = Owner->GetName();
 	for( INT i=0; i<ARRAY_COUNT(Placeholders); i++ )
 		if
 		(	appStricmp( StructName, Placeholders[i].Struct )==0
 		&&	appStricmp( Property->GetName(), Placeholders[i].Property )==0
-		&&	appStricmp( Owner->GetParent()->GetName(), Placeholders[i].Package )==0 )
+		&&	appStricmp( Owner->GetOuter()->GetName(), Placeholders[i].Package )==0 )
 			return Placeholders[i].Size;
 	return 0;
 }
 
 //
-// The compiled-script (32-bit) layout. Packages are the 32-bit format every engine reads: an object reference
-// is 4 bytes there, a struct holding one or a DynamicArray correspondingly small. The runtime layout is
-// LinkOffsets'; wherever a size or offset is written into a package or into bytecode (the compiler's
-// None-context and switch sizes, EX_BeginFunction, a function's ParmsSize and ReturnValueOffset) it must be
-// this one, so a 64-bit engine writes the bytes a 32-bit one does. It replays LinkOffsets' walk with the
-// format's element sizes; exact because every alignment is at most 4.
-//
-CORE_API INT ScriptFormatElementSize( UProperty* Property, INT& Alignment )
-{
-	Alignment = 4;
-	if( Cast<UByteProperty>(Property) )		{ Alignment = 1; return 1; }
-	if( Cast<UStringProperty>(Property) )	{ Alignment = 1; return Property->GetElementSize(); }	// char[StringSize]
-	if( Cast<UObjectProperty>(Property) )	return 4;
-	if( UStructProperty* StructProperty = Cast<UStructProperty>(Property) )
-	{
-		INT Size = ScriptFormatStructSize( StructProperty->Struct );
-		Alignment = Size==2 ? 2 : Size>=4 ? 4 : 1;
-		return Size;
-	}
-	return Property->GetElementSize();	// int, float, name, bool: 4 bytes on every width
-}
-static INT ScriptFormatReplay( UStruct* Struct, UProperty* Stop )
-{
-	INT Size = Struct->GetInheritanceSuper() ? Align( ScriptFormatStructSize(Struct->GetInheritanceSuper()), 4 ) : 0;
-	INT LastOffset = 0;
-	for( UField* Field=Struct->Children; Field; Field=Field->Next )
-	{
-		UProperty* Property = Cast<UProperty>( Field );
-		if( !Property || Field->GetParent()!=Struct )
-			continue;
-		UBoolProperty* Bool = Cast<UBoolProperty>( Property );
-		INT Offset;
-		if( Bool && Bool->BitMask!=FIRST_BITFIELD )
-		{
-			Offset = LastOffset;	// shares the previous bool's word
-		}
-		else
-		{
-			INT Alignment;
-			INT ElementSize = ScriptFormatElementSize( Property, Alignment );
-			Offset = Align( Size, Alignment );
-			Size   = Offset + ElementSize * Property->ArrayDim;
-		}
-		if( Property==Stop )
-			return Offset;
-		LastOffset = Offset;
-	}
-	check(Stop==NULL);
-	return Align( Size, 4 );
-}
-CORE_API INT ScriptFormatStructSize( UStruct* Struct )
-{
-	guard(ScriptFormatStructSize);
-	return ScriptFormatReplay( Struct, NULL );
-	unguard;
-}
-CORE_API INT ScriptFormatOffset( UProperty* Property )
-{
-	guard(ScriptFormatOffset);
-	return ScriptFormatReplay( CastChecked<UStruct>(Property->GetParent()), Property );
-	unguard;
-}
-
-//
 // Link offsets.
 //
-void UStruct::LinkOffsets( FArchive& Ar )
+void UStruct::Link( FArchive& Ar, UBOOL Props )
 {
-	guard(UStruct::LinkOffsets);
-	PropertiesSize = 0;
-	if( GetInheritanceSuper() )
+	guard(UStruct::Link);
+
+	// Link the properties.
+	guard(LinkProperties);
+	if( Props )
 	{
-		Ar.Preload( GetInheritanceSuper() );
-		PropertiesSize = Align(GetInheritanceSuper()->GetPropertiesSize(),4);
-	}
-	UProperty* Prev = NULL;
-	for( UField* Field=Children; Field; Field=Field->Next )
-	{
-		Ar.Preload( Field );
-		UProperty* Property = Cast<UProperty>( Field );
-		if( Property && Field->GetParent()==this )
+		PropertiesSize = 0;
+		if( GetInheritanceSuper() )
 		{
-			Property->Link( Ar, Prev );
-			INT NativeSize = NativePlaceholderSize( this, Property );
-			PropertiesSize = Property->Offset + (NativeSize ? NativeSize : Property->GetSize());
-			Prev = Property;
+			Ar.Preload( GetInheritanceSuper() );
+			PropertiesSize = Align(GetInheritanceSuper()->GetPropertiesSize(),4);
+		}
+		UProperty* Prev = NULL;
+		for( UField* Field=Children; Field; Field=Field->Next )
+		{
+			Ar.Preload( Field );
+			if( Field->GetOuter()!=this )
+				break;
+			UProperty* Property = Cast<UProperty>( Field );
+			if( Property )
+			{
+				Property->Link( Ar, Prev );
+				INT NativeSize = NativePlaceholderSize( this, Property );
+				PropertiesSize = Property->Offset + (NativeSize ? NativeSize : Property->GetSize());
+				Prev = Property;
+			}
+		}
+		PropertiesSize = Align(PropertiesSize,4);
+		// Layout guard: a native class's C++ sizeof must equal the size derived from the loaded .u property
+		// offsets, or the class's members (and any native subclass's) are read from the wrong offsets. Necessary,
+		// not sufficient: C++ may place a derived class's members in the base's tail padding, which only a
+		// per-property offset comparison (tools/dev/layout-sweep.gdb) sees.
+		{
+			extern UStruct* GLayoutStructs[]; extern INT GLayoutSizes[]; extern INT GLayoutCount;
+			for( INT li=0; li<GLayoutCount; li++ )
+				if( GLayoutStructs[li]==this )
+				{
+					if( GLayoutSizes[li] != PropertiesSize )
+					{
+						// Fatal: C++ and script read the same object through two layouts, and an object
+						// allocated at the script size is smaller than the class C++ writes through. The .u
+						// packages are fixed, so a mismatch is a header or the placeholder table
+						// (NativePlaceholderSize): tools/dev/layout-sweep.gdb finds the member.
+						debugf( NAME_Warning, TEXT("[layout] native %s: C++ sizeof=%i but script layout=%i -- member-offset shift risk"),
+							GetName(), GLayoutSizes[li], PropertiesSize );
+						appErrorf( TEXT("Native class %s: C++ sizeof=%i but script layout=%i. The C++ header and the package disagree (tools/dev/layout-sweep.gdb names the member)."),
+							GetName(), GLayoutSizes[li], PropertiesSize );
+					}
+					break;
+				}
 		}
 	}
-	PropertiesSize = Align(PropertiesSize,4);
-
-	// Object.DynamicArray {Num,Max,Ptr} is script's stand-in for a C++ TArray (Palette.Colors, Texture.Mips,
-	// FireTexture.Sparks, EditorEngine.Tools); script never reads its fields. Its size is FArray's -- 12 on
-	// 32-bit, as the script declares, 16 on LP64.
-	if
-	(	appStricmp( GetName(), "DynamicArray" )==0
-	&&	GetParent() && appStricmp( GetParent()->GetName(), "Object" )==0
-	&&	GetParent()->GetParent() && appStricmp( GetParent()->GetParent()->GetName(), "Core" )==0 )
-		PropertiesSize = sizeof(FArray);
-
-	// Layout guard: an intrinsic class's C++ sizeof must equal the size derived from the loaded .u property
-	// offsets; otherwise C++ and script read the same object through two layouts. Necessary, not sufficient:
-	// a member can move inside a class while the size still matches (tools/dev/layout-sweep.gdb compares
-	// every offset). Fatal: past the first difference every access is silent corruption, and an object
-	// allocated at the script size is smaller than the class C++ writes through. The packages are fixed, so a
-	// mismatch is always a C++ header or the placeholder table.
+	else
 	{
-		extern UStruct* GLayoutStructs[]; extern INT GLayoutSizes[]; extern INT GLayoutCount;
-		for( INT li=0; li<GLayoutCount; li++ )
-			if( GLayoutStructs[li]==this )
+		// Native properties (CPP_PROPERTY, registered in a StaticConstructor): their storage is a C++ member, so
+		// linking must not move it. UBoolProperty::Link merges a bool into the previous bool's word as if they were
+		// packed script bitfields; a native bool is a whole UBOOL, so its bit mask is restored like its offset.
+		UProperty* Prev = NULL;
+		for( UField* Field=Children; Field && Field->GetOuter()==this; Field=Field->Next )
+		{
+			UProperty* Property = Cast<UProperty>( Field );
+			if( Property )
 			{
-				if( GLayoutSizes[li] != PropertiesSize )
-				{
-					debugf( NAME_Warning, "[layout] intrinsic %s: C++ sizeof=%i but script layout=%i -- member-offset shift risk",
-						GetName(), GLayoutSizes[li], PropertiesSize );
-					appErrorf( "Intrinsic class %s: C++ sizeof=%i but script layout=%i. The C++ header and the package disagree (tools/dev/layout-sweep.gdb names the member).",
-						GetName(), GLayoutSizes[li], PropertiesSize );
-				}
-				break;
+				INT SavedOffset = Property->Offset;
+				UBoolProperty* Bool = Cast<UBoolProperty>( Property );
+				BITFIELD SavedBitMask = Bool ? Bool->BitMask : 0;
+				Property->Link( Ar, Prev );
+				Property->Offset = SavedOffset;
+				if( Bool )
+					Bool->BitMask = SavedBitMask;
+				Prev = Property;
 			}
+		}
 	}
+	unguard;
+
+	// Link the references.
+	guard(LinkRefs);
+	UObjectProperty** RefLinkPtr = &RefLink;
+	for( TFieldIterator<UObjectProperty> ItR(this); ItR; ++ItR,RefLinkPtr=&(*RefLinkPtr)->NextReference )
+		*RefLinkPtr = *ItR;
+	*RefLinkPtr = NULL;
+	unguard;
+
+	// Link the structs.
+	guard(LinkStructs);
+	UStructProperty** StructLinkPtr = &StructLink;
+	for( TFieldIterator<UStructProperty> ItS(this); ItS; ++ItS,StructLinkPtr=&(*StructLinkPtr)->NextStruct )
+		*StructLinkPtr = *ItS;
+	*StructLinkPtr = NULL;
+	unguard;
+
+	// Link the cleanup.
+	guard(LinkCleanup);
+	TMap<UProperty*,INT> Map;
+	UProperty** PropertyLinkPtr    = &PropertyLink;
+	UProperty** ConfigLinkPtr      = &ConfigLink;
+	UProperty** ConstructorLinkPtr = &ConstructorLink;
+	for( TFieldIterator<UProperty> ItC(this); ItC; ++ItC )
+	{
+		if( (ItC->PropertyFlags & CPF_Net) && !GIsEditor )
+		{
+			ItC->RepOwner = *ItC;
+			FArchive TempAr;
+			INT iCode = ItC->RepOffset;
+			ItC->GetOwnerClass()->SerializeExpr( iCode, TempAr );
+			Map.Set( *ItC, iCode );
+			for( TFieldIterator<UProperty> ItD(this); *ItD!=*ItC; ++ItD )
+			{
+				if( ItD->PropertyFlags & CPF_Net )
+				{
+					INT* iCodePtr = Map.Find( *ItD );
+					check(iCodePtr);
+					if
+					(	iCode-ItC->RepOffset==*iCodePtr-ItD->RepOffset
+					&&	appMemcmp(&ItC->GetOwnerClass()->Script(ItC->RepOffset),&ItD->GetOwnerClass()->Script(ItD->RepOffset),iCode-ItC->RepOffset)==0 )
+					{
+						ItD->RepOwner = ItC->RepOwner;
+					}
+				}
+			}
+		}
+		if( ItC->PropertyFlags & CPF_NeedCtorLink )
+		{
+			*ConstructorLinkPtr = *ItC;
+			ConstructorLinkPtr  = &(*ConstructorLinkPtr)->ConstructorLinkNext;
+		}
+		if( ItC->PropertyFlags & CPF_Config )
+		{
+			*ConfigLinkPtr = *ItC;
+			ConfigLinkPtr  = &(*ConfigLinkPtr)->ConfigLinkNext;
+		}
+		*PropertyLinkPtr = *ItC;
+		PropertyLinkPtr  = &(*PropertyLinkPtr)->PropertyLinkNext;
+	}
+	*PropertyLinkPtr    = NULL;
+	*ConfigLinkPtr      = NULL;
+	*ConstructorLinkPtr = NULL;
+	unguard;
+
 	unguard;
 }
 
@@ -513,11 +541,11 @@ void UStruct::SerializeBin( FArchive& Ar, BYTE* Data )
 	for( TFieldIterator<UProperty> It(this); It; ++It )
 	{
 		PropertyName = It->GetFName();
-		if( !(It->PropertyFlags & (CPF_Transient|CPF_Intrinsic)) )
+		if( It->ShouldSerializeValue(Ar) )
 			for( Index=0; Index<It->ArrayDim; Index++ )
-				It->SerializeItem( Ar, Data + It->Offset + Index*It->GetElementSize() );
+				It->SerializeItem( Ar, Data + It->Offset + Index*It->ElementSize );
 	}
-	unguardf(( "(%s %s[%i])", GetFullName(), *PropertyName, Index ));
+	unguardf(( TEXT("(%s %s[%i])"), GetFullName(), *PropertyName, Index ));
 }
 void UStruct::SerializeTaggedProperties( FArchive& Ar, BYTE* Data, UClass* DefaultsClass )
 {
@@ -529,13 +557,16 @@ void UStruct::SerializeTaggedProperties( FArchive& Ar, BYTE* Data, UClass* Defau
 	// Find defaults.
 	BYTE* Defaults      = NULL;
 	INT   DefaultsCount = 0;
-	if( DefaultsClass && DefaultsClass->Defaults.Num() )
+	if( DefaultsClass )
 	{
 		Defaults      = &DefaultsClass->Defaults(0);
 		DefaultsCount =  DefaultsClass->Defaults.Num();
 	}
 
 	// Load/save.
+#if VF_HASH_VARIABLES
+	UClass* C = CastChecked<UClass>(this);
+#endif
 	if( Ar.IsLoading() )
 	{
 		// Load all stored properties.
@@ -548,55 +579,70 @@ void UStruct::SerializeTaggedProperties( FArchive& Ar, BYTE* Data, UClass* Defau
 			if( Tag.Name == NAME_None )
 				break;
 			PropertyName = Tag.Name;
-			if( Tag.Type==NAME_StructProperty && appStricmp(*Tag.ItemName,"Rotation")==0 )//oldver
-				Tag.ItemName = "Rotator";
-			if( Tag.Type==NAME_StructProperty && appStricmp(*Tag.ItemName,"Region")==0 )//oldver
-				Tag.ItemName = "PointRegion";
-			TFieldIterator<UProperty> It(this);
-			for( ; It; ++It )
-				if( It->GetFName()==Tag.Name )
+			UProperty* Property=NULL;
+#if VF_HASH_VARIABLES
+			for( UField* Node=C->VfHash[Tag.Name.GetIndex() & (UField::HASH_COUNT-1)]; Node; Node=Node->HashNext )
+				if( Node->GetFName()==Tag.Name )
+					{Property = Cast<UProperty>(Node); break;}
+#else
+			for( Property=PropertyLink; Property; Property=Property->PropertyLinkNext )
+				if( Property->GetFName()==Tag.Name )
 					break;
-			if( !It )
+#endif
+			if( !Property )
 			{
-				debugf( NAME_Warning, "Property %s of %s not found", *Tag.Name, GetName() );
+				debugf( NAME_Warning, TEXT("Property %s of %s not found"), *Tag.Name, GetFullName() );
 			}
-			else if( Tag.Type!=It->GetID() )
+			else if( Tag.Type==NAME_StringProperty && Property->GetID()==NAME_StrProperty )
 			{
-				debugf( NAME_Warning, "Type mismatch in %s of %s: file %i, class %i", *Tag.Name, GetName(), Tag.Type, It->GetID() );
+				//oldver: Upgrade fixed-length strings to dynamic strings
+				TCHAR Temp[255];
+				INT Count, MaxCount=Tag.Size ? Tag.Size+1 : ARRAY_COUNT(Temp);
+				for( Count=0; Count<MaxCount-1; Count++ )
+				{
+					BYTE ACh;
+					Ar << ACh;
+					Temp[Count] = FromAnsi(ACh);
+					if( Temp[Count] == 0 )
+						break;
+				}
+				Temp[Count] = 0;
+				*(FString*)(Data + Property->Offset + Tag.ArrayIndex * Property->ElementSize ) = Temp;
+				continue;
 			}
-			else if( Tag.ArrayIndex>=It->ArrayDim )
+			else if( Tag.Type!=Property->GetID() )
 			{
-				debugf( NAME_Warning, "Array bounds in %s of %s: %i/%i", *Tag.Name, GetName(), Tag.ArrayIndex, It->ArrayDim );
+				debugf( NAME_Warning, TEXT("Type mismatch in %s of %s: file %i, class %i"), *Tag.Name, GetName(), Tag.Type, Property->GetID() );
 			}
-			else if( Tag.Type==NAME_StructProperty && Tag.ItemName!=CastChecked<UStructProperty>(*It)->Struct->GetFName() )
+			else if( Tag.ArrayIndex>=Property->ArrayDim )
 			{
-				debugf( NAME_Warning, "Property %s of %s struct type mismatch %s/%s", *Tag.Name, GetName(), *Tag.ItemName, CastChecked<UStructProperty>(*It)->Struct->GetName() );
+				debugf( NAME_Warning, TEXT("Array bounds in %s of %s: %i/%i"), *Tag.Name, GetName(), Tag.ArrayIndex, Property->ArrayDim );
 			}
-			else if( It->PropertyFlags & (CPF_Transient | CPF_Intrinsic) )
+			else if( Tag.Type==NAME_StructProperty && Tag.ItemName!=CastChecked<UStructProperty>(Property)->Struct->GetFName() )
 			{
-				debugf( NAME_Warning, "Property %s of %s is not serialiable", *Tag.Name, GetName() );
+				debugf( NAME_Warning, TEXT("Property %s of %s struct type mismatch %s/%s"), *Tag.Name, GetName(), *Tag.ItemName, CastChecked<UStructProperty>(Property)->Struct->GetName() );
+			}
+			else if( !Property->ShouldSerializeValue(Ar) )
+			{
+				if( appStricmp(*Tag.Name,TEXT("XLevel"))!=0 )
+					debugf( NAME_Warning, TEXT("Property %s of %s is not serialiable"), *Tag.Name, GetName() );
 			}
 			else
 			{
 				// This property is ok.
-				Tag.SerializeTaggedProperty( Ar, *It, Data + It->Offset + Tag.ArrayIndex*It->GetElementSize() );
+				Tag.SerializeTaggedProperty( Ar, Property, Data + Property->Offset + Tag.ArrayIndex*Property->ElementSize );
 				continue;
 			}
 
 			// Skip unknown or bad property.
-			if( Ar.Ver()<36 && Tag.Type==NAME_ObjectProperty )//oldver
-			{
-				UObject* Tmp;
-				Ar << Tmp;
-			}
-			else
-			{
-				BYTE B;
-				for( int i=0; i<Tag.Size; i++ )
-					Ar << B;
-			}
+			if( appStricmp(*Tag.Name,TEXT("XLevel"))!=0 )
+				debugf( NAME_Warning, TEXT("Skipping %i bytes of type %i"), Tag.Size, Tag.Type );
+			BYTE B;
+			for( INT i=0; i<Tag.Size; i++ )
+				Ar << B;
 		}
-		unguardf(( "(Count %i)", Count ));
+		unguardf(( TEXT("(Count %i)"), Count ));
+		Count = 0;
 	}
 	else
 	{
@@ -604,13 +650,13 @@ void UStruct::SerializeTaggedProperties( FArchive& Ar, BYTE* Data, UClass* Defau
 		guard(SaveStream);
 		for( TFieldIterator<UProperty> It(this); It; ++It )
 		{
-			if( !(It->PropertyFlags & (CPF_Transient | CPF_Intrinsic)) )
+			if( It->ShouldSerializeValue(Ar) )
 			{
 				PropertyName = It->GetFName();
 				for( Index=0; Index<It->ArrayDim; Index++ )
 				{
-					INT Offset = It->Offset + Index*It->GetElementSize();
-					if( !It->Matches( Data, (Offset+It->GetElementSize()<=DefaultsCount) ? Defaults : NULL, Index) )
+					INT Offset = It->Offset + Index*It->ElementSize;
+					if( !It->Matches( Data, (Offset+It->ElementSize<=DefaultsCount) ? Defaults : NULL, Index) )
 					{
  						FPropertyTag Tag( Ar, *It, Index, Data + Offset );
 						Ar << Tag;
@@ -623,31 +669,45 @@ void UStruct::SerializeTaggedProperties( FArchive& Ar, BYTE* Data, UClass* Defau
 		Ar << Temp;
 		unguard;
 	}
-	unguardf(( "(%s[%i])", *PropertyName, Index ));
+	unguardf(( TEXT("(%s[%i])"), *PropertyName, Index ));
+}
+void UStruct::Destroy()
+{
+	guard(UStruct::Destroy);
+	Script.Empty();
+	Super::Destroy();
+	unguard;
 }
 void UStruct::Serialize( FArchive& Ar )
 {
 	guard(UStruct::Serialize);
-	UField::Serialize(Ar);
+	Super::Serialize( Ar );
 
 	// Serialize stuff.
 	Ar << ScriptText << Children;
-	Ar << FriendlyName << Line << TextPos;
+	Ar << FriendlyName;
 	check(FriendlyName!=NAME_None);
 
-	// Link the properties.
-	if( Ar.IsLoading() )
-		LinkOffsets( Ar );
+	// Compiler info.
+	Ar << Line << TextPos;
 
 	// Script code.
 	INT ScriptSize = Script.Num();
 	Ar << ScriptSize;
-	Script.SetNum( ScriptSize );
+	if( Ar.IsLoading() )
+	{
+		Script.Empty();
+		Script.Add( ScriptSize );
+	}
 	INT iCode = 0;
 	while( iCode < ScriptSize )
 		SerializeExpr( iCode, Ar );
 	if( iCode != ScriptSize )
-		appErrorf( "Script serialization mismatch: Got %i, expected %i", iCode, ScriptSize );
+		appErrorf( TEXT("Script serialization mismatch: Got %i, expected %i"), iCode, ScriptSize );
+
+	// Link the properties.
+	if( Ar.IsLoading() )
+		Link( Ar, 1 );
 
 	unguardobj;
 }
@@ -664,7 +724,7 @@ void UStruct::CleanupDestroyed( BYTE* Data )
 		for( TFieldIterator<UProperty> It(this); It; ++It )
 		{
 			UProperty* Property = *It;
-			if( Property->IsA(UObjectProperty::StaticClass) )
+			if( Property->IsA(UObjectProperty::StaticClass()) )
 			{
 				// Cleanup object reference.
 				UObject** LinkedObjects = (UObject**)(Data + Property->Offset);
@@ -682,11 +742,11 @@ void UStruct::CleanupDestroyed( BYTE* Data )
 					}
 				}
 			}
-			else if( Property->GetClass()==UStructProperty::StaticClass )
+			else if( Property->GetClass()==UStructProperty::StaticClass() )
 			{
 				// Cleanup substructure.
 				for( INT k=0; k<Property->ArrayDim; k++ )
-					((UStructProperty*)Property)->Struct->CleanupDestroyed( Data + Property->Offset + k*Property->GetElementSize() );
+					((UStructProperty*)Property)->Struct->CleanupDestroyed( Data + Property->Offset + k*Property->ElementSize );
 			}
 		}
 	}
@@ -709,7 +769,7 @@ void UStruct::CleanupDestroyed( BYTE* Data )
 		for( UStructProperty* St=StructLink; St; St=St->NextStruct )
 		{
 			for( INT k=0; k<St->ArrayDim; k++ )
-				St->Struct->CleanupDestroyed( Data + St->Offset + k*St->GetElementSize() );
+				St->Struct->CleanupDestroyed( Data + St->Offset + k*St->ElementSize );
 		}
 	}
 	unguardobj;
@@ -718,36 +778,138 @@ void UStruct::CleanupDestroyed( BYTE* Data )
 IMPLEMENT_CLASS(UStruct);
 
 /*-----------------------------------------------------------------------------
+	UState.
+-----------------------------------------------------------------------------*/
+
+UState::UState( UState* InSuperState )
+: UStruct( InSuperState )
+{}
+UState::UState( ENativeConstructor, INT InSize, const TCHAR* InName, const TCHAR* InPackageName, DWORD InFlags, UState* InSuperState )
+:	UStruct			( EC_NativeConstructor, InSize, InName, InPackageName, InFlags, InSuperState )
+,	ProbeMask		( 0 )
+,	IgnoreMask		( 0 )
+,	StateFlags		( 0 )
+,	LabelTableOffset( 0 )
+{}
+void UState::Destroy()
+{
+	guard(UState::Destroy);
+	Super::Destroy();
+	unguard;
+}
+void UState::Serialize( FArchive& Ar )
+{
+	guard(UState::Serialize);
+	Super::Serialize( Ar );
+
+	// Class/State-specific union info.
+	Ar << ProbeMask << IgnoreMask;
+	Ar << LabelTableOffset << StateFlags;
+
+	unguard;
+}
+void UState::Link( FArchive& Ar, UBOOL Props )
+{
+	guard(UState::Link);
+	Super::Link( Ar, Props );
+
+	// Initialize hash.
+	if( GetSuperState() )
+		appMemcpy( VfHash, GetSuperState()->VfHash, sizeof(VfHash) );
+	else
+		appMemzero( VfHash, sizeof(VfHash) );
+
+	// Add all stuff at this node to the hash.
+#if VF_HASH_VARIABLES
+	for( TFieldIterator<UField> It(this); It && It->GetOuter()==this; ++It )
+#else
+	for( TFieldIterator<UStruct> It(this); It && It->GetOuter()==this; ++It )
+#endif
+	{
+		INT iHash          = It->GetFName().GetIndex() & (UField::HASH_COUNT-1);
+		It->HashNext       = VfHash[iHash];
+		VfHash[iHash]      = *It;
+	}
+
+	unguard;
+}
+IMPLEMENT_CLASS(UState);
+
+/*-----------------------------------------------------------------------------
 	UClass implementation.
 -----------------------------------------------------------------------------*/
 
 //
-// Find the class's intrinsic constructor.
+// Register the native class.
+//
+void UClass::Register()
+{
+	guard(UClass::Register);
+	Super::Register();
+
+	// Get stashed registration info.
+	ClassConfigName = NativeConfigNameStash;
+	NativeConfigNameStash = NULL;
+
+	// Init default object.
+	Defaults.Empty( GetPropertiesSize() );
+	Defaults.Add( GetPropertiesSize() );
+	GetDefaultObject()->InitClassDefaultObject( this );
+
+	// Perform static construction.
+	if( !GetSuperClass() || GetSuperClass()->ClassStaticConstructor!=ClassStaticConstructor )
+		(GetDefaultObject()->*ClassStaticConstructor)();
+
+	// Propagate inhereted flags.
+	if( SuperField )
+		ClassFlags |= (GetSuperClass()->ClassFlags & CLASS_Inherit);
+
+	// Link the cleanup.
+	FArchive ArDummy;
+	Link( ArDummy, 0 );
+
+	// Load defaults.
+	GetDefaultObject()->LoadConfig();
+	GetDefaultObject()->LoadLocalized();
+
+	unguardf(( TEXT("(%s)"), GetName() ));
+}
+
+//
+// Find the class's native constructor.
 //
 void UClass::Bind()
 {
 	guard(UClass::Bind);
 	UStruct::Bind();
-	if( !Constructor && (GetFlags() & RF_Intrinsic) )
+	check(GIsEditor || GetSuperClass() || this==UObject::StaticClass());
+	if( !ClassConstructor && (GetFlags() & RF_Native) )
 	{
-		// Find the intrinsic implementation.
-		char ProcName[256];
-		appSprintf( ProcName, "autoclass%s", GetNameCPP() );
+		// Find the native implementation.
+		TCHAR ProcName[256];
+		appSprintf( ProcName, TEXT("autoclass%s"), GetNameCPP() );
 
 		// Find export from the DLL.
-		UPackage* ClassPackage = CastChecked<UPackage>(GetParent());
-		UClass* ClassPtr = (UClass*)ClassPackage->GetDllExport( ProcName, 0 );
+		UPackage* ClassPackage = GetOuterUPackage();
+		UClass** ClassPtr = (UClass**)ClassPackage->GetDllExport( ProcName, 0 );
 		if( ClassPtr )
-			Constructor = ClassPtr->Constructor;
+		{
+			check(*ClassPtr);
+			check(*ClassPtr==this);
+			ClassConstructor = (*ClassPtr)->ClassConstructor;
+		}
 		else if( !GIsEditor )
-			appErrorf( "Can't bind to intrinsic class %s", GetPathName() );
+		{
+			appErrorf( TEXT("Can't bind to native class %s"), GetPathName() );
+		}
 	}
-	if( !Constructor && GetSuperClass() )
+	if( !ClassConstructor && GetSuperClass() )
 	{
 		// Chase down constructor in parent class.
 		GetSuperClass()->Bind();
-		Constructor = GetSuperClass()->Constructor;
+		ClassConstructor = GetSuperClass()->ClassConstructor;
 	}
+	check(GIsEditor || ClassConstructor);
 	unguardobj;
 }
 
@@ -755,288 +917,31 @@ void UClass::Bind()
 	UClass UObject implementation.
 -----------------------------------------------------------------------------*/
 
-static void RecursiveTagNames( UClass* Class )
+INT Compare( UField* A, UField* B )
 {
-	guard(RecursiveTagNames);
-	if( (Class->GetFlags() & RF_TagExp) && (Class->GetFlags() & RF_Intrinsic) )
-		for( TFieldIterator<UFunction> Function(Class); Function && Function.GetStruct()==Class; ++Function )
-			if
-			(	(Function->FunctionFlags & FUNC_Event)
-			&&	!Function->GetSuperFunction() )
-				Function->GetFName().SetFlags( RF_TagExp );
-	for( TObjectIterator<UClass> It; It; ++It )
-		if( It->GetSuperClass()==Class )
-			RecursiveTagNames( *It );
-	unguard;
+	if( !A->GetLinker() || !B->GetLinker() )
+		return 0;
+#if ENGINE_VERSION<230
+	INT Diff = CompareGuids( &A->GetLinker()->Summary.Guid, &B->GetLinker()->Summary.Guid );
+	if( Diff )
+		return Diff;
+#endif
+	return A->GetLinkerIndex() - B->GetLinkerIndex();
 }
 
-void UClass::Export( FOutputDevice& Out, const char* FileType, int Indent )
-{
-	guard(UClass::Export);
-	static int RecursionDepth=0, DidTop, i;
-	if( appStricmp(FileType,"H")==0 )
-	{
-		char API[256];
-		appStrcpy( API, GetParent()->GetName() );
-		appStrupr( API );
-
-		// Export as C++ header.
-		if( RecursionDepth==0 )
-		{
-			DidTop = 0;
-			RecursiveTagNames( this );
-		}
-
-		// Export this.
-		if( (GetFlags() & RF_TagExp) && (GetFlags() & RF_Intrinsic) )
-		{
-			// Top of file.
-			if( !DidTop )
-			{
-				DidTop=1;
-				Out.Logf
-				(
-					"/*===========================================================================\r\n"
-					"	C++ class definitions exported from UnrealScript.\r\n"
-					"\r\n"
-					"   This is automatically generated using 'Unreal.exe -make -h'\r\n"
-					"   DO NOT modify this manually! Edit the corresponding .uc files instead!\r\n"
-					"===========================================================================*/\r\n"
-					"#pragma pack (push,%i)\r\n"
-					"\r\n"
-					"#ifndef %s_API\r\n"
-					"#define %s_API DLL_IMPORT\r\n"
-					"#endif\r\n"
-					"\r\n"
-					"#ifndef NAMES_ONLY\r\n"
-					"#define DECLARE_NAME(name) extern %s_API FName %s_##name;\r\n"
-					"#endif\r\n"
-					"\r\n",
-					PROPERTY_ALIGNMENT,
-					API,
-					API,
-					API,
-					API
-				);
-				for( INT i=0; i<FName::GetMaxNames(); i++ )
-					if( FName::GetEntry(i) && (FName::GetEntry(i)->Flags & RF_TagExp) )
-						Out.Logf( "DECLARE_NAME(%s)\r\n", *FName((EName)(i)) );
-				for( i=0; i<FName::GetMaxNames(); i++ )
-					if( FName::GetEntry(i) )
-						FName::GetEntry(i)->Flags &= ~RF_TagExp;
-				Out.Logf( "\r\n#ifndef NAMES_ONLY\r\n\r\n" );
-			}
-
-			// Enum definitions.
-			for( TFieldIterator<UEnum> ItE(this); ItE && ItE.GetStruct()==this; ++ItE )
-			{
-				// Export enum.
-				if( ItE->GetParent()==this )
-					ItE->Export( Out, FileType, Indent );
-				else
-					Out.Logf( "enum %s;\r\n", ItE->GetName() );
-			}
-
-			// Struct definitions.
-			for( TFieldIterator<UStruct> ItS(this); ItS && ItS.GetStruct()==this; ++ItS )
-			{
-				if( ItS->GetFlags() & RF_Intrinsic )
-				{
-					// Export struct.
-					Out.Logf( "struct %s_API %s", API, ItS->GetNameCPP() );
-					if( ItS->SuperField )
-						Out.Logf(" : public %s\r\n", ItS->GetSuperStruct()->GetNameCPP() );
-					Out.Logf("\r\n{\r\n" );
-					for( TFieldIterator<UProperty> It2(*ItS); It2; ++It2 )
-					{
-						if( It2.GetStruct()==*ItS )
-						{
-							Out.Logf( appSpc(Indent+4) );
-							It2->ExportCPP( Out, 0, 0 );
-							Out.Logf( ";\r\n" );
-						}
-					}
-					Out.Logf("};\r\n\r\n" );
-				}
-			}
-
-			// Constants.
-			INT Consts=0;
-			for( TFieldIterator<UConst> ItC(this); ItC && ItC.GetStruct()==this; ++ItC )
-				Out.Logf( "#define UCONST_%s %s\r\n", ItC->GetName(), *ItC->Value ),Consts++;
-			if( Consts )
-				Out.Logf( "\r\n" );
-
-			// Class definition.
-			Out.Logf( "class %s_API %s", API, GetNameCPP() );
-			if( GetSuperClass() )
-				Out.Logf(" : public %s\r\n", GetSuperClass()->GetNameCPP() );
-			Out.Logf("{\r\npublic:\r\n" );
-
-			// All per-object properties defined in this class.
-			for( TFieldIterator<UProperty> It(this); It; ++It )
-			{
-				if( It.GetStruct()==this && It->GetElementSize() )
-				{
-					Out.Logf( appSpc(Indent+4) );
-					It->ExportCPP( Out, 0, 0 );
-					Out.Logf( ";\r\n" );
-				}
-			}
-
-			// C++ -> UnrealScript stubs.
-			TFieldIterator<UFunction> Function(this);
-			for( ; Function && Function.GetStruct()==this; ++Function )
-			{
-				if( Function->FunctionFlags & FUNC_Intrinsic )
-				{
-					Out.Logf( "    void exec%s( FFrame& Stack, BYTE*& Result )", Function->GetName() );
-					Out.Logf( ";\r\n", Function->GetName() );
-				}
-			}
-
-			// UnrealScript -> C++ proxies.
-			for( Function = TFieldIterator<UFunction>(this); Function && Function.GetStruct()==this; ++Function )
-			{
-				if
-				(	(Function->FunctionFlags & FUNC_Event)
-				&&	(!Function->GetSuperFunction()) )
-				{
-					// Return type.
-					UProperty* Return = Function->GetReturnProperty();
-					Out.Log( "    " );
-					if( !Return )
-						Out.Log( "void" );
-					else
-						Return->ExportCPPItem( Out );
-
-					// Function name and parms.
-					INT ParmCount=0;
-					Out.Logf( " event%s(", Function->GetName() );
-					TFieldIterator<UProperty> It(*Function);
-					for( ; It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
-					{
-						if( ParmCount++ )
-							Out.Log(", ");
-						It->ExportCPP( Out, 0, 1 );
-					}
-					Out.Log( ")\r\n" );
-
-					// Function call.
-					Out.Log( "    {\r\n" );
-					if( ParmCount )
-					{
-						// Parms struct definition.
-						Out.Log( "        struct {" );
-						for( It=TFieldIterator<UProperty>(*Function); It && (It->PropertyFlags&CPF_Parm); ++It )
-						{
-							It->ExportCPP( Out, 1, 0 );
-							Out.Log( "; " );
-						}
-						Out.Log( "} Parms;\r\n");
-
-						// Parms struct initialization.
-						for( It=TFieldIterator<UProperty>(*Function); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
-						{
-							UStringProperty* StringProp = Cast<UStringProperty>( *It );
-							if( StringProp )
-								Out.Logf( "        appStrncpy(Parms.%s,%s,%i);\r\n", It->GetName(), It->GetName(), StringProp->StringSize );
-							else
-								Out.Logf( "        Parms.%s=%s;\r\n", It->GetName(), It->GetName() );
-						}
-						if( Return )
-							Out.Logf( "        Parms.%s=0;\r\n", Return->GetName() );
-						Out.Logf( "        ProcessEvent(FindFunctionChecked(%s_%s),&Parms);\r\n", API, Function->GetName() );
-					}
-					else Out.Logf( "        ProcessEvent(FindFunctionChecked(%s_%s),NULL);\r\n", API, Function->GetName() );
-
-					// Out parm copying.
-					for( It=TFieldIterator<UProperty>(*Function); It && (It->PropertyFlags&(CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It )
-					{
-						if( It->PropertyFlags & CPF_OutParm )
-						{
-							if( It->IsA(UStringProperty::StaticClass) )
-								Out.Logf( "        appStrcpy(%s,Parms.%s);\r\n", It->GetName(), It->GetName() );
-							else
-								Out.Logf( "        %s=Parms.%s;\r\n", It->GetName(), It->GetName() );
-						}
-					}
-
-					// Return value.
-					if( Return )
-						Out.Logf( "        return Parms.%s;\r\n", Return->GetName() );
-					Out.Log( "    }\r\n" );
-				}
-			}
-
-			// Code.
-			if( 1 )
-			{
-				Out.Logf( "    DECLARE_CLASS(%s,", GetNameCPP() ); //warning: GetNameCPP uses static storage.
-				Out.Logf( "%s,0", GetSuperClass()->GetNameCPP() );
-				if( ClassFlags & CLASS_Transient      )
-					Out.Log("|CLASS_Transient"      );
-				if( ClassFlags & CLASS_Config     )
-					Out.Log("|CLASS_Config"     );
-				Out.Logf( ")\r\n" );
-				char Filename[256];
-				appSprintf( Filename, "..\\%s\\Inc\\%s.h", GetParent()->GetName(), GetNameCPP() );
-				if( appFSize(Filename) > 0 )
-					Out.Logf( "    #include \"%s.h\"\r\n", GetNameCPP() );
-				else
-					Out.Logf( "    NO_DEFAULT_CONSTRUCTOR(%s)\r\n", GetNameCPP() );
-			}
-			Out.Logf( "};\r\n\r\n" );
-		}
-
-		// Export all child classes that are tagged for export.
-		RecursionDepth++;
-		for( TObjectIterator<UClass> It; It; ++It )
-			if( It->GetSuperClass()==this )
-				It->Export( Out, FileType, Indent );
-		RecursionDepth--;
-
-		// Finish C++ header.
-		if( RecursionDepth==0 )
-		{
-			Out.Logf( "#undef DECLARE_NAME\r\n" );
-			Out.Logf( "#endif\r\n" );
-			Out.Logf( "#pragma pack (pop)\r\n" );
-		}
-	}
-	else if( appStricmp(FileType,"UC")==0 )
-	{
-		// Export script text.
-		check(Defaults.Num());
-		check(ScriptText!=NULL);
-		ScriptText->Export( Out, FileType, Indent );
-
-		// Export default properties that differ from parent's.
-		Out.Log( "\r\n\r\ndefaultproperties\r\n{\r\n" );
-		GObj.ExportProperties
-		(
-			this,
-			&Defaults(0),
-			&Out,
-			Indent+4,
-			GetSuperClass(),
-			GetSuperClass() ? &GetSuperClass()->Defaults(0) : NULL
-		);
-		Out.Log( "}\r\n" );
-	}
-	unguardobj;
-}
 void UClass::Destroy()
 {
 	guard(UClass::Destroy);
 
-	// Free replication links.
-	FRepLink* Next;
-	for( FRepLink* Link=Reps; Link; Link=Next )
-	{
-		Next = Link->Next;
-		delete Link;
-	}
+	// Empty arrays.
+	//warning: Must be emptied explicitly in order for intrinsic classes
+	// to not show memory leakage on exit.
+	NetFields.Empty();
+	Dependencies.Empty();
+	PackageImports.Empty();
+	ExitProperties( &Defaults(0), this );
+	Defaults.Empty();
+	DefaultPropText=TEXT("");
 
 	Super::Destroy();
 	unguard;
@@ -1044,93 +949,100 @@ void UClass::Destroy()
 void UClass::PostLoad()
 {
 	guard(UClass::PostLoad);
+	check(ClassWithin);
 	Super::PostLoad();
 
-	// Bind with C++.
-	Bind();
+	// Postload super.
+	if( GetSuperClass() )
+		GetSuperClass()->ConditionalPostLoad();
 
-	// Update default bin.
-	if( Defaults.Num() )
+	unguardobj;
+}
+void UClass::Link( FArchive& Ar, UBOOL Props )
+{
+	guard(UClass::Link);
+	Super::Link( Ar, Props );
+	if( !GIsEditor )
 	{
-		*((void**)&Defaults(0)) = *((void**)GetParent());
-		((UObject*)&Defaults(0))->SetClass( this );
-	}
-
-	// Build linked list of replicated properties.
-	if( !Reps )
-	{
-		for( TFieldIterator<UProperty> It(this); It && It->GetOwnerClass()==this; ++It )
+		NetFields.Empty();
+#if ENGINE_VERSION<230
+		ClassReps.Empty();
+		for( TFieldIterator<UField> It(this); It; ++It )
+#else
+		ClassReps = SuperField ? GetSuperClass()->ClassReps : TArray<FRepRecord>();
+		for( TFieldIterator<UField> It(this); It && It->GetOwnerClass()==this; ++It )
+#endif
 		{
-			if( It->PropertyFlags & CPF_Net )
+			UProperty* P;
+			UFunction* F;
+			if( (P=Cast<UProperty>(*It))!=NULL )
 			{
-				Reps = new FRepLink( *It, Reps );
-				for( FRepLink* Other=Reps; Other; Other=Other->Next )
-					if( Reps->Property->RepOffset==Other->Property->RepOffset )
-						Reps->Condition = Other;
+				if( P->PropertyFlags&CPF_Net )
+				{
+					NetFields.AddItem( *It );
+					if( P->GetOuter()==this )
+					{
+						P->RepIndex = ClassReps.Num();
+						for( INT i=0; i<P->ArrayDim; i++ )
+							new(ClassReps)FRepRecord(P,i);
+					}
+				}
+			}
+			else if( (F=Cast<UFunction>(*It))!=NULL )
+			{
+				if( (F->FunctionFlags&FUNC_Net) && !F->GetSuperFunction() )
+					NetFields.AddItem( *It );
 			}
 		}
+		NetFields.Shrink();
+		Sort( &NetFields(0), NetFields.Num() );
 	}
-	unguardobj;
+	unguard;
 }
 void UClass::Serialize( FArchive& Ar )
 {
 	guard(UClass::Serialize);
-	UState::Serialize( Ar );
+	Super::Serialize( Ar );
 
 	// Variables.
-	INT RunRecordSize = ClassRecordSize;
-	Ar << ClassRecordSize << ClassFlags << ClassGuid;
-	Ar << Dependencies << PackageImports;
-
-	// ClassRecordSize is a UDatabase class's record size -- sizeof its C++ BaseDataType, a layout value. The
-	// package holds the compiling engine's (4 for ULevel's AActor* records, a 32-bit FBspSurf or FPoly), but
-	// UDatabase::Realloc allocates DbMax records of it while Element() strides by the C++ type, so the record
-	// size must be the C++ size. A class loaded from a package keeps its C++ size if it is intrinsic, and takes
-	// its superclass's otherwise (as the compiler sets it). Saving writes the running size: on LP64 a larger
-	// one, which any engine only over-allocates by.
-	if( Ar.IsLoading() )
+	if( Ar.Ver() <= 61 )//oldver
 	{
-		if( GetFlags() & RF_Intrinsic )
-			ClassRecordSize = RunRecordSize;
-		else if( GetSuperClass() )
-			ClassRecordSize = GetSuperClass()->ClassRecordSize;
+		INT OldClassRecordSize=0;
+		Ar << OldClassRecordSize; 
+		SetFlags( RF_Public | RF_Standalone );
 	}
+	Ar << ClassFlags << ClassGuid;
+	Ar << Dependencies << PackageImports;
+	if( Ar.Ver()>=62 )
+		Ar << ClassWithin << ClassConfigName;
+	else
+		ClassConfigName = FName(TEXT("System"));
 
 	// Defaults.
 	if( Ar.IsLoading() )
 	{
-		Defaults.SetNum(GetPropertiesSize());
-		check(Defaults.Num()>=sizeof(UObject));
-		if( GetSuperClass() )
-			Ar.Preload( GetSuperClass() );
-		appMemset( &Defaults(0), 0, sizeof(UObject) );
-		GObj.InitProperties( this, Defaults.Num() ? &Defaults(0) : NULL, Defaults.Num(), GetSuperClass(), NULL, 0 );
-		DefaultPropText = NULL;
-		ClassUnique = 0;
+		check(GetPropertiesSize()>=sizeof(UObject));
+		check(!GetSuperClass() || !(GetSuperClass()->GetFlags()&RF_NeedLoad));
+		Defaults.Empty( GetPropertiesSize() );
+		Defaults.Add( GetPropertiesSize() );
+		GetDefaultObject()->InitClassDefaultObject( this );
 		SerializeTaggedProperties( Ar, &Defaults(0), GetSuperClass() );
-		GetDefaultObject()->SetClass(this);
-		GetDefaultObject()->LoadConfig(NAME_Config);
-		GetDefaultObject()->LoadConfig(NAME_Localized);
+		GetDefaultObject()->LoadConfig();
+		GetDefaultObject()->LoadLocalized();
+		ClassUnique = 0;
+		if( Ar.Ver()<=61 )//oldver
+			ClassWithin = UObject::StaticClass();
 	}
 	else if( Ar.IsSaving() )
 	{
-		check(Defaults.Num()==0 || Defaults.Num()==GetPropertiesSize());
-		if( Defaults.Num() )
-			SerializeTaggedProperties( Ar, &Defaults(0), GetSuperClass() );
+		check(Defaults.Num()==GetPropertiesSize());
+		SerializeTaggedProperties( Ar, &Defaults(0), GetSuperClass() );
 	}
 	else
 	{
-		Ar << DefaultPropText;
-		if( Defaults.Num() )
-		{
-			Defaults.SetNum(GetPropertiesSize());
-			SerializeBin( Ar, &Defaults(0) );
-		}
-	}
-	if( Ar.Ver() < 57 )//oldver
-	{
-		FName X, Y;
-		Ar << X << Y;
+		check(Defaults.Num()==GetPropertiesSize());
+		Defaults.CountBytes( Ar );
+		SerializeBin( Ar, &Defaults(0) );
 	}
 	unguardobj;
 }
@@ -1140,25 +1052,26 @@ void UClass::Serialize( FArchive& Ar )
 -----------------------------------------------------------------------------*/
 
 //
-// Create a new UClass given its parent.
+// Internal constructor.
+//
+UClass::UClass()
+:	ClassWithin( UObject::StaticClass() )
+{}
+
+//
+// Create a new UClass given its superclass.
 //
 UClass::UClass( UClass* InBaseClass )
 :	UState( InBaseClass )
+,	ClassWithin( UObject::StaticClass() )
 {
 	guard(UClass::UClass);
-
-	// Copy defaults from superclass.
-	if( GetSuperClass() )
-		Defaults = GetSuperClass()->Defaults;
-
-	// Find C++ class, if any.
 	if( GetSuperClass() )
 	{
+		ClassWithin = GetSuperClass()->ClassWithin;
+		Defaults = GetSuperClass()->Defaults;
 		Bind();		
-		ClassRecordSize = GetSuperClass()->ClassRecordSize;
 	}
-
-	// Done creating class.
 	unguardobj;
 }
 
@@ -1168,47 +1081,33 @@ UClass::UClass( UClass* InBaseClass )
 //
 UClass::UClass
 (
-	DWORD		InSize,
-	DWORD		InRecordSize,
-	DWORD		InClassFlags,
-	UClass*		InSuperClass,
-	FGuid		InGuid,
-	const char*	InNameStr,
-	FName		InPackageName,
-	void		(*InConstructor)(void*),
-	void		(*InClassInitializer)(UClass*)
+	ENativeConstructor,
+	DWORD			InSize,
+	DWORD			InClassFlags,
+	UClass*			InSuperClass,
+	UClass*			InWithinClass,
+	FGuid			InGuid,
+	const TCHAR*	InNameStr,
+	const TCHAR*    InPackageName,
+	const TCHAR*    InConfigName,
+	DWORD			InFlags,
+	void			(*InClassConstructor)(void*),
+	void			(UObject::*InClassStaticConstructor)()
 )
-:	UState( EC_IntrinsicConstructor, InSize, FName(InNameStr+1), InPackageName )
-,	Reps  ( NULL )
-{
-	guard(UClass::UClass);
-
-	// Set object flags.
-	SetFlags( RF_Public | RF_Standalone | RF_Transient | RF_Intrinsic );
-
-	// Set info.
-	Constructor			= InConstructor;
-	ClassInitializer    = InClassInitializer;
-	ClassRecordSize		= InRecordSize;
-	ClassFlags			= InClassFlags | CLASS_Parsed | CLASS_Compiled;
-	SuperField			= InSuperClass!=this ? InSuperClass : NULL;
-	ClassGuid			= InGuid;
-
-	// Init defaults.
-	Defaults.SetNum( InSize );
-	appMemset( &Defaults(0), 0, InSize );
-	((UObject*)&Defaults(0))->SetClass( this );
-
-	// Call the initializer.
-	if( GObj.GetInitialized() )
-	{
-		ClassInitializer( this );
-		GetDefaultObject()->LoadConfig( NAME_Config );
-		GetDefaultObject()->LoadConfig( NAME_Localized );
-	}
-
-	unguard;
-}
+:	UState					( EC_NativeConstructor, InSize, InNameStr, InPackageName, InFlags, InSuperClass!=this ? InSuperClass : NULL )
+,	ClassFlags				( InClassFlags | CLASS_Parsed | CLASS_Compiled )
+,	ClassUnique				( 0 )
+,	ClassGuid				( InGuid )
+,	ClassWithin				( InWithinClass )
+,	ClassConfigName			()
+,	Dependencies			()
+,	PackageImports			()
+,	Defaults				()
+,	NetFields				()
+,	ClassConstructor		( InClassConstructor )
+,	ClassStaticConstructor	( InClassStaticConstructor )
+,	NativeConfigNameStash	( InConfigName )
+{}
 
 IMPLEMENT_CLASS(UClass);
 
@@ -1256,6 +1155,23 @@ CORE_API FArchive& operator<<( FArchive& Ar, FLabelEntry &Label )
 /*-----------------------------------------------------------------------------
 	UStruct implementation.
 -----------------------------------------------------------------------------*/
+#ifdef PLATFORM_DREAMCAST
+template<typename T>
+static inline void XferAligned( FArchive& Ar, T* Ptr )
+{
+	BYTE Temp[sizeof(T)] GCC_ALIGN(4);
+	if( Ar.IsLoading() )
+	{
+		Ar << *(T*)Temp;
+		__builtin_memcpy( Ptr, Temp, sizeof( T ) );
+	}
+	else
+	{
+		__builtin_memcpy( Temp, Ptr, sizeof( T ) );
+		Ar << *(T*)Temp;
+	}
+}
+#endif
 
 //
 // Serialize an expression to an archive.
@@ -1265,12 +1181,15 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 {
 	EExprToken Expr=(EExprToken)0;
 	guard(SerializeExpr);
+	#ifdef PLATFORM_DREAMCAST
+	#define XFER(T) {XferAligned(Ar, (T*)&Script(iCode)); iCode += sizeof(T);}
+	#else
 	#define XFER(T) {Ar << *(T*)&Script(iCode); iCode += sizeof(T); }
-	// A script object reference: the stream keeps a 4-byte slot holding the object's index
-	// (FObjectManager::GetScriptRef), never an address, so no code offset depends on the pointer width. The
-	// archive always sees the object itself -- a loader resolves it, a saver writes the package's reference,
-	// the garbage collector marks it, a replacing archive may hand back another -- and its index goes back
-	// into the slot.
+	#endif
+	// An object reference: a 4-byte slot holding the object's index (UObject::GetScriptObject), on every
+	// pointer width. The archive is handed the object itself -- loading resolves it from the
+	// package, saving writes the package's own reference, garbage collection marks it, and a reference-
+	// replacing archive may hand back another -- and the slot is rewritten from whatever comes back.
 	#define XFER_OBJ \
 	{ \
 		UObject* Obj = NULL; \
@@ -1278,10 +1197,10 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		{ \
 			INT Ref; \
 			appMemcpy( &Ref, &Script(iCode), sizeof(Ref) ); \
-			Obj = FObjectManager::GetScriptObject( Ref ); \
+			Obj = UObject::GetScriptObject( Ref ); \
 		} \
 		Ar << Obj; \
-		INT NewRef = FObjectManager::GetScriptRef( Obj ); \
+		INT NewRef = UObject::GetScriptRef( Obj ); \
 		appMemcpy( &Script(iCode), &NewRef, sizeof(NewRef) ); \
 		iCode += sizeof(INT); \
 	}
@@ -1294,19 +1213,31 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		// A type conversion.
 		SerializeExpr( iCode, Ar );
 	}
-	else if( Expr >= EX_FirstIntrinsic )
+	else if( Expr >= EX_FirstNative )
 	{
-		// Intrinsic final function with id 1-127.
+		// Native final function with id 1-127.
 		while( SerializeExpr( iCode, Ar ) != EX_EndFunctionParms );
 	}
-	else if( Expr >= EX_ExtendedIntrinsic )
+	else if( Expr >= EX_ExtendedNative )
 	{
-		// Intrinsic final function with id 128-16383.
+		// Native final function with id 256-16383.
 		XFER(BYTE);
 		while( SerializeExpr( iCode, Ar ) != EX_EndFunctionParms );
 	}
 	else switch( Expr )
 	{
+		case EX_Let:
+		case EX_LetBool:
+		{
+			SerializeExpr( iCode, Ar ); // Variable expr.
+			SerializeExpr( iCode, Ar ); // Assignment expr.
+			break;
+		}
+		case EX_Jump:
+		{
+			XFER(_WORD); // Code offset.
+			break;
+		}
 		case EX_LocalVariable:
 		case EX_InstanceVariable:
 		case EX_DefaultVariable:
@@ -1315,7 +1246,6 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 			break;
 		}
 		case EX_BoolVariable:
-		case EX_ValidateObject:
 		case EX_Nothing:
 		case EX_EndFunctionParms:
 		case EX_IntZero:
@@ -1325,14 +1255,35 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		case EX_NoObject:
 		case EX_Self:
 		case EX_IteratorPop:
-		case EX_EndCode:
 		case EX_Stop:
-		case EX_Return:
 		case EX_IteratorNext:
 		{
 			break;
 		}
-		case EX_IntrinsicParm:
+		case EX_EatString:
+		{
+			SerializeExpr( iCode, Ar ); // String expression.
+			break;
+		}
+		case EX_Return:
+		{
+			SerializeExpr( iCode, Ar ); // Return expression.
+			break;
+		}
+		case EX_FinalFunction:
+		{
+			XFER_OBJ; // Stack node.
+			while( SerializeExpr( iCode, Ar ) != EX_EndFunctionParms ); // Parms.
+			break;
+		}
+		case EX_VirtualFunction:
+		case EX_GlobalFunction:
+		{
+			XFER(FName); // Virtual function name.
+			while( SerializeExpr( iCode, Ar ) != EX_EndFunctionParms ); // Parms.
+			break;
+		}
+		case EX_NativeParm:
 		{
 			XFER_OBJ;
 			break;
@@ -1347,22 +1298,18 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 			break;
 		}
 		case EX_ArrayElement:
+		case EX_DynArrayElement:
 		{
 			SerializeExpr( iCode, Ar ); // Index expression.
 			SerializeExpr( iCode, Ar ); // Base expression.
 			break;
 		}
-		case EX_VirtualFunction:
-		case EX_GlobalFunction:
+		case EX_New:
 		{
-			XFER(FName); // Virtual function name.
-			while( SerializeExpr( iCode, Ar ) != EX_EndFunctionParms ); // Parms.
-			break;
-		}
-		case EX_FinalFunction:
-		{
-			XFER_OBJ; // Stack node.
-			while( SerializeExpr( iCode, Ar ) != EX_EndFunctionParms ); // Parms.
+			SerializeExpr( iCode, Ar ); // Parent expression.
+			SerializeExpr( iCode, Ar ); // Name expression.
+			SerializeExpr( iCode, Ar ); // Flags expression.
+			SerializeExpr( iCode, Ar ); // Class expression.
 			break;
 		}
 		case EX_IntConst:
@@ -1378,6 +1325,11 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		case EX_StringConst:
 		{
 			do XFER(BYTE) while( Script(iCode-1) );
+			break;
+		}
+		case EX_UnicodeStringConst:
+		{
+			do XFER(_WORD) while( Script(iCode-1) );
 			break;
 		}
 		case EX_ObjectConst:
@@ -1404,12 +1356,6 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		case EX_IntConstByte:
 		{
 			XFER(BYTE);
-			break;
-		}
-		case EX_ResizeString:
-		{
-			XFER(BYTE);
-			SerializeExpr( iCode, Ar );
 			break;
 		}
 		case EX_MetaCast:
@@ -1442,11 +1388,6 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 			SerializeExpr( iCode, Ar ); // Switch expr.
 			break;
 		}
-		case EX_Jump:
-		{
-			XFER(_WORD); // Code offset.
-			break;
-		}
 		case EX_Assert:
 		{
 			XFER(_WORD); // Line number.
@@ -1455,10 +1396,10 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		}
 		case EX_Case:
 		{
-			// Read back after the transfer (loading fills it), by copy: the slot is unaligned.
-			XFER(_WORD);; // Code offset.
+			XFER(_WORD); // Code offset.
+			// Read it back after the transfer (loading fills it), by copy: the slot is unaligned.
 			_WORD W;
-			appUnalignedCopy( &W, &Script(iCode-sizeof(_WORD)), sizeof(W) );
+			appMemcpy( &W, &Script(iCode-sizeof(_WORD)), sizeof(W) );
 			if( W != MAXWORD )
 				SerializeExpr( iCode, Ar ); // Boolean expr.
 			break;
@@ -1480,27 +1421,10 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 			SerializeExpr( iCode, Ar ); // Label name expr.
 			break;
 		}
-		case EX_Let:
-		{
-			SerializeExpr( iCode, Ar ); // Variable expr.
-			SerializeExpr( iCode, Ar ); // Assignment expr.
-			break;
-		}
 		case EX_Skip:
 		{
 			XFER(_WORD); // Skip size.
 			SerializeExpr( iCode, Ar ); // Expression to possibly skip.
-			break;
-		}
-		case EX_BeginFunction:
-		{
-			for( ; ; )
-			{
-				XFER(BYTE); // Parm size.
-				if( Script(iCode-1) == 0 )
-					break;
-				XFER(BYTE); // OutParm flag.
-			}
 			break;
 		}
 		case EX_StructCmpEq:
@@ -1520,21 +1444,20 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 		default:
 		{
 			// This should never occur.
-			appErrorf( "Bad expr token %02x", Expr );
+			appErrorf( TEXT("Bad expr token %02x"), Expr );
 			break;
 		}
 	}
 	return Expr;
-	#undef GRAB
-	unguardf(( "(%02X)", Expr ));
+	#undef XFER_OBJ
+	#undef XFER
+	unguardf(( TEXT("(%02X)"), Expr ));
 }
 
 void UStruct::PostLoad()
 {
 	guard(UStruct::PostLoad);
-	UField::PostLoad();
-	if( !GIsEditor )
-		BuildVfHashes( this );
+	Super::PostLoad();
 	unguard;
 }
 
@@ -1548,56 +1471,44 @@ UFunction::UFunction( UFunction* InSuperFunction )
 void UFunction::Serialize( FArchive& Ar )
 {
 	guard(UFunction::Serialize);
-	UStruct::Serialize( Ar );
+	Super::Serialize( Ar );
 
-	// Function info. ParmsSize and ReturnValueOffset are layout values: a package carries them in the script
-	// format's 32-bit layout, while the running engine needs its own (an object parameter is 8 bytes on LP64;
-	// ProcessEvent copies ParmsSize bytes and reads the result at ReturnValueOffset). So saving writes the
-	// script format and loading recomputes them from the linked properties, as the compiler does. On 32-bit
-	// targets both are the values the package already holds.
-	INT RunParmsSize = ParmsSize, RunReturnValueOffset = ReturnValueOffset;
-	if( Ar.IsSaving() )
-	{
-		ParmsSize = 0;
-		for( TFieldIterator<UProperty> It(this); It; ++It )
-		{
-			INT Alignment;
-			if( It->PropertyFlags & CPF_Parm )
-				ParmsSize = ScriptFormatOffset(*It) + ScriptFormatElementSize(*It,Alignment) * It->ArrayDim;
-			if( It->PropertyFlags & CPF_ReturnParm )
-				ReturnValueOffset = ScriptFormatOffset(*It);
-		}
-	}
-	Ar << ParmsSize << iIntrinsic;
-	Ar << NumParms << OperPrecedence;
-	Ar << ReturnValueOffset << FunctionFlags;
-	if( Ar.IsSaving() )
-	{
-		ParmsSize         = RunParmsSize;
-		ReturnValueOffset = RunReturnValueOffset;
-	}
-	else if( Ar.IsLoading() )
-	{
-		ParmsSize = 0;
-		for( TFieldIterator<UProperty> It(this); It; ++It )
-		{
-			if( It->PropertyFlags & CPF_Parm )
-				ParmsSize = It->Offset + It->GetSize();
-			if( It->PropertyFlags & CPF_ReturnParm )
-				ReturnValueOffset = It->Offset;
-		}
-	}
+	// Function info.
+	if( Ar.Ver()<=63 )
+		Ar << ParmsSize;//oldver
+	Ar << iNative;
+	if( Ar.Ver()<=63 )
+		Ar << NumParms;//oldver
+	Ar << OperPrecedence;
+	if( Ar.Ver()<=63 )
+		Ar << ReturnValueOffset;//oldver
+	Ar << FunctionFlags;
 
 	// Replication info.
 	if( FunctionFlags & FUNC_Net )
 		Ar << RepOffset;
+
+	// Precomputation.
+	if( Ar.IsLoading() )
+	{
+		NumParms          = 0;
+		ParmsSize         = 0;
+		ReturnValueOffset = MAXWORD;
+		for( UProperty* Property=Cast<UProperty>(Children); Property && (Property->PropertyFlags & CPF_Parm); Property=Cast<UProperty>(Property->Next) )
+		{
+			NumParms++;
+			ParmsSize = Property->Offset + Property->GetSize();
+			if( Property->PropertyFlags & CPF_ReturnParm )
+				ReturnValueOffset = Property->Offset;
+		}
+	}
 
 	unguard;
 }
 void UFunction::PostLoad()
 {
 	guard(UFunction::PostLoad);
-	UStruct::PostLoad();
+	Super::PostLoad();
 	unguard;
 }
 UProperty* UFunction::GetReturnProperty()
@@ -1612,81 +1523,53 @@ UProperty* UFunction::GetReturnProperty()
 void UFunction::Bind()
 {
 	guard(UFunction::Bind);
-	if( FunctionFlags & FUNC_Intrinsic )
+	if( !(FunctionFlags & FUNC_Native) )
 	{
-		if( iIntrinsic != 0 )
-		{
-			// Find hardcoded intrinsic.
-			check(iIntrinsic<EX_Max);
-			check(GIntrinsics[iIntrinsic]!=NULL);
-			Func = GIntrinsics[iIntrinsic];
-		}
-		else
-		{
-			// Find dynamic intrinsic.
-			char Proc[256];
-			appSprintf( Proc, "int%sexec%s", GetOwnerClass()->GetNameCPP(), GetName() );
-			UPackage* ClassPackage = CastChecked<UPackage>( GetOwnerClass()->GetParent() );
-			void** Ptr = (void**)ClassPackage->GetDllExport( Proc, 1 );
-			if( Ptr )
-				*(void**)&Func = *Ptr;
-		}
+		// Use UnrealScript processing function.
+		check(iNative==0);
+		Func = &UObject::ProcessInternal;
+		// A listed script function that is exactly the listed one runs as C++ instead (UnScriptOverride.cpp).
+		BindScriptOverride( this );
 	}
-	else check(iIntrinsic==0);
+	else if( iNative != 0 )
+	{
+		// Find hardcoded native.
+		check(iNative<EX_Max);
+		check(GNatives[iNative]!=0);
+		Func = GNatives[iNative];
+	}
+	else
+	{
+		// Find dynamic native.
+		TCHAR Proc[256];
+		appSprintf( Proc, TEXT("int%sexec%s"), GetOwnerClass()->GetNameCPP(), GetName() );
+		UPackage* ClassPackage = GetOwnerClass()->GetOuterUPackage();
+		Native* Ptr = (Native*)ClassPackage->GetDllExport( Proc, 1 );
+		if( Ptr )
+			Func = *Ptr;
+	}
+	unguard;
+}
+void UFunction::Link( FArchive& Ar, UBOOL Props )
+{
+	guard(UFunction::Link);
+	Super::Link( Ar, Props );
 	unguard;
 }
 IMPLEMENT_CLASS(UFunction);
 
 /*-----------------------------------------------------------------------------
-	UState.
------------------------------------------------------------------------------*/
-
-UState::UState( UState* InSuperState )
-: UStruct( InSuperState )
-{}
-UState::UState( EIntrinsicConstructor, INT InSize, FName InName, FName InPackageName )
-:	UStruct( EC_IntrinsicConstructor, InSize, InName, InPackageName )
-,	ProbeMask( 0 )
-,	IgnoreMask( 0 )
-,	VfHash( NULL )
-,	StateFlags( 0 )
-,	LabelTableOffset( 0 )
-{}
-void UState::Destroy()
-{
-	guard(UState::Destroy);
-	if( VfHash )
-		delete VfHash;
-	UStruct::Destroy();
-	unguard;
-}
-void UState::Serialize( FArchive& Ar )
-{
-	guard(UState::Serialize);
-	UStruct::Serialize( Ar );
-
-	// Class/State-specific union info.
-	Ar << ProbeMask << IgnoreMask;
-	Ar << LabelTableOffset << StateFlags;
-	if( Ar.IsLoading() )
-		VfHash = NULL;
-
-	unguard;
-}
-IMPLEMENT_CLASS(UState);
-
-/*-----------------------------------------------------------------------------
 	UConst.
 -----------------------------------------------------------------------------*/
 
-UConst::UConst( UConst* InSuperConst, const char* InValue )
+UConst::UConst( UConst* InSuperConst, const TCHAR* InValue )
 :	UField( InSuperConst )
 ,	Value( InValue )
 {}
 void UConst::Serialize( FArchive& Ar )
 {
 	guard(UConst::Serialize);
-	UField::Serialize( Ar );
+	Super::Serialize( Ar );
 	Ar << Value;
 	unguard;
 }

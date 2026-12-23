@@ -1,11 +1,12 @@
 /*=============================================================================
 	UnEngine.h: Unreal engine definition.
-	Copyright 1997 Epic MegaGames, Inc. This software is a trade secret.
+	Copyright 1997-1999 Epic Games, Inc. All Rights Reserved.
 
 	Revision history:
 		* Created by Tim Sweeney
 =============================================================================*/
-#pragma pack (push,4) /* 4-byte packing on every target: these classes mirror UnrealScript's layout */
+
+#pragma pack (push,4) /* script-mirrored classes keep the Win32 /Zp4 layout on every target */
 
 /*-----------------------------------------------------------------------------
 	Unreal engine.
@@ -29,37 +30,53 @@ class ENGINE_API UEngine : public USubsystem
 	class UAudioSubsystem*	Audio;
 	INT						TickCycles, GameCycles, ClientCycles;
 	INT						CacheSizeMegs;
-	UBOOL					UseSound;
+	BITFIELD				UseSound;
+	FLOAT					CurrentTickRate;
 
 	// Constructors.
-	static void InternalClassInitializer( UClass* Class );
 	UEngine();
+	void StaticConstructor();
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
 	void Destroy();
 
+#if !DEMOVERSION
+	virtual void vtPad1() {}
+	virtual void vtPad2() {}
+	virtual void vtPad3() {}
+#endif
+
 	// UEngine interface.
 	virtual void Init();
-	virtual UBOOL Exec( const char* Cmd, FOutputDevice* Out=GSystem );
-	virtual void Flush();
+	virtual void Exit();
+	virtual UBOOL Exec( const TCHAR* Cmd, FOutputDevice& Out=*GLog );
+	virtual void Flush( UBOOL AllowPrecache );
 	virtual UBOOL Key( UViewport* Viewport, EInputKey Key );
 	virtual UBOOL InputEvent( UViewport* Viewport, EInputKey iKey, EInputAction State, FLOAT Delta=0.0 );
 	virtual void Tick( FLOAT DeltaSeconds )=0;
-	virtual void Draw( UViewport* Viewport, BYTE* HitData=NULL, INT* HitSize=NULL )=0;
+	virtual void Draw( UViewport* Viewport, UBOOL Blit=1, BYTE* HitData=NULL, INT* HitSize=NULL )=0;
 	virtual void MouseDelta( UViewport* Viewport, DWORD Buttons, FLOAT DX, FLOAT DY )=0;
 	virtual void MousePosition( UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y )=0;
 	virtual void Click( UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y )=0;
-	virtual void SetClientTravel( UPlayer* Viewport, const char* NextURL, UBOOL bURL, UBOOL bItems, ETravelType TravelType )=0;
+	virtual void SetClientTravel( UPlayer* Viewport, const TCHAR* NextURL, UBOOL bItems, ETravelType TravelType )=0;
 	virtual INT ChallengeResponse( INT Challenge );
-	virtual INT GetMaxTickRate();
-	virtual void SetProgress( const char* Str1, const char* Str2, FLOAT Seconds );
+	virtual FLOAT GetMaxTickRate();
+	virtual void SetProgress( const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds );
+	void InitAudio();
 
 	// Temporary!!
 	virtual int edcamMode( UViewport* Viewport ) {return 0;}
+
+#if !DEMOVERSION
+	virtual void vtPad4() {}
+	virtual void vtPad5() {}
+	virtual void vtPad6() {}
+#endif
 };
 
-#pragma pack (pop)
 /*-----------------------------------------------------------------------------
 	The End.
 -----------------------------------------------------------------------------*/
+
+#pragma pack (pop)
