@@ -57,12 +57,27 @@ static FString FinishChecksum( FMD5Context* Context )
 	return Checksum;
 }
 
+//
+// Where a log goes. The scripts of a server name the file as well, so only the last part of the name counts.
+//
+static FString GetLogPath( const FString& Name )
+{
+	guard(GetLogPath);
+	INT Start = 0;
+	for( INT i=0; i<Name.Len(); i++ )
+		if( (*Name)[i]=='/' || (*Name)[i]=='\\' || (*Name)[i]==':' )
+			Start = i+1;
+	return FString(TEXT("..") PATH_SEPARATOR TEXT("Logs") PATH_SEPARATOR) + Name.Mid( Start );
+	unguard;
+}
+
 void AStatLogFile::execOpenLog( FFrame& Stack, RESULT_DECL )
 {
 	guard(AStatLogFile::execOpenLog);
 	P_FINISH;
 
 	GFileManager->MakeDirectory( TEXT("..") PATH_SEPARATOR TEXT("Logs") );
+	StatLogFile = GetLogPath( StatLogFile );
 	LogAr = (PTRINT) GFileManager->CreateFileWriter( *StatLogFile, FILEWRITE_EvenIfReadOnly );
 	if( bWorld )
 	{
@@ -85,6 +100,8 @@ void AStatLogFile::execCloseLog( FFrame& Stack, RESULT_DECL )
 		delete (FArchive*)LogAr;
 	LogAr = 0;
 
+	StatLogFile  = GetLogPath( StatLogFile );
+	StatLogFinal = GetLogPath( StatLogFinal );
 	GFileManager->Move( *StatLogFinal, *StatLogFile, 1, 0, 0 );
 
 	unguardexec;
