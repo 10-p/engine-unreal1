@@ -1676,8 +1676,18 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 	if( appStrlen(In)>appStrlen(DLLEXT) && appStricmp( In + appStrlen(In)-appStrlen(DLLEXT), DLLEXT )==0 )
 		return 0;
 
-	// If using non-default language, search for internationalized version.
-	UBOOL International = (appStricmp(UObject::GetLanguage(),TEXT("int"))!=0);
+	// With another language, a package named without "." and "_" is first searched for as "<Name>_<language>".
+	if
+	(	!appStrchr(In,'.')
+	&&	!appStrchr(In,'_')
+	&&	appStricmp(UObject::GetLanguage(),TEXT("int"))!=0 )
+	{
+		appStrcpy( Temp, In );
+		appStrcat( Temp, TEXT("_") );
+		appStrcat( Temp, UObject::GetLanguage() );
+		if( appFindPackageFile( Temp, Guid, Out ) )
+			return 1;
+	}
 
 	// Try file as specified.
 	appStrcpy( Out, In );
@@ -1693,8 +1703,7 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 	{
 		for( INT i=DoCd; i<GSys->Paths.Num()+(Guid!=NULL); i++ )
 		{
-			// Get directory only. This does not depend on the language variant below, and the
-			// case-insensitive retry at the bottom needs it, so it is computed once per path.
+			// Get directory only.
 			const TCHAR* Ext;
 			*Temp = 0;
 			if( DoCd )
@@ -1716,35 +1725,26 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out )
 				appStrcat( Temp, PATH_SEPARATOR );
 				Ext = *GSys->CacheExt;
 			}
-			for( INT j=0; j<International+1; j++ )
-			{
-				appStrcpy( Out, Temp );
-				if( i<GSys->Paths.Num() )
-					appStrcat( Out, In );
-				else
-					appStrcat( Out, Guid->String() );
+			appStrcpy( Out, Temp );
+			if( i<GSys->Paths.Num() )
+				appStrcat( Out, In );
+			else
+				appStrcat( Out, Guid->String() );
 
-				// Check for file.
-				UBOOL Found = 0;
-				Found = (GFileManager->FileSize(Out)>=0);
-				if( !Found && Ext )
-				{
-					appStrcat( Out, TEXT(".") );
-					if( International-j )
-					{
-						appStrcat( Out, UObject::GetLanguage() );
-						appStrcat( Out, TEXT("_") );
-					}
-					appStrcat( Out, Ext+1 );
-					Found = (GFileManager->FileSize( Out )>=0);
-				}
-				if( Found )
-				{
-					if( i==GSys->Paths.Num() )
-						appUpdateFileModTime( Out );
-					return 1;
-				}
+			// Check for file.
+			UBOOL Found = (GFileManager->FileSize(Out)>=0);
+			if( !Found && Ext )
+			{
+				appStrcat( Out, Ext );
+				Found = (GFileManager->FileSize( Out )>=0);
 			}
+			if( Found )
+			{
+				if( i==GSys->Paths.Num() )
+					appUpdateFileModTime( Out );
+				return 1;
+			}
+
 			// Nothing matched exactly in this directory: try it ignoring case before moving on. Not for
 			// the cache directory (i == Paths.Num()), whose files are named after a GUID.
 			if( i<GSys->Paths.Num() && appFindFileNoCase( Temp, In, Ext, Out ) )
@@ -1777,7 +1777,7 @@ CORE_API void appCreateTempFilename( const TCHAR* Path, TCHAR* Result256 )
 //
 // General initialization.
 //
-/*
+#ifndef __EMSCRIPTEN__ // opening an ini for writing is a store on the web
 static UBOOL IsReadOnly( const TCHAR* Filename )
 {
 	guard(IsReadOnly);
@@ -1793,7 +1793,8 @@ static UBOOL IsReadOnly( const TCHAR* Filename )
 	}
 	return 0;
 	unguard;
-}*/
+}
+#endif
 static TCHAR GCmdLine[4096]=TEXT("");	// 4096, as the launchers' buffer
 CORE_API const TCHAR* appCmdLine()
 {
@@ -1883,13 +1884,7 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	TCHAR GIni[256]=TEXT("");
 	if( !Parse( appCmdLine(), TEXT("INI="), GIni, 256 ) )
 		appSprintf( GIni, TEXT("%s.ini"), InPackage );
-	if( GFileManager->FileSize(GIni)>=0 )
-	{
-		/* Hey Mark Poesch, I took this out because CD installations copy read-only attribs! */
-		//if( IsReadOnly(GIni) )
-		//	appErrorf( LocalizeError("IniReadOnly"), GIni );
-	}
-	else if( RequireConfig )
+	if( GFileManager->FileSize(GIni)<0 && RequireConfig )
 	{
 		// Create Package.ini from default.ini.
 		FString S;
@@ -1902,13 +1897,7 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	TCHAR GUserIni[256]=TEXT("");
 	if( !Parse( appCmdLine(), TEXT("USERINI="), GUserIni, 256 ) )
 		appStrcpy( GUserIni, TEXT("User.ini") );
-	if( GFileManager->FileSize(GUserIni)>=0 )
-	{
-		/* Hey Mark Poesch, I took this out because CD installations copy read-only attribs! */
-		//if( IsReadOnly(GUserIni) )
-		//	appErrorf( LocalizeError("IniReadOnly"), GUserIni );
-	}
-	else if( RequireConfig )
+	if( GFileManager->FileSize(GUserIni)<0 && RequireConfig )
 	{
 		// Create User.ini from DefUser.ini.
 		FString S;
@@ -1923,6 +1912,8 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	appMarkConfigVersion( GIni );
 	appMarkConfigVersion( GUserIni );
 	appApplyIniOverrides();
+	if( ParseParam( appCmdLine(), TEXT("safe") ) || appStrfind( appCmdLine(), TEXT("READINI=") ) )
+		GSafeMode = 1;
 
 	// Language.
 	TCHAR Temp[256];
@@ -1930,6 +1921,14 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 		UObject::SetLanguage( Temp );
 	// Say which language this run uses, so a log alone tells which localisation the menus come from.
 	debugf( NAME_Init, TEXT("Language: %s"), UObject::GetLanguage() );
+
+#ifndef __EMSCRIPTEN__
+	// Settings in a write-protected ini cannot be saved: say so. The text needs the language, so it comes after it.
+	if( IsReadOnly(GIni) )
+		GWarn->Logf( LocalizeError("IniReadOnly",TEXT("Core")), GIni );
+	if( IsReadOnly(GUserIni) )
+		GWarn->Logf( LocalizeError("IniReadOnly",TEXT("Core")), GUserIni );
+#endif
 
 	// Object initialization.
 	UObject::StaticInit();

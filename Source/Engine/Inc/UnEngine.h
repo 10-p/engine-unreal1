@@ -12,6 +12,9 @@
 	Unreal engine.
 -----------------------------------------------------------------------------*/
 
+// Whether the game files are Unreal Gold's, which have the UPak package. Set at startup.
+extern ENGINE_API UBOOL GIsGold;
+
 class ENGINE_API UEngine : public USubsystem
 {
 	DECLARE_ABSTRACT_CLASS(UEngine,USubsystem,CLASS_Config|CLASS_Transient)
@@ -31,7 +34,6 @@ class ENGINE_API UEngine : public USubsystem
 	INT						TickCycles, GameCycles, ClientCycles;
 	INT						CacheSizeMegs;
 	BITFIELD				UseSound;
-	static FLOAT			CurrentTickRate;	// frames in the last second; static, as the script class has no such member
 
 	// Constructors.
 	UEngine();

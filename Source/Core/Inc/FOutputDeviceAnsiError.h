@@ -89,7 +89,7 @@ public:
 		GIsCriticalError = 1;
 		GLogHook         = NULL;
 		UObject::StaticShutdownAfterError();
-		GErrorHist[ErrorType==NAME_FriendlyError ? ErrorPos : ARRAY_COUNT(GErrorHist)-1]=0;
+		GErrorHist[ErrorType==NAME_ExpectedError ? ErrorPos : ARRAY_COUNT(GErrorHist)-1]=0;
 		LocalPrint( GErrorHist );
 		LocalPrint( TEXT("\n\nExiting due to error\n") );
 		FatalError( "HandleError: %s", GErrorHist );
@@ -101,7 +101,7 @@ public:
 			GIsCriticalError = 1;
 			GLogHook         = NULL;
 			UObject::StaticShutdownAfterError();
-			GErrorHist[ErrorType==NAME_FriendlyError ? ErrorPos : ARRAY_COUNT(GErrorHist)-1]=0;
+			GErrorHist[ErrorType==NAME_ExpectedError ? ErrorPos : ARRAY_COUNT(GErrorHist)-1]=0;
 			LocalPrint( GErrorHist );
 			LocalPrint( TEXT("\n\nExiting due to error\n") );
 		}

@@ -141,6 +141,7 @@ CORE_API DWORD					GPageSize=4096;					/* Operating system page size */
 CORE_API DWORD					GProcessorCount=1;				/* Number of CPUs in this PC */
 CORE_API DWORD					GPhysicalMemory=16384*1024;		/* Bytes of physical memory in this PC */
 CORE_API DWORD                  GUglyHackFlags=0;               /* Flags for passing around globally hacked stuff */
+CORE_API UBOOL                  GSafeMode=0;                    /* -safe or READINI=: names from the .ini come from the default files */
 CORE_API UBOOL					GIsScriptable=0;				/* Whether script execution is allowed */
 CORE_API UBOOL					GIsEditor=0;					/* Whether engine was launched for editing */
 CORE_API UBOOL					GIsClient=0;					/* Whether engine was launched as a client */

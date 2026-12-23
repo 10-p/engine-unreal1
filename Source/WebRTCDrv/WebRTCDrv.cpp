@@ -17,9 +17,9 @@
 // Package.
 IMPLEMENT_PACKAGE(WebRTCDrv);
 
-// The peer-ID namespace prefix; it must match the frontend's targets/ut99/target.json network.peerPrefix
+// The peer-ID namespace prefix; it must match the frontend's targets/unreal1-226/target.json network.peerPrefix
 // (the glue registers the listen peer as "<prefix>-<room>-srv").
-#define WEBRTC_PEER_PREFIX      "ut99"
+#define WEBRTC_PEER_PREFIX      "u1v226"
 
 // Packet sizing (parity with UTcpipConnection's UDP model).
 #define WEBRTC_MAX_PACKET       (512)

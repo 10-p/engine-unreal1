@@ -274,9 +274,7 @@ void URender::DrawStats( FSceneNode* Frame )
 	if( NetStats )
 	{
 		UNetConnection* Conn;
-		if( ( Frame->Level->NetDriver && (Conn=Frame->Level->NetDriver->ServerConnection)!=NULL ) ||
-			( Frame->Level->DemoRecDriver && (Conn=Frame->Level->DemoRecDriver->ServerConnection)!=NULL )
-		)
+		if( Frame->Level->NetDriver && (Conn=Frame->Level->NetDriver->ServerConnection)!=NULL )
 		{
 			INT ChCount=0;
 			for( INT i=0; i<UNetConnection::MAX_CHANNELS; i++ )
@@ -289,7 +287,7 @@ void URender::DrawStats( FSceneNode* Frame )
 			ShowStat( Frame, TEXT("% 6i  % 6i  Packets/Sec"),       (INT)Conn->InPackets, (INT)Conn->OutPackets );
 			ShowStat( Frame, TEXT("% 6i  % 6i  Bunches/Sec"),       (INT)Conn->InBunches, (INT)Conn->OutBunches );
 			ShowStat( Frame, TEXT("% 6i%s % 6i%s Bytes/Sec"),       (INT)Conn->InRate,  Conn->InRate *0.95>Conn->CurrentNetSpeed ? "*" : " ", (INT)Conn->OutRate, Conn->OutRate*0.95>Conn->CurrentNetSpeed ? "*" : " " );
-			ShowStat( Frame, TEXT("% 6i  % 6i  %sSpeed"),           (INT)Conn->CurrentNetSpeed, (INT)Conn->CurrentNetSpeed, (Frame->Level->NetDriver && Frame->Level->NetDriver->ServerConnection->URL.HasOption(TEXT("LAN"))) ? TEXT("Lan") : TEXT("Net") );
+			ShowStat( Frame, TEXT("% 6i  % 6i  NetSpeed"),          (INT)Conn->CurrentNetSpeed, (INT)Conn->CurrentNetSpeed );
 			ShowStat( Frame, TEXT(" ") );
 			static DOUBLE SavedTime=0.0;
 			if( SavedTime!=Conn->StatUpdateTime )
@@ -2944,12 +2942,14 @@ void URender::DrawFrame( FSceneNode* Frame )
 					FLOAT   X     = Loc.X * RZ + Frame->FX2;
 					FLOAT   Y     = Loc.Y * RZ + Frame->FY2;
 					FLOAT   Scale = 512.f * Light->DrawScale * Frame->X/640;
-#if LEGEND
+					// Unreal Gold's coronas fade with the distance, except in UnrealI's games and on a network client.
+					AGameInfo* Game = Frame->Level->GetLevelInfo()->Game;
+					FLOAT	Fade  = GIsGold && Game && appStrnicmp(Game->GetClass()->GetPathName(),TEXT("UnrealI."),8)!=0 ? RZ : 1.f;
 					// adjust lens flare clipping effect by half of the size of the primary light skin
 					FLOAT	AdjustClipX = Scale / 2;
 					// adjust Y clipping to account for non-square display area
 					FLOAT	AdjustClipY = ( Scale - ( ( Frame->X - Frame->Y ) / 2 ) ) / 2 ;
-					if( Light->bLensFlare )
+					if( GIsGold && Light->bLensFlare )
 					{
 						for( int j=0; j<ARRAY_COUNT(Light->Region.Zone->LensFlare); j++ )
 						{
@@ -2968,21 +2968,10 @@ void URender::DrawFrame( FSceneNode* Frame )
 								break;
 							}
 							FLOAT Sc = Scale * 0.2 * Light->Region.Zone->LensFlareScale[j];
-							Viewport->Canvas->DrawIcon( Light->Region.Zone->LensFlare[j], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, CoronaLights[i].Bright * RZ * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
+							Viewport->Canvas->DrawIcon( Light->Region.Zone->LensFlare[j], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, CoronaLights[i].Bright * Fade * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
 						}
 					}
-					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * RZ * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
-#else
-					/*for( int j=0; j<5; j++ )
-					{
-						FLOAT A  = (j-2)/1.3;
-						FLOAT XX = X + (Viewport->FX2-X)*A;
-						FLOAT YY = Y + (Viewport->FY2-Y)*A;
-						FLOAT Sc = Scale * (1.0-Abs(j-2)/2.2);
-						GRend->DrawIcon( Viewport, Light->Region.Zone->LensFlares[Abs(j-2)], XX-Sc/2, YY-Sc/2, Sc, Sc, NULL, 1.0, GCoronaLights[i].Bright * Color );
-					}*/
-					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
-#endif
+					Viewport->Canvas->DrawIcon( Light->Skin, X-Scale/2, Y-Scale/2, Scale, Scale, NULL, 1.0, CoronaLights[i].Bright * Fade * Color, FPlane(0,0,0,0), PF_TwoSided | PF_Translucent );
 				}
 			}
 		}
@@ -3039,7 +3028,6 @@ void URender::DrawWorld( FSceneNode* Frame )
 	&&	Actor
 	&&	(Frame->Viewport->Actor->ShowFlags & SHOW_Actors) )
 	{
-		GUglyHackFlags|=1;
 		// Script sees the base FOV while it places the viewmodel: Inventory.uc computes
 		//     DrawOffset = (0.9/PawnOwner.FOVAngle * PlayerViewOffset) >> ViewRotation
 		// with PlayerViewOffset's X forward, so a wider FOV would pull the weapon towards the camera. The
@@ -3058,7 +3046,6 @@ void URender::DrawWorld( FSceneNode* Frame )
 			FovActor->FovAngle = SavedFov;
 			Frame->ComputeRenderSize();   // leave the frame agreeing with the restored angle
 		}
-		GUglyHackFlags&=~1;
 	}
 
 	}

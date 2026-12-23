@@ -25,7 +25,6 @@ IMPLEMENT_CLASS(URenderIterator);
 //
 // Construct the engine.
 //
-FLOAT UEngine::CurrentTickRate = 0.f;
 UEngine::UEngine()
 {
 	guard(UEngine::UEngine);
@@ -61,7 +60,7 @@ void UEngine::InitAudio()
 {
 	guard(UEngine::InitAudio);
 	if
-	(	UseSound
+	(	UseSound && !GSafeMode
 	&&	GIsClient
 	&&	!ParseParam(appCmdLine(),TEXT("NOSOUND")) )
 	{
@@ -303,9 +302,6 @@ UBOOL UEngine::InputEvent( UViewport* Viewport, EInputKey iKey, EInputAction Sta
 	// Process it.
 	if( Viewport->Console && Viewport->Console->eventKeyEvent( iKey, State, Delta ) )
 	{
-		//!! fix for continuous mouse-up events!
-		if( State == IST_Release )
-			Viewport->Input->PreProcess( iKey, State, Delta );
 		// Player console handled it.
 		return 1;
 	}
@@ -362,8 +358,6 @@ class UServerCommandlet : public UCommandlet
 		// Main loop.
 		GIsRunning = 1;
 		DOUBLE OldTime = appSeconds();
-		DOUBLE SecondStartTime = OldTime;
-		INT TickCount = 0;
 		while( GIsRunning && !GIsRequestingExit )
 		{
 			// Update the world.
@@ -371,13 +365,6 @@ class UServerCommandlet : public UCommandlet
 			DOUBLE NewTime = appSeconds();
 			Engine->Tick( NewTime - OldTime );
 			OldTime = NewTime;
-			TickCount++;
-			if( OldTime > SecondStartTime + 1 )
-			{
-				Engine->CurrentTickRate = (FLOAT)TickCount / (OldTime - SecondStartTime);
-				SecondStartTime = OldTime;
-				TickCount = 0;
-			}
 			unguard;
 
 			// Enforce optional maximum tick rate.

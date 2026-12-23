@@ -45,7 +45,7 @@
 // index into GRooms, which is why the table must be append-only (see RoomIndex).
 #define LAN_ADDR_BASE     0x0AC70000u
 #define LAN_ADDR_MASK     0xFFFF0000u
-// The "query port" we advertise. UT99's browser sends its \info\ there; nothing binds it for real.
+// The "query port" we advertise. UBrowser sends its \info\ there; nothing binds it for real.
 #define LAN_QUERY_PORT    7778
 // The game port that goes in the row / the join URL. Cosmetic — the room is what actually routes.
 #define LAN_GAME_PORT     7777
@@ -265,7 +265,7 @@ static void QueueBeacons( const void* LinkId )
 	}
 }
 
-/** UT99: the reply to REPORTQUERY — "<Product> <QueryPort>", from the server's synthetic address. */
+/** UBrowser: the reply to REPORTQUERY — "<Product> <QueryPort>", from the server's synthetic address. */
 static void QueueBeaconQueries( const void* LinkId )
 {
 	const FString Product = BeaconProduct();
@@ -276,7 +276,7 @@ static void QueueBeaconQueries( const void* LinkId )
 	}
 }
 
-/** UT99: the GameSpy-style \key\value\ answer UBrowserServerPing parses (see its GetInfo state). */
+/** UBrowser: the GameSpy-style \key\value\ answer UBrowserServerPing parses (see its GetInfo state). */
 static void QueueServerInfo( const void* LinkId, DWORD Addr )
 {
 	const INT Index = (INT)(Addr & 0xFFFF);
@@ -344,7 +344,7 @@ UBOOL WebRTCLan_Send( const void* LinkId, DWORD DestAddr, INT DestPort, const TC
 		return 0;
 	TouchLink( LinkId );
 
-	// UT99's LAN sweep. It fires ten of these (ServerBeaconPort+0..9).
+	// UBrowser's LAN sweep. It fires ten of these (ServerBeaconPort+0..9).
 	//
 	// The answer is rarely immediate: discovery takes hundreds of milliseconds, and the stock browser
 	// broadcasts once when its window opens and asks again only on REFRESH. So the sweep is remembered and
