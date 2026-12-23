@@ -33,8 +33,10 @@ void AActor::physPathing( FLOAT DeltaTime )
 	// Linear interpolate from Target to Target.Next.
 	while( PhysRate!=0.0 && bInterpolating && DeltaTime>0.0 )
 	{
-		// Find destination interpolation point, if any.
+		// Find destination interpolation point. Without a next one the path ends here.
 		AInterpolationPoint* Dest = Cast<AInterpolationPoint>( Target );
+		if( !Dest || !Dest->Next )
+			break;
 
 		// Compute rate modifier.
 		FLOAT RateModifier = 1.0;
