@@ -41,7 +41,7 @@ void UEditorEngine::ExecMacro( const TCHAR* Filename, FOutputDevice& Ar )
 		Text->RemoveFromRoot();
 		delete Text;
 	}
-	else Ar.Logf( NAME_ExecWarning, LocalizeError("FileNotFound",TEXT("UEditorEngine")), Filename );
+	else Ar.Logf( NAME_ExecWarning, TEXT("%s"), *FillText( LocalizeError("FileNotFound",TEXT("UEditorEngine")), Filename ) );
 
 	unguard;
 }
