@@ -1298,7 +1298,7 @@ FCheckResult* ULevel::MultiLineCheck
 		FLOAT Dist = (Hits[NumHits].Location - Start).Size();
 		Dilation = ::Min(1.f, Hits[NumHits].Time * (Dist + 5)/(Dist+0.0001f));
 		End = Start + (End - Start) * Dilation;
-		if( (Hits[NumHits].Time < 0.01) && (Dist < 30) )
+		if( Hits[NumHits].Time < 0.01 )
 			bOnlyCheckForMovers = 1;
 		NumHits++;
 	}
