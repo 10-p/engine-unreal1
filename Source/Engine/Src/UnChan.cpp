@@ -1236,12 +1236,14 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 		{
 			// Finished transfer.
 			char Dest[256], GuidString[64];
+			FILE* Received = File;
+			File = NULL; // Closed below, once.
 			appSprintf( Dest, "%s" PATH_SEPARATOR "%s.uxx", PATH(GSys->CachePath), Info.Guid.String(GuidString) );
-			if( Transfered==0 )
+			if( !Received )
 			{
 				appSprintf( Error, LocalizeError("NetRefused"), Info.Parent->GetName() );
 			}
-			else if( appFclose(File)!=0 )
+			else if( appFclose(Received)!=0 )
 			{
 				appSprintf( Error, LocalizeError("NetClose") );
 			}
@@ -1345,11 +1347,9 @@ FFileChannel::~FFileChannel()
 
 	// Cleanup the file.
 	if( File )
-	{
 		appFclose( File );
-		if( OpenedLocally && Error[0] )
-			appUnlink( Filename );
-	}
+	if( OpenedLocally && Filename[0] && Error[0] )
+		appUnlink( Filename );
 
 	// Notify that the receive is complete.
 	if( OpenedLocally && *Error && State!=UCHAN_Closing )
