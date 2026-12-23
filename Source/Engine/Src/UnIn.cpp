@@ -226,10 +226,11 @@ UBOOL UInput::Exec( const TCHAR* Str, FOutputDevice& Ar )
 		&&	ParseToken( Str, Temp, ARRAY_COUNT(Temp), 0 )
 		&&	(Button=FindButtonName(Viewport->Actor,Temp))!=NULL )
 		{
+			// The number of bound keys that are down.
 			if( GetInputAction() == IST_Press )
-				*Button = 1;
+				*Button += 1;
 			else if( GetInputAction()==IST_Release && *Button )
-				*Button = 0;
+				*Button -= 1;
 		}
 		else Ar.Log( TEXT("Bad Button command") );
 		return 1;

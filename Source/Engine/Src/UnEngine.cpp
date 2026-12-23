@@ -303,9 +303,6 @@ UBOOL UEngine::InputEvent( UViewport* Viewport, EInputKey iKey, EInputAction Sta
 	// Process it.
 	if( Viewport->Console && Viewport->Console->eventKeyEvent( iKey, State, Delta ) )
 	{
-		//!! fix for continuous mouse-up events!
-		if( State == IST_Release )
-			Viewport->Input->PreProcess( iKey, State, Delta );
 		// Player console handled it.
 		return 1;
 	}
