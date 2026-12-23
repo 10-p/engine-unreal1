@@ -57,6 +57,7 @@ class NSDLDRV_API UNSDLViewport : public UViewport
 	UBOOL TickInput(); // returns true if the viewport has requested death
 	UBOOL InMenu();	// the game's own menus (not UWindow's) have the keys
 	inline UBOOL PointerMenu() { return bShowWindowsMouse; }	// UWindow shows its cursor
+	UBOOL CommandWaits( const TCHAR* Cmd );	// puts a command off that changes the window, while a frame is drawn
 
 private:
 	// Static variables.
@@ -108,6 +109,8 @@ private:
 	INT PadMenuKey( INT Key, UBOOL HadCursor );	// the key pad key Key raises in the menus, 0 when it acted itself
 	friend class FNSDLInputTest;
 	UBOOL QuitRequested;
+	UBOOL Drawing;	// between Lock and Unlock
+	TArray<FString> LateCommands;	// commands on the window's size that came while Drawing
 	DOUBLE InputUpdateTime;	// DOUBLE: see TickInput
 public:
 	INT HoldCount;

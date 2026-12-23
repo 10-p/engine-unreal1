@@ -209,6 +209,7 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 
 	Destroyed = false;
 	QuitRequested = false;
+	Drawing = 0;
 	HoldCount = 0;
 	SoftwareFallback = 0;
 
@@ -795,6 +796,7 @@ UBOOL UNSDLViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClea
 #endif
 
 	// Success.
+	Drawing = 1;
 	unclock(Client->DrawCycles);
 
 	return UViewport::Lock( FlashScale, FlashFog, ScreenClear, RenderLockFlags, HitData, HitSize );
@@ -900,6 +902,7 @@ void UNSDLViewport::Unlock( UBOOL Blit )
 
 	// Unlock base.
 	UViewport::Unlock( Blit );
+	Drawing = 0;
 
 	// Blit, if desired.
 	if( Blit && hWnd && HoldCount == 0 )
@@ -1873,6 +1876,14 @@ UBOOL UNSDLViewport::TickInput()
 		PadKey( GHeldTap[k], IST_Release );
 	GHeldTapNum = 0;
 
+	// What changes the window waits for the end of the frame it was asked for in.
+	while( LateCommands.Num() )
+	{
+		const FString Cmd = LateCommands(0);
+		LateCommands.Remove( 0 );
+		Exec( *Cmd, *GLog );
+	}
+
 	if( InputTest )
 		InputTest->Tick( this );
 
@@ -2213,10 +2224,31 @@ UBOOL UNSDLViewport::TickInput()
 	Command line.
 -----------------------------------------------------------------------------*/
 
+//
+// Whether a command is put off to the next tick: a script can give one that changes the window or its render device
+// from inside of a frame, whose picture would lose its memory.
+//
+UBOOL UNSDLViewport::CommandWaits( const TCHAR* Cmd )
+{
+	guard(UNSDLViewport::CommandWaits);
+	if( !Drawing )
+		return 0;
+	const TCHAR* Str = Cmd;
+	if
+	(	!ParseCommand( &Str, TEXT("SetRes") )
+	&&	!ParseCommand( &Str, TEXT("ToggleFullscreen") )
+	&&	!ParseCommand( &Str, TEXT("EndFullscreen") )
+	&&	!ParseCommand( &Str, TEXT("Preferences") ) )
+		return 0;
+	new(LateCommands)FString( Cmd );
+	return 1;
+	unguard;
+}
+
 UBOOL UNSDLViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	guard(UNSDLViewport::Exec);
-	if( UViewport::Exec( Cmd, Ar ) )
+	if( CommandWaits( Cmd ) || UViewport::Exec( Cmd, Ar ) )
 	{
 		return 1;
 	}

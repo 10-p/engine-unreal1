@@ -415,7 +415,7 @@ void UNSDLClient::EndFullscreen()
 	for( INT i=0; i<Viewports.Num(); i++ )
 	{
 		UNSDLViewport* Viewport = Cast<UNSDLViewport>(Viewports(i));
-		if( Viewport && Viewport->IsFullscreen() )
+		if( Viewport && Viewport->IsFullscreen() && !Viewport->CommandWaits( TEXT("EndFullscreen") ) )
 		{
 			Viewport->EndFullscreen();
 		}
