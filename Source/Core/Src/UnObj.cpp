@@ -1648,6 +1648,20 @@ private:
 };
 
 //
+// The class that a GET or SET names. Scripts name Windows' own viewport client for the joystick's setting: that is the
+// client of this build.
+//
+static UClass* FindSettingsClass( const TCHAR* Name )
+{
+	guard(FindSettingsClass);
+	UClass* Class = FindObject<UClass>( ANY_PACKAGE, Name );
+	if( !Class && appStricmp( Name, TEXT("WinDrv.WindowsClient") )==0 )
+		Class = FindObject<UClass>( ANY_PACKAGE, TEXT("ini:Engine.Engine.ViewportManager") );
+	return Class;
+	unguard;
+}
+
+//
 // Show the inheretance graph of all loaded classes.
 //
 static void ShowClasses( UClass* Class, FOutputDevice& Ar, int Indent )
@@ -1724,7 +1738,7 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 		UProperty* Property;
 		if
 		(	ParseToken( Str, ClassName, ARRAY_COUNT(ClassName), 1 )
-		&&	(Class=FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
+		&&	(Class=FindSettingsClass( ClassName ))!=NULL )
 		{
 			if
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )
@@ -1748,7 +1762,7 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 		UProperty* Property;
 		if
 		(	ParseToken( Str, ClassName, ARRAY_COUNT(ClassName), 1 )
-		&&	(Class=FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
+		&&	(Class=FindSettingsClass( ClassName ))!=NULL )
 		{
 			if
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )
