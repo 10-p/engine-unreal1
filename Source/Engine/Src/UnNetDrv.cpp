@@ -20,8 +20,7 @@ UBOOL UPackageMapLevel::CanSerializeObject( UObject* Obj )
 	if( Actor && !Actor->bStatic && !Actor->bNoDelete )
 	{
 		UActorChannel* Ch = Connection->ActorChannels.FindRef(Actor);
-		//old: induces a bit of lag. return Ch && Ch->OpenAcked;
-		return Ch!=NULL; //new: reduces lag, increases bandwidth slightly.
+		return Ch && !Ch->Closing && Ch->OpenAcked;
 	}
 	else return 1;
 	unguardSlow;
@@ -74,7 +73,7 @@ UBOOL UPackageMapLevel::SerializeObject( FArchive& Ar, UClass* Class, UObject*& 
 			BYTE B=1; Ar.SerializeBits( &B, 1 );
 			UActorChannel* Ch = Connection->ActorChannels.FindRef(Actor);
 			UBOOL Mapped = 0;
-			if( Ch )
+			if( Ch && !Ch->Closing )
 			{
 				Index  = Ch->ChIndex;
 				Mapped = Ch->OpenAcked;

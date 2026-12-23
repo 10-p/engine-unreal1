@@ -51,7 +51,6 @@ void UDemoPlayPendingLevel::NotifyReceivedText( UNetConnection* Connection, cons
 		FPackageInfo& Info = *new(Connection->PackageMap->List)FPackageInfo(NULL);
 		TCHAR PackageName[NAME_SIZE]=TEXT("");
 		Parse( Text, TEXT("GUID="), Info.Guid );
-		Parse( Text, TEXT("GEN=" ), Info.RemoteGeneration );
 		Parse( Text, TEXT("SIZE="), Info.FileSize );
 		Parse( Text, TEXT("FLAGS="), Info.PackageFlags );
 		Parse( Text, TEXT("PKG="), PackageName, ARRAY_COUNT(PackageName) );
@@ -77,12 +76,9 @@ void UDemoPlayPendingLevel::NotifyReceivedText( UNetConnection* Connection, cons
 			}
 		}
 
-		FString ServerDemo;
-		if( Parse( Text, TEXT("SERVERDEMO"), ServerDemo ) )
-			CastChecked<UDemoRecDriver>(DemoRecDriver)->ClientThirdPerson = 1;
-
-		DemoRecDriver->Time = 0;
 		Success = 1;
+		DemoRecDriver->Time = 0;
+		CastChecked<UDemoRecDriver>(DemoRecDriver)->bJustConnected = 1;
 	}
 	unguard;
 }

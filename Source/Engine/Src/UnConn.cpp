@@ -33,9 +33,7 @@ UNetConnection::UNetConnection( UNetDriver* InDriver, const FURL& InURL )
 ,	OutAckPacketId		( -1 )
 ,	InPacketId			( -1 )
 ,	LagAcc				( 9999 )
-,	BestLagAcc			( 9999 )
 ,	BestLag				( 9999 )
-,	AvgLag				( 9999 )
 ,	NegotiatedVer		( ENGINE_NEGOTIATION_VERSION )
 {
 	guard(UNetConnection::UNetConnection);
@@ -112,11 +110,6 @@ UBOOL UNetConnection::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	if( ParseCommand(&Cmd,TEXT("GETPING")) )
 	{
 		Ar.Logf( TEXT(" %i"), (INT) (BestLag*1000.0) );
-		return 1;
-	}
-	else if( ParseCommand(&Cmd,TEXT("GETLOSS")) )
-	{
-		Ar.Logf( TEXT(" %i"), (INT) InLoss );
 		return 1;
 	}
 	else if( UPlayer::Exec(Cmd,Ar) )
@@ -258,6 +251,8 @@ void UNetConnection::FlushNet()
 		INT Index = OutPacketId & (ARRAY_COUNT(OutLagPacketId)-1);
 		OutLagPacketId [Index] = OutPacketId;
 		OutLagTime     [Index] = Driver->Time;
+		ClearOutBit( OutAcked, OutPacketId );
+		ClearOutBit( OutNaked, OutPacketId );
 		OutPacketId++;
 		OutPktAcc++;
 		LastSendTime = Driver->Time;
@@ -265,11 +260,6 @@ void UNetConnection::FlushNet()
 		OutByteAcc  += Out.GetNumBytes() + PacketOverhead;
 		InitOut();
 	}
-
-	// Move acks around.
-	for( INT i=0; i<QueuedAcks.Num(); i++ )
-		ResendAcks.AddItem(QueuedAcks(i));
-	QueuedAcks.Empty(32);
 
 	unguard;
 }
@@ -283,13 +273,11 @@ void UNetConnection::Serialize( const TCHAR* Data, EName MsgType )
 
 	unguard;
 }
-INT UNetConnection::IsNetReady( UBOOL Saturate )
+INT UNetConnection::IsNetReady()
 {
 	guard(UNetConnection::IsReady);
 
 	// Return whether we can send more data without saturation the connection.
-	if( Saturate )
-		QueuedBytes = -Out.GetNumBytes();
 	return QueuedBytes+Out.GetNumBytes() <= 0;
 
 	unguard;
@@ -310,6 +298,7 @@ void UNetConnection::ReceivedNak( INT NakPacketId )
 	guard(UNetConnection::ReceivedNak);
 
 	// Make note of the nak.
+	SetOutBit( OutNaked, NakPacketId );
 	for( INT i=OpenChannels.Num()-1; i>=0; i-- )
 	{
 		UChannel* Channel = OpenChannels(i);
@@ -387,32 +376,28 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 			}
 			else if( AckPacketId<OutAckPacketId )
 			{
-				//warning: Double-ack logic makes this unmeasurable.
-				//OutOrdAcc++;
+				OutOrdAcc++;
 			}
 			unguard;
 
 			// Update lag.
 			INT Index = AckPacketId & (ARRAY_COUNT(OutLagPacketId)-1);
 			if( OutLagPacketId[Index]==AckPacketId )
-			{
-//				if (AvgLag + AvgLag*0.25 > Driver->Time-OutLagTime[Index])
-//				{
-					LagAcc += Driver->Time - OutLagTime[Index] - (FrameTime/2);
-					LagCount++;
-//				}
-			}
+				LagAcc = Min<FLOAT>( LagAcc, Driver->Time - OutLagTime[Index] );
 
 			// Forward the ack to the channel.
 			guard(ReceivedAck);
 			debugfSlow( NAME_DevNetTraffic, TEXT("   Received ack %i (%.1f)"), AckPacketId, (Reader.GetPosBits()-StartPos)/8.0 );
+			SetOutBit( OutAcked, AckPacketId );
 			for( INT i=OpenChannels.Num()-1; i>=0; i-- )
 			{
 				UChannel* Channel = OpenChannels(i);
+				UBOOL     Acked   = Channel->OpenPacketId==AckPacketId;
 				for( FOutBunch* Out=Channel->OutRec; Out; Out=Out->Next )
 				{
 					if( Out->PacketId==AckPacketId )
 					{
+						Acked = 1;
 						Out->ReceivedAck = 1;
 						if( Out->bOpen )
 							Channel->OpenAcked = 1;
@@ -420,7 +405,8 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 				}
 				if( Channel->OpenPacketId==AckPacketId ) // Necessary for unreliable "bNetTemporary" channels.
 					Channel->OpenAcked = 1;
-				Channel->ReceivedAcks(); //warning: May destroy Channel.
+				if( Acked )
+					Channel->ReceivedAcks(); //warning: May destroy Channel.
 			}
 			unguard;
 		}
@@ -499,6 +485,11 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 				// Reliable (either open or later), so create new channel.
 				debugfSlow( NAME_DevNetTraffic, TEXT("      Bunch Create %i: ChType %i"), Bunch.ChIndex, Bunch.ChType );
 				Channel = CreateChannel( (EChannelType)Bunch.ChType, 0, Bunch.ChIndex );
+				if( Bunch.bOpen )
+				{
+					Channel->OpenAcked = 1;
+					Channel->OpenPacketId = PacketId;
+				}
 
 				// Notify the server of the new channel.
 				if( !Driver->Notify->NotifyAcceptingChannel( Channel ) )
@@ -521,11 +512,6 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 					unguard;
 				}
 				unguard;
-			}
-			if( Bunch.bOpen )
-			{
-				Channel->OpenAcked = 1;
-				Channel->OpenPacketId = PacketId;
 			}
 
 			// Dispatch the raw, unsequenced bunch to the channel.
@@ -585,30 +571,13 @@ void UNetConnection::PostSend()
 }
 
 //
-// Resend any pending acks.
-//
-void UNetConnection::PurgeAcks()
-{
-	guard(UNetConnection::PurgeAcks);
-	for( INT i=0; i<ResendAcks.Num(); i++ )
-		SendAck( ResendAcks(i), 0 );
-	ResendAcks.Empty(32);
-	unguard;
-}
-
-//
 // Send an acknowledgement.
 //
-void UNetConnection::SendAck( INT AckPacketId, UBOOL FirstTime )
+void UNetConnection::SendAck( INT AckPacketId )
 {
 	guard(UNetConnection::SendAck);
 	if( !InternalAck )
 	{
-		if( FirstTime )
-		{
-			PurgeAcks();
-			QueuedAcks.AddItem(AckPacketId);
-		}
 		PreSend( appCeilLogTwo(MAX_PACKETID)+1 );
 		Out.WriteBit( 1 );
 		Out.WriteInt( AckPacketId, MAX_PACKETID );
@@ -734,19 +703,6 @@ void UNetConnection::Tick()
 	}
 #endif
 
-	// Get frame time.
-	DOUBLE CurrentTime = appSeconds();
-	FrameTime = CurrentTime - LastTime;
-	LastTime = CurrentTime;
-	CumulativeTime += FrameTime;
-	CountedFrames++;
-	if (CumulativeTime > 1.0)
-	{
-		AverageFrameTime = CumulativeTime / CountedFrames;
-		CumulativeTime = 0;
-		CountedFrames = 0;
-	}
-
 	// Pretend everything was acked, for 100% reliable connections or demo recording.
 	if( InternalAck )
 	{
@@ -777,19 +733,23 @@ void UNetConnection::Tick()
 		OutOrder        = OutOrdAcc  / RealTime;
 		OutLoss         = 100.0 * OutLossAcc / Max(OutPackets,1.f);
 		InLoss          = 100.0 * InLossAcc  / Max(InPackets+InLossAcc,1.f);
-		if( LagCount )
-			AvgLag = LagAcc/LagCount;
-		BestLag = AvgLag;
+		if( LagAcc!=9999 )
+			BestLag = LagAcc;
 
 		// See if we're experiencing high packet loss.
-		if( OutLoss>20 || InLoss>20 )
+		if( OutLoss>10 || InLoss>10 )
 			HighLossCount++;
 		else
 			HighLossCount=0;
+		if( HighLossCount>5 && BestLag>600 && ActorChannels.FindRef(Actor) )
+		{
+			TCHAR Msg[256];
+			appSprintf( Msg, TEXT("Currently using NETSPEED %i"), CurrentNetSpeed );
+			Driver->Notify->NotifyProgress( TEXT("Network saturated! Lower your NETSPEED."), Msg, 5.0 );
+		}
 
 		// Init counters.
-		LagAcc			= 0;
-		BestLagAcc		= 9999;
+		LagAcc			= 9999;
 		InByteAcc		= 0;
 		OutByteAcc		= 0;
 		InPktAcc		= 0;
@@ -799,8 +759,6 @@ void UNetConnection::Tick()
 		InLossAcc       = 0;
 		OutLossAcc      = 0;
 		InOrdAcc        = 0;
-		OutOrdAcc       = 0;
-		LagCount        = 0;
 		StatUpdateTime	= Driver->Time;
 		unguard;
 	}
@@ -837,7 +795,6 @@ void UNetConnection::Tick()
 	}
 
 	// Flush.
-	PurgeAcks();
 	if( TimeSensitive || Driver->Time-LastSendTime>Driver->KeepAliveTime )
 		FlushNet();
 

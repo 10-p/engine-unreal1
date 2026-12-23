@@ -474,7 +474,7 @@ INT ULevel::ServerTickClient( UNetConnection* Connection, FLOAT DeltaSeconds )
 
 	// Handle not ready channels.
 	INT Updated=0;
-	if( Connection->Actor && Connection->IsNetReady(0) && Connection->State==USOCK_Open )
+	if( Connection->Actor && Connection->IsNetReady() && Connection->State==USOCK_Open )
 	{
 		// Get list of visible/relevant actors.
 		FMemMark Mark(GMem);
@@ -553,7 +553,7 @@ INT ULevel::ServerTickClient( UNetConnection* Connection, FLOAT DeltaSeconds )
 
 		// Update all relevant actors in sorted order.
 		guard(UpdateRelevant);
-		for( INT j=0; j<ConsiderCount && Connection->IsNetReady(0); j++ )
+		for( INT j=0; j<ConsiderCount && Connection->IsNetReady(); j++ )
 		{
 			AActor*        Actor       = PriorityActors[j]->Actor;
 			UActorChannel* Channel     = PriorityActors[j]->Channel;

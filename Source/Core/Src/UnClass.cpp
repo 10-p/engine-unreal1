@@ -920,11 +920,9 @@ INT Compare( UField* A, UField* B )
 {
 	if( !A->GetLinker() || !B->GetLinker() )
 		return 0;
-#if ENGINE_VERSION<230
 	INT Diff = CompareGuids( &A->GetLinker()->Summary.Guid, &B->GetLinker()->Summary.Guid );
 	if( Diff )
 		return Diff;
-#endif
 	return A->GetLinkerIndex() - B->GetLinkerIndex();
 }
 
@@ -961,41 +959,25 @@ void UClass::Link( FArchive& Ar, UBOOL Props )
 {
 	guard(UClass::Link);
 	Super::Link( Ar, Props );
-	if( !GIsEditor )
+	NetFields.Empty();
+	for( TFieldIterator<UField> It(this); It; ++It )
 	{
-		NetFields.Empty();
-#if ENGINE_VERSION<230
-		ClassReps.Empty();
-		for( TFieldIterator<UField> It(this); It; ++It )
-#else
-		ClassReps = SuperField ? GetSuperClass()->ClassReps : TArray<FRepRecord>();
-		for( TFieldIterator<UField> It(this); It && It->GetOwnerClass()==this; ++It )
-#endif
+		UProperty* P;
+		UFunction* F;
+		if( (P=Cast<UProperty>(*It))!=NULL )
 		{
-			UProperty* P;
-			UFunction* F;
-			if( (P=Cast<UProperty>(*It))!=NULL )
-			{
-				if( P->PropertyFlags&CPF_Net )
-				{
-					NetFields.AddItem( *It );
-					if( P->GetOuter()==this )
-					{
-						P->RepIndex = ClassReps.Num();
-						for( INT i=0; i<P->ArrayDim; i++ )
-							new(ClassReps)FRepRecord(P,i);
-					}
-				}
-			}
-			else if( (F=Cast<UFunction>(*It))!=NULL )
-			{
-				if( (F->FunctionFlags&FUNC_Net) && !F->GetSuperFunction() )
-					NetFields.AddItem( *It );
-			}
+			if( P->PropertyFlags&CPF_Net )
+				NetFields.AddItem( *It );
 		}
-		NetFields.Shrink();
-		Sort( &NetFields(0), NetFields.Num() );
+		else if( (F=Cast<UFunction>(*It))!=NULL )
+		{
+			if( (F->FunctionFlags&FUNC_Net) && !F->GetSuperFunction() )
+				NetFields.AddItem( *It );
+		}
 	}
+	NetFields.Shrink();
+	if( NetFields.Num() )
+		Sort( &NetFields(0), NetFields.Num() );
 	unguard;
 }
 void UClass::Serialize( FArchive& Ar )

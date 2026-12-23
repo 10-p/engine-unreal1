@@ -401,9 +401,11 @@ INT UChannel::IsNetReady( UBOOL Saturate )
 	guard(UChannel::IsNetReady);
 
 	// If saturation allowed, ignore queued byte count.
+	if( Saturate )
+		Connection->QueuedBytes = 0;
 	if( NumOutRec>=RELIABLE_BUFFER-1 )
 		return 0;
-	return Connection->IsNetReady( Saturate );
+	return Connection->IsNetReady();
 
 	unguard;
 }
@@ -424,6 +426,7 @@ UBOOL UChannel::IsKnownChannelType( INT Type )
 void UChannel::ReceivedNak( INT NakPacketId )
 {
 	guard(UChannel::ReceivedNak);
+	Naked = 1;
 	for( FOutBunch* Out=OutRec; Out; Out=Out->Next )
 	{
 		// Retransmit reliable bunches in the lost packet.
@@ -625,20 +628,6 @@ void UActorChannel::Destroy()
 }
 
 //
-// Negative acknowledgements.
-//
-void UActorChannel::ReceivedNak( INT NakPacketId )
-{
-	guard(UActorChannel::ReceivedNak);
-	UChannel::ReceivedNak(NakPacketId);
-	if( ActorClass )
-		for( INT i=Retirement.Num()-1; i>=0; i-- )
-			if( Retirement(i).OutPacketId==NakPacketId && !Retirement(i).Reliable )
-				Dirty.AddUniqueItem(i);
-	unguard;
-}
-
-//
 // Allocate replication tables for the actor channel.
 //
 void UActorChannel::SetChannelActor( AActor* InActor )
@@ -680,8 +669,8 @@ void UActorChannel::SetChannelActor( AActor* InActor )
 	}
 
 	// Allocate retirement list.
-	Retirement.Empty( ActorClass->ClassReps.Num() );
-	while( Retirement.Num()<ActorClass->ClassReps.Num() )
+	Retirement.Empty( ClassCache->GetRepValueCount() );
+	while( Retirement.Num()<ClassCache->GetRepValueCount() )
 		new(Retirement)FPropertyRetirement;
 
 	unguard;
@@ -810,8 +799,8 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			}
 
 			// Check property ordering.
-			FPropertyRetirement& Retire = Retirement( It->RepIndex + Element );
-			if( Bunch.PacketId>=Retire.InPacketId ) //!! problem with reliable pkts containing dynamic references, being retransmitted, and overriding newer versions. Want "OriginalPacketId" for retransmissions?
+			FPropertyRetirement& Retire = Retirement( FieldCache->ValueIndex + Element );
+			if( Bunch.PacketId>Retire.InPacketId ) //!! problem with reliable pkts containing dynamic references, being retransmitted, and overriding newer versions. Want "OriginalPacketId" for retransmissions?
 			{
 				// Receive this new property.
 				Retire.InPacketId = Bunch.PacketId;
@@ -951,7 +940,7 @@ void UActorChannel::ReplicateActor()
 			SpawnAcked = 1;
 			for( INT i=Retirement.Num()-1; i>=0; i-- )
 				if( Retirement(i).OutPacketId!=INDEX_NONE && !Retirement(i).Reliable )
-					Dirty.AddUniqueItem(i);
+					Retirement(i).Dirty = 1;
 		}
 	}
 	else
@@ -972,12 +961,11 @@ void UActorChannel::ReplicateActor()
 	for( Top=Actor; Top->Owner; Top=Top->Owner );
 	UPlayer* Player = Top->IsA(APlayerPawn::StaticClass()) ? ((APlayerPawn*)Top)->Player : NULL;
 	UBOOL bRecordingDemo = Connection->Driver->IsA( UDemoRecDriver::StaticClass() );
-	UBOOL bClientDemo = bRecordingDemo && Actor->Level->NetMode == NM_Client;
 
 	// Set quickie replication variables.
 	if( bRecordingDemo )
-		Actor->bNetOwner = bClientDemo ? (Player && Cast<UViewport>(Player)!=NULL) : 1;
-	else	
+		Actor->bNetOwner = 1;
+	else
 		Actor->bNetOwner = Connection->Driver->ServerConnection ? Cast<UViewport>(Player)!=NULL : Player==Connection;
 
 	// If initial, send init data.
@@ -1005,117 +993,105 @@ void UActorChannel::ReplicateActor()
 		Actor->RemoteRole=ROLE_SimulatedProxy;
 	Actor->bSimulatedPawn = Actor->bIsPawn && Actor->RemoteRole==ROLE_SimulatedProxy;
 
-	// Get memory for retirement list.
+	// Get memory for the list of what is sent.
 	FMemMark Mark(GMem);
-	appMemzero( &RepEval(0), RepEval.Num() );
-	INT* Reps = New<INT>( GMem, Retirement.Num() ), *LastRep;
-	UBOOL		FilledUp = 0;
+	if( RepEval.Num() )
+		appMemzero( &RepEval(0), RepEval.Num() );
+	FPropertyRetirement** Reps = New<FPropertyRetirement*>( GMem, Retirement.Num() );
+	INT                   Sent = 0;
+	UBOOL             FilledUp = 0;
 
-	// Figure out which properties to replicate.
-	guard(FigureOutWhatNeedsReplicating);
-	BYTE*   CompareBin = Recent.Num() ? &Recent(0) : &ActorClass->Defaults(0);
-	INT     iCount     = ClassCache->RepProperties.Num();
-	LastRep            = Reps;
-	for( INT iField=0; iField<iCount; iField++  )
+	// Replicate the properties that differ from what the other side has, or that were lost on the way there.
+	guard(ReplicateProperties);
+	BYTE* CompareBin = Recent.Num() ? &Recent(0) : &ActorClass->Defaults(0);
+	for( INT iField=0; iField<ClassCache->GetMaxPropertyIndex(); iField++ )
 	{
-		FFieldNetCache* FieldCache = ClassCache->RepProperties(iField);
-		UProperty* It = CastChecked<UProperty>(FieldCache->Field);
-		BYTE& Eval = RepEval(FieldCache->ConditionIndex);
-		if( Eval!=2 )
+		// An Eval of 2 says that the condition was found false.
+		FFieldNetCache* PropCache = ClassCache->GetFromIndex( iField );
+		UProperty*      It        = Cast<UProperty>( PropCache->Field );
+		if( !It )
+			continue;
+		BYTE& Eval = RepEval( PropCache->ConditionIndex );
+		if( Eval==2 && !Naked )
+			continue;
+		UObjectProperty* Op = Cast<UObjectProperty>( It );
+		for( INT Index=0; Index<It->ArrayDim; Index++ )
 		{
-			UObjectProperty* Op = Cast<UObjectProperty>(It);
-			for( INT Index=0; Index<It->ArrayDim; Index++ )
+			// Was the packet it last went out in lost?
+			FPropertyRetirement& Retire = Retirement( PropCache->ValueIndex + Index );
+			if
+			(	Naked
+			&&	Retire.OutPacketId!=INDEX_NONE
+			&&	!Retire.Reliable
+			&&	Connection->GetOutBit(Connection->OutNaked,Retire.OutPacketId)
+			&&	!Connection->GetOutBit(Connection->OutAcked,Retire.OutPacketId) )
+				Retire.Dirty = 1;
+
+			// Evaluate need to send the property.
+			INT Offset = It->Offset + Index*It->ElementSize;
+			if( !Retire.Dirty )
 			{
-				// Evaluate need to send the property.
-				INT Offset = It->Offset + Index*It->ElementSize;
+				if( Eval==2 )
+					continue;
 				BYTE* Src = (BYTE*)Actor + Offset;
 				if( Op && !Connection->PackageMap->CanSerializeObject(*(UObject**)Src) )
-				{
 					Src = NULL;
-				}
-				if( !It->Identical(CompareBin+Offset,Src) )
+				if( It->Identical(CompareBin+Offset,Src) )
+					continue;
+			}
+
+			// See if the UnrealScript replication condition is met.
+			if( !(Eval & 2) )
+			{
+				DWORD Val=0;
+				FFrame( Actor, It->RepOwner->GetOwnerClass(), It->RepOwner->RepOffset, NULL ).Step( Actor, &Val );
+				Eval = Val | 2;
+			}
+			if( !(Eval & 1) )
+				continue;
+
+			// The other side's Role is our RemoteRole and the other way round.
+			FFieldNetCache* FieldCache
+			=	It->GetFName()==NAME_Role
+			?	ClassCache->GetFromField(Connection->Driver->RemoteRoleProperty)
+			:	It->GetFName()==NAME_RemoteRole
+			?	ClassCache->GetFromField(Connection->Driver->RoleProperty)
+			:	PropCache;
+			check(FieldCache);
+
+			// Send property name and optional array index.
+			FBitWriterMark Mark( Bunch );
+			Bunch.WriteInt( FieldCache->FieldNetIndex, ClassCache->GetMaxIndex() );
+			if( It->ArrayDim != 1 )
+			{
+				BYTE Element = Index;
+				Bunch << Element;
+			}
+
+			// Send property.
+			UBOOL Mapped = It->NetSerializeItem( Bunch, Connection->PackageMap, (BYTE*)Actor + Offset );
+			if( !Bunch.IsError() )
+			{
+				// Update recent value.
+				if( Recent.Num() )
 				{
-					if( !(Eval & 2) )
-					{
-						DWORD Val=0;
-						FFrame( Actor, It->RepOwner->GetOwnerClass(), It->RepOwner->RepOffset, NULL ).Step( Actor, &Val );
-						Eval = Val | 2;
-					}
-					if( Eval & 1 )
-						*LastRep++ = It->RepIndex+Index;
+					if( Mapped )
+						It->CopySingleValue( &Recent(Offset), (BYTE*)Actor + Offset );
+					else
+						appMemzero( &Recent(Offset), It->ElementSize );
 				}
+				Reps[Sent++] = &Retire;
+				Actor->GetLevel()->NumReps++;
+			}
+			else
+			{
+				// No room for this one; a smaller one may still fit.
+				Mark.Pop( Bunch );
+				FilledUp = 1;
 			}
 		}
 	}
 	check(!Bunch.IsError());
-	unguard;
-
-	// Add dirty properties to list.
-	guard(AddDirtyProperties);
-	for( INT i=Dirty.Num()-1; i>=0; i-- )
-	{
-		INT D=Dirty(i);
-		INT* R;
-		for( R=Reps; R<LastRep; R++ )
-			if( *R==D )
-				break;
-		if( R==LastRep )
-			*LastRep++=D;
-	}
-	unguard;
-
-	// Replicate those properties.
-	guard(ReplicateThem);
-	for( INT* iPtr=Reps; iPtr<LastRep; iPtr++ )
-	{
-		// Get info.
-		FRepRecord* Rep    = &ActorClass->ClassReps(*iPtr);
-		UProperty*	It     = Rep->Property;
-		INT         Index  = Rep->Index;
-		INT         Offset = It->Offset + Index*It->ElementSize;
-
-		// Figure out field to replicate.
-		FFieldNetCache* FieldCache
-		=	It->GetFName()==NAME_Role
-		?	ClassCache->GetFromField(Connection->Driver->RemoteRoleProperty)
-		:	It->GetFName()==NAME_RemoteRole
-		?	ClassCache->GetFromField(Connection->Driver->RoleProperty)
-		:	ClassCache->GetFromField(It);
-		check(FieldCache);
-
-		// Send property name and optional array index.
-		Bunch.WriteInt( FieldCache->FieldNetIndex, ClassCache->GetMaxIndex() );
-		if( It->ArrayDim != 1 )
-		{
-			BYTE Element = Index;
-			Bunch << Element;
-		}
-
-		// Send property.
-		FBitWriterMark Mark( Bunch );
-		UBOOL Mapped = It->NetSerializeItem( Bunch, Connection->PackageMap, (BYTE*)Actor + Offset );
-		//debugf(TEXT("   Send %s %i"),It->GetName(),Mapped);
-		if( !Bunch.IsError() )
-		{
-			// Update recent value.
-			if( Recent.Num() )
-			{
-				if( Mapped )
-					It->CopySingleValue( &Recent(Offset), (BYTE*)Actor + Offset );
-				else
-					appMemzero( &Recent(Offset), It->ElementSize );
-			}
-			Actor->GetLevel()->NumReps++;
-		}
-		else
-		{
-			// Stop the changes because we overflowed.
-			Mark.Pop( Bunch );
-			LastRep  = iPtr;
-			FilledUp = 1;
-			break;
-		}
-	}
 	unguard;
 
 	// If not empty, send and mark as updated.
@@ -1123,12 +1099,11 @@ void UActorChannel::ReplicateActor()
 	{
 		guard(DoSendBunch);
 		INT PacketId = SendBunch( &Bunch, 1 );
-		for( INT* Rep=Reps; Rep<LastRep; Rep++ )
+		for( INT i=0; i<Sent; i++ )
 		{
-			Dirty.RemoveItem(*Rep);
-			FPropertyRetirement& Retire = Retirement(*Rep);
-			Retire.OutPacketId = PacketId;
-			Retire.Reliable    = Bunch.bReliable;
+			Reps[i]->OutPacketId = PacketId;
+			Reps[i]->Dirty       = 0;
+			Reps[i]->Reliable    = Bunch.bReliable;
 		}
 		if( Actor->bNetTemporary )
 		{
@@ -1139,7 +1114,10 @@ void UActorChannel::ReplicateActor()
 
 	// If we evaluated everything, mark LastUpdateTime, even if nothing changed.
 	if( !FilledUp )
+	{
 		LastUpdateTime = Connection->Driver->Time;
+		Naked          = 0;
+	}
 
 	// Reset temporary net info.
 	Actor->bNetOwner  = 0;

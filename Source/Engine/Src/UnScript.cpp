@@ -1538,7 +1538,7 @@ UBOOL AActor::ProcessRemoteFunction( UFunction* Function, void* Parms, FFrame* S
 	check(Connection);
 
 	// If saturated and function is unimportant, skip it.
-	if( !(Function->FunctionFlags & FUNC_NetReliable) && !Connection->IsNetReady(0) )
+	if( !(Function->FunctionFlags & FUNC_NetReliable) && !Connection->IsNetReady() )
 		return 1;
 
 	// Send function data to remote.

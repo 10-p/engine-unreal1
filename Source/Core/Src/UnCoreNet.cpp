@@ -61,14 +61,15 @@ CORE_API FArchive& operator<<( FArchive& Ar, FFieldNetCache& F )
 FClassNetCache::FClassNetCache()
 {}
 FClassNetCache::FClassNetCache( UClass* InClass )
-: Class( InClass )
+:	RepValueCount( 0 )
+,	RepConditionCount( 0 )
+,	MaxPropertyIndex( 0 )
+,	Class( InClass )
 {}
 CORE_API FArchive& operator<<( FArchive& Ar, FClassNetCache& Cache )
 {
 	guard(FClassNetCache<<);
 	return Ar << Cache.Class << Cache.Fields;
-	if( Cache.Super )
-		Ar << *Cache.Super;
 	unguard;
 }
 
@@ -88,16 +89,6 @@ void UPackageMap::Copy( UPackageMap* Other )
 	MaxNameIndex      = Other->MaxNameIndex;
 	ClassFieldIndices = Other->ClassFieldIndices;
 	NameIndices       = Other->NameIndices;
-	unguard;
-}
-
-void UPackageMap::CopyLinkers( UPackageMap* Other )
-{
-	guard(UPackageMap::CopyLinkers);
-	for(INT i=0; i < Other->List.Num(); i++)
-		if( Other->List(i).Linker )
-			AddLinker( Other->List(i).Linker );
-	Compute();
 	unguard;
 }
 
@@ -151,46 +142,39 @@ FClassNetCache* UPackageMap::GetClassNetCache( UClass* Class )
 	FClassNetCache* Result = ClassFieldIndices.FindRef(Class);
 	if( !Result && ObjectToIndex(Class)!=INDEX_NONE )
 	{
-		Result                       = ClassFieldIndices.Set( Class, new FClassNetCache(Class) );
-		Result->Super                = NULL;
-		Result->RepConditionCount    = 0;
-		Result->FieldsBase           = 0;
-		if( Class->GetSuperClass() )
-		{
-			Result->Super		         = GetClassNetCache(Class->GetSuperClass());
-			Result->RepProperties        = Result->Super->RepProperties;
-			Result->RepConditionCount    = Result->Super->RepConditionCount;
-			Result->FieldsBase           = Result->Super->GetMaxIndex();
-		}
+		Result = ClassFieldIndices.Set( Class, new FClassNetCache(Class) );
 		Result->Fields.Empty( Class->NetFields.Num() );
-		{for( INT i=0; i<Class->NetFields.Num(); i++ )
+		for( INT i=0; i<Class->NetFields.Num(); i++ )
 		{
 			// Add sandboxed items to net cache.
 			UField* Field = Class->NetFields(i);
-			if( ObjectToIndex(Field)!=INDEX_NONE )
-			{
-				INT ConditionIndex = INDEX_NONE;
-				INT ThisIndex      = Result->GetMaxIndex();
-				UProperty* ItP     = Cast<UProperty>(Field);
-				if( ItP && (ItP->RepOwner==ItP || ObjectToIndex(ItP->RepOwner)==INDEX_NONE) )
-					ConditionIndex = Result->RepConditionCount++;
-				new(Result->Fields)FFieldNetCache( Field, ThisIndex, ConditionIndex );
-			}
-		}}
-		Result->Fields.Shrink();
-		{for( TArray<FFieldNetCache>::TIterator It(Result->Fields); It; ++It )
-			Result->FieldMap.Set( It->Field, &*It );}
-		{for( TArray<FFieldNetCache>::TIterator It(Result->Fields); It; ++It )
-		{
-			UProperty* P=Cast<UProperty>(It->Field);
+			if( ObjectToIndex(Field)==INDEX_NONE )
+				continue;
+			Result->FieldIndices.Set( Field, Result->Fields.Num() );
+			UProperty* P = Cast<UProperty>( Field );
 			if( P )
 			{
-				if( It->ConditionIndex==INDEX_NONE )
-					It->ConditionIndex = Result->GetFromField(P->RepOwner)->ConditionIndex;
-				if( !(P->GetOwnerClass()->ClassFlags & CLASS_NativeReplication) )
-					Result->RepProperties.AddItem(&*It);
+				// A property whose condition belongs to another one takes that one's number below. Object 0
+				// counts as "not sent" here, on both sides of a connection.
+				INT ConditionIndex = INDEX_NONE;
+				if( P->RepOwner==P || ObjectToIndex(P->RepOwner)==0 )
+					ConditionIndex = Result->RepConditionCount++;
+				new(Result->Fields)FFieldNetCache( Field, i, Result->RepValueCount, ConditionIndex );
+				Result->RepValueCount   += P->ArrayDim;
+				Result->MaxPropertyIndex = Result->Fields.Num();
 			}
-		}}
+			else new(Result->Fields)FFieldNetCache( Field, i, INDEX_NONE, INDEX_NONE );
+		}
+		Result->Fields.Shrink();
+		for( TArray<FFieldNetCache>::TIterator It(Result->Fields); It; ++It )
+		{
+			UProperty* P = Cast<UProperty>( It->Field );
+			if( P && It->ConditionIndex==INDEX_NONE )
+			{
+				FFieldNetCache* Owner = Result->GetFromField( P->RepOwner );
+				It->ConditionIndex = Owner ? Owner->ConditionIndex : Result->RepConditionCount++;
+			}
+		}
 	}
 	return Result;
 	unguardf((TEXT("%s"),Class->GetFullName()));

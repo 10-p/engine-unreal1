@@ -25,6 +25,7 @@ class ENGINE_API UChannel : public UObject
 	INT				OpenedLocally;	// Whether channel was opened locally or by remote.
 	INT				OpenPacketId;	// Packet the spawn message was sent in.
 	UBOOL			OpenTemporary;	// Opened temporarily.
+	UBOOL			Naked;			// Whether a packet was lost since everything was last sent.
 	EChannelType	ChType;			// Type of this channel.
 	INT				NumInRec;		// Number of packets in InRec.
 	INT				NumOutRec;		// Number of packets in OutRec.
@@ -47,12 +48,12 @@ class ENGINE_API UChannel : public UObject
 	virtual void Close();
 	virtual FString Describe();
 	virtual void ReceivedBunch( FInBunch& Bunch )=0;
-	virtual void ReceivedNak( INT NakPacketId );
 	virtual void Tick();
 
 	// General channel functions.
 	INT RouteDestroy();
 	void ReceivedAcks();
+	void ReceivedNak( INT NakPacketId );
 	UBOOL ReceivedSequencedBunch( FInBunch& Bunch );
 	void ReceivedRawBunch( FInBunch& Bunch );
 	INT SendBunch( FOutBunch* Bunch, UBOOL Merge );
@@ -114,7 +115,6 @@ class ENGINE_API UActorChannel : public UChannel
 	UBOOL   SpawnAcked;	    // Whether spawn has been acknowledged.
 	TArray<BYTE> Recent;	// Most recently sent values.
 	TArray<BYTE> RepEval;	// Evaluated replication conditions.
-	TArray<INT>  Dirty;     // Properties that are dirty and need resending.
 	TArray<FPropertyRetirement> Retirement; // Property retransmission.
 
 	// Constructor.
@@ -132,7 +132,6 @@ class ENGINE_API UActorChannel : public UChannel
 	// UChannel interface.
 	void SetClosingFlag();
 	void ReceivedBunch( FInBunch& Bunch );
-	void ReceivedNak( INT NakPacketId );
 	void Close();
 	void Tick();
 

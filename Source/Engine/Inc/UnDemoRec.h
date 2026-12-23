@@ -29,9 +29,8 @@ class ENGINE_API UDemoRecConnection : public UNetConnection
 	FString LowLevelGetRemoteAddress();
 	FString LowLevelDescribe();
 	void LowLevelSend( void* Data, INT Count );
-	INT IsNetReady( UBOOL Saturate );
+	INT IsNetReady();
 	void FlushNet();
-	void HandleClientPlayer( APlayerPawn* Pawn );
 
 	// UDemoRecConnection functions.
 	UDemoRecDriver* GetDriver();
@@ -49,13 +48,11 @@ class ENGINE_API UDemoRecDriver : public UNetDriver
 	DECLARE_CLASS(UDemoRecDriver,UNetDriver,CLASS_Transient|CLASS_Config)
 
 	// Variables.
+	DOUBLE			NextPacketPlaybackTime;	// Time of the packet that comes next in the file, -1=not read yet.
 	FString			DemoFilename;
 	FStringNoInit	DemoSpectatorClass;
 	FArchive*		FileAr;
-	UBOOL			ClientThirdPerson;
-	UBOOL			TimeBased;
-	UBOOL			NoFrameCap;
-	INT				FrameNum;
+	UBOOL			bJustConnected;			// The level is up and the spectator has to be spawned.
 
 	// Constructors.
 	void StaticConstructor();
@@ -74,7 +71,7 @@ class ENGINE_API UDemoRecDriver : public UNetDriver
 	// UDemoRecDriver functions.
 	UBOOL InitBase( UBOOL Connect, FNetworkNotify* InNotify, FURL& ConnectURL, FString& Error );
 	ULevel* GetLevel();
-	void SpawnDemoRecSpectator( UNetConnection* Connection );
+	void SpawnSpectator();
 };
 
 /*-----------------------------------------------------------------------------

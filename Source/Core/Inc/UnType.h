@@ -28,7 +28,6 @@ class CORE_API UProperty : public UField
 	DWORD		PropertyFlags;
 	FName		Category;
 	_WORD		RepOffset;
-	_WORD		RepIndex;
 
 	// In memory variables.
 	INT			Offset;

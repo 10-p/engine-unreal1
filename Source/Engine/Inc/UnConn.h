@@ -92,20 +92,16 @@ class ENGINE_API UNetConnection : public UPlayer
 	FLOAT			InBunches, OutBunches;	// Bunch counts.
 	FLOAT			InLoss,    OutLoss;		// Packet loss percent.
 	FLOAT			InOrder,   OutOrder;	// Out of order incoming packets.
-	FLOAT			BestLag,   AvgLag;		// Lag.
+	FLOAT			BestLag;				// Lag.
 
 	// Stat accumulators.
-	FLOAT			LagAcc, BestLagAcc;		// Previous msec lag.
+	FLOAT			LagAcc;					// Shortest lag of this interval.
 	INT				InLossAcc, OutLossAcc;	// Packet loss accumulator.
 	INT				InPktAcc,  OutPktAcc;	// Packet accumulator.
 	INT				InBunAcc,  OutBunAcc;	// Bunch accumulator.
 	INT				InByteAcc, OutByteAcc;	// Byte accumulator.
 	INT				InOrdAcc,  OutOrdAcc;	// Out of order accumulator.
-	INT				LagCount;				// Counter for lag measurement.
 	INT				HighLossCount;			// Counts high packet loss.
-	DOUBLE			LastTime, FrameTime;	// Monitors frame time.
-	DOUBLE			CumulativeTime, AverageFrameTime;
-	INT				CountedFrames;
 
 	// Packet.
 	FBitWriter		Out;					// Outgoing packet.
@@ -115,11 +111,16 @@ class ENGINE_API UNetConnection : public UPlayer
 	INT				OutPacketId;			// Most recently sent packet.
 	INT 			OutAckPacketId;			// Most recently acked outgoing packet.
 
+	// Acknowledgement tables, one bit for each packet id.
+	BYTE			OutAcked[MAX_PACKETID/8], OutNaked[MAX_PACKETID/8];
+	UBOOL GetOutBit  ( BYTE* Tbl, INT i ) {i&=MAX_PACKETID-1; return (Tbl[i>>3] & (1<<(i&7)))!=0;}
+	void  SetOutBit  ( BYTE* Tbl, INT i ) {i&=MAX_PACKETID-1; Tbl[i>>3] |=  (1<<(i&7));}
+	void  ClearOutBit( BYTE* Tbl, INT i ) {i&=MAX_PACKETID-1; Tbl[i>>3] &= ~(1<<(i&7));}
+
 	// Channel table.
 	UChannel*  Channels     [ MAX_CHANNELS ];
 	INT        OutReliable  [ MAX_CHANNELS ];
 	INT        InReliable   [ MAX_CHANNELS ];
-	TArray<INT> QueuedAcks, ResendAcks;
 	TArray<UChannel*> OpenChannels;
 	TArray<AActor*> SentTemporaries;
 	TMap<AActor*,UActorChannel*> ActorChannels;
@@ -156,14 +157,13 @@ class ENGINE_API UNetConnection : public UPlayer
 	virtual void LowLevelSend( void* Data, INT Count )=0; //!! "Looks like an FArchive"
 	virtual void InitOut();
 	virtual void AssertValid();
-	virtual void SendAck( INT PacketId, UBOOL FirstTime=1 );
+	virtual void SendAck( INT PacketId );
 	virtual void FlushNet();
 	virtual void Tick();
-	virtual INT IsNetReady( UBOOL Saturate );
+	virtual INT IsNetReady();
 	virtual void HandleClientPlayer( APlayerPawn* Pawn );
 
 	// Functions.
-	void PurgeAcks();
 	void SendPackageMap();
 	void PreSend( INT SizeBits );
 	void PostSend();
