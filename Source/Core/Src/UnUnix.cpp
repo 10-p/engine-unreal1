@@ -1009,10 +1009,41 @@ static void HandleExitSignal( int Signal )
 	else WriteSignalText( Ignored, sizeof(Ignored)-1 );
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+//
+// Name the signal of a crash. The instruction runs again when this returns, and ends the process as the system does it.
+//
+static void HandleCrashSignal( int Signal )
+{
+	static const char Segv[] = "Signal: SIGSEGV [segmentation fault]\n";
+	static const char Bus[]  = "Signal: SIGBUS [bus error]\n";
+	static const char Fpe[]  = "Signal: SIGFPE [floating point exception]\n";
+	static const char Ill[]  = "Signal: SIGILL [illegal instruction]\n";
+	if( Signal==SIGSEGV )
+		WriteSignalText( Segv, sizeof(Segv)-1 );
+	else if( Signal==SIGBUS )
+		WriteSignalText( Bus, sizeof(Bus)-1 );
+	else if( Signal==SIGFPE )
+		WriteSignalText( Fpe, sizeof(Fpe)-1 );
+	else
+		WriteSignalText( Ill, sizeof(Ill)-1 );
+}
+#endif
+
 static void InstallExitSignalHandlers()
 {
 	struct sigaction Action;
 	appMemzero( &Action, sizeof(Action) );
+#if defined(__linux__) && !defined(__ANDROID__)
+	Action.sa_handler = HandleCrashSignal;
+	Action.sa_flags   = SA_RESETHAND;
+	sigemptyset( &Action.sa_mask );
+	sigaction( SIGSEGV, &Action, NULL );
+	sigaction( SIGBUS,  &Action, NULL );
+	sigaction( SIGFPE,  &Action, NULL );
+	sigaction( SIGILL,  &Action, NULL );
+	Action.sa_flags   = 0;
+#endif
 	Action.sa_handler = HandleExitSignal;
 	sigemptyset( &Action.sa_mask );
 	sigaction( SIGTERM, &Action, NULL );
