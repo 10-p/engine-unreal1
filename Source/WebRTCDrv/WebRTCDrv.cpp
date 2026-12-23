@@ -346,12 +346,15 @@ class DLL_EXPORT_CLASS UWebRTCNetDriver : public UNetDriver
 							GType = GI->GameName;
 						else
 							GType = FString( GI->GetClass()->GetName() );
-						if( !SName.Len() && GI->GameReplicationInfo )
-							SName = GI->GameReplicationInfo->ServerName;
+						// GameReplicationInfo is a script-only class here: read its ServerName by property.
+						UObject* GRI = (UObject*)GI->GameReplicationInfo;
+						UProperty* NameProperty = GRI ? FindField<UStrProperty>( GRI->GetClass(), TEXT("ServerName") ) : NULL;
+						if( !SName.Len() && NameProperty )
+							SName = *(FString*)((BYTE*)GRI + NameProperty->Offset);
 					}
 				}
 				if( !SName.Len() )
-					SName = TEXT("UT Server");
+					SName = TEXT("Unreal Server");
 				// appToAnsi() returns one shared static buffer: copy each string into its own buffer.
 				ANSICHAR NameBuf[128], MapBuf[128], GTypeBuf[128];
 				ToAnsiBuf( *SName, NameBuf, ARRAY_COUNT(NameBuf) );

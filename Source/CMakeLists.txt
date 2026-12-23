@@ -349,7 +349,10 @@ else()
     add_compile_options(-O2)
   endif()
   add_compile_options(-ffunction-sections -fno-strict-aliasing)
-  add_compile_options(-Wno-write-strings -Wno-terminate)
+  add_compile_options(-Wno-write-strings)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(-Wno-terminate)
+  endif()
   # GCC: keep the stores a destructor makes to its own object. UE1 destroys native config arrays and strings
   # twice (UObject::ExitProperties, then the C++ destructor), which is harmless only because ~FArray leaves
   # `Data = NULL; ArrayNum = ArrayMax = 0` behind; -flifetime-dse would delete those stores.
