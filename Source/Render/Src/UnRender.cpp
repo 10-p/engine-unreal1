@@ -1125,8 +1125,9 @@ UBOOL URender::BoundVisible
 	if( AllCodes & 2 ) BoxMaxX = Frame->X;
 	if( AllCodes & 4 ) BoxMinY = 0;
 	if( AllCodes & 8 ) BoxMaxY = Frame->Y;
-	for( INT i=1; i<8; i++,Pt++ )
+	for( INT i=1; i<8; i++ )
 	{
+		Pt       = &Pts[i];
 		FLOAT RZ = Frame->Proj.Z / Pt->Point.Z;
 		BoxX     = appFloor( Frame->FX2 + Pt->Point.X * RZ );
 		BoxY     = appFloor( Frame->FY2 + Pt->Point.Y * RZ );
