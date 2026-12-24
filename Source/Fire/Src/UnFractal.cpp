@@ -4145,8 +4145,7 @@ void UFireTexture::PostLoad()
 		//Sparks.Debug(); 
 	}
 
-	// The number of sparks and their places come from a file.
-	ActiveSparkNum = Clamp<INT>( ActiveSparkNum, 0, Sparks.Num() );
+	// The places come from a file.
 	for( INT i=0; i<Sparks.Num(); i++ )
 	{
 		Sparks(i).X &= UMask;
@@ -4264,6 +4263,12 @@ void UFireTexture::Serialize( FArchive& Ar )
 			Sparks.Remove( ActiveSparkNum, Sparks.Num()-ActiveSparkNum ); 
 	}
 	Ar << Sparks;
+	if( Ar.IsLoading() )
+	{
+		// The counts come from a file.
+		SparksLimit    = Clamp<INT>( SparksLimit, MINSPARKSLIMIT, MAXSPARKSLIMIT );
+		ActiveSparkNum = Clamp<INT>( ActiveSparkNum, 0, Sparks.Num() );
+	}
 
 	// Expand the compacted array again. Sparks.Num() should always be equal to SparksLimit !
 	if( Sparks.Num() < SparksLimit )
@@ -4654,6 +4659,9 @@ void UWetTexture::PostLoad()
 
 	if( !SourceTexture ) return;
 
+	// Its sizes are checked there.
+	SourceTexture->ConditionalPostLoad();
+
 	// Make sure the source texture data is in memory !
 	FTextureInfo Info; 
 	if( SourceTexture != this ) 
@@ -4820,8 +4828,12 @@ void UIceTexture::PostLoad()
 	Super::PostLoad();
 
 	// Validate all sizes: minima & matching requirements.
+	if( GlassTexture )
+		GlassTexture->ConditionalPostLoad();	// Its sizes are checked there.
 	if( SourceTexture )  
 	{
+		SourceTexture->ConditionalPostLoad();
+
 		// Make sure the source texture data is loaded.
 		FTextureInfo Info; 
 		if( SourceTexture != this ) 
