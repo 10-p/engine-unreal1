@@ -412,6 +412,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   met installed packages once it has left.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
   the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
+- **Status queries.** A server's query port gives an address 8 answers at once and then one a second, and 100 a second in
+  all.
 - **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
   is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
   ignored (`DevNet` in the log).
