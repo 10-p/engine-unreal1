@@ -501,8 +501,6 @@ void UNOpenALAudioSubsystem::RegisterSound( USound* Sound )
 	if( Sound->Handle )
 		return;
 
-	check( Sound->Data.Num() );
-
 	FWaveModInfo WaveInfo;
 	if( !WaveInfo.ReadWaveInfo( Sound->Data ) )
 	{
