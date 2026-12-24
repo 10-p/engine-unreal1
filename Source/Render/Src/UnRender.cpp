@@ -1808,8 +1808,9 @@ UBOOL URender::BoundVisible
 	if( AllCodes & 2 ) BoxMaxX = Frame->X;
 	if( AllCodes & 4 ) BoxMinY = 0;
 	if( AllCodes & 8 ) BoxMaxY = Frame->Y;
-	for( INT i=1; i<8; i++,Pt++ )
+	for( INT i=1; i<8; i++ )
 	{
+		Pt       = &Pts[i];
 		FLOAT RZ = Frame->Proj.Z / Pt->Point.Z;
 		BoxX     = appFloor( Frame->FX2 + Pt->Point.X * RZ );
 		BoxY     = appFloor( Frame->FY2 + Pt->Point.Y * RZ );
@@ -1894,6 +1895,25 @@ void URender::LeafVolumetricLighting( FSceneNode* Frame, UModel* Model, INT iLea
 			FirstVolumetric = new(GDynMem)FVolActorLink( *Link, FirstVolumetric );
 		}
 	}
+	unguardSlow;
+}
+
+//
+// The zone behind a portal. The builds of some maps left single nodes of a portal without one: nothing would be drawn
+// there, so it is taken from another node of the same portal.
+//
+static BYTE ZoneBehind( UModel* Model, const FBspNode& Node, INT IsFront )
+{
+	guardSlow(ZoneBehind);
+	BYTE Zone = Node.iZone[1-IsFront];
+	if( !Zone && Node.iZone[IsFront] )
+		for( INT i=0; i<Model->Nodes.Num() && !Zone; i++ )
+		{
+			const FBspNode& Other = Model->Nodes(i);
+			if( Other.iSurf==Node.iSurf && Other.NumVertices && Other.iZone[IsFront]==Node.iZone[IsFront] && (FVector(Other.Plane)|FVector(Node.Plane))>0.f )
+				Zone = Other.iZone[1-IsFront];
+		}
+	return Zone;
 	unguardSlow;
 }
 
@@ -2326,7 +2346,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 				else if( (PolyFlags & PF_Portal) && (Viewport->Actor->RendMap!=REN_Zones || (PolyFlags&PF_NoOcclude) ) )
 				{
 					UBOOL RenderPortal = !(PolyFlags & PF_Invisible);
-					BYTE iOppositeZone = Node->iZone[1-IsFront] & ViewZoneMask;
+					BYTE iOppositeZone = ZoneBehind( Model, *Node, IsFront ) & ViewZoneMask;
 					if( iOppositeZone!=0 && (PolyFlags&PF_NoOcclude) )
 					{
 						AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Zones[iOppositeZone].ZoneActor;
