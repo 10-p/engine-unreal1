@@ -1084,8 +1084,8 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 	Error256[0]=0;
 	debugf( NAME_Log, "LaunchURL %s", URL );
 
-	// A web address only: anything else names a program or a file.
-	if( !appIsBrowserURL( URL ) )
+	// While playing on a server an address only: anything else names a program or a file.
+	if( appServerScript() && !appIsBrowserURL( URL ) )
 	{
 		appSprintf( Error256, LocalizeError("UrlFailed") );
 		return;
