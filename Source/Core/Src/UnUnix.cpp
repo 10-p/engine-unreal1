@@ -691,14 +691,17 @@ void appLaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
 	guard(appLaunchURL);
 	debugf( NAME_Log, TEXT("LaunchURL %s"), URL );
 	UBOOL Launched = 0;
+
+	// While playing on a server an address only: anything else names a program or a file.
+	const UBOOL Allowed = !appServerScript() || appIsBrowserURL( URL );
 #if defined(PLATFORM_WIN32)
-	Launched = appIsBrowserURL( URL ) && (PTRINT)ShellExecuteA( NULL, "open", URL, Parms ? Parms : "", "", SW_SHOWNORMAL ) > 32;
+	Launched = Allowed && (PTRINT)ShellExecuteA( NULL, "open", URL, Parms ? Parms : "", "", SW_SHOWNORMAL ) > 32;
 #elif !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(PLATFORM_DREAMCAST)
-	// The desktop's opener takes web addresses to the browser. It runs as nobody's child (two forks), and tells
+	// The desktop's opener takes addresses to their program. It runs as nobody's child (two forks), and tells
 	// through a pipe that closes itself when the program could not be started. Nothing but system calls run in
 	// the children.
 	int Pipe[2];
-	if( appIsBrowserURL( URL ) && pipe( Pipe )==0 )
+	if( Allowed && pipe( Pipe )==0 )
 	{
 		char* Args[] = { (char*)"xdg-open", (char*)URL, NULL };
 		fcntl( Pipe[1], F_SETFD, FD_CLOEXEC );

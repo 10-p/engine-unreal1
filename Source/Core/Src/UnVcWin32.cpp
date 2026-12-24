@@ -476,8 +476,8 @@ void appLaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
 	guard(appLaunchURL);
 	debugf( NAME_Log, TEXT("LaunchURL %s %s"), URL, Parms?Parms:TEXT("") );
 
-	// A web address only: anything else names a program or a file.
-	if( !appIsBrowserURL( URL ) )
+	// While playing on a server an address only: anything else names a program or a file.
+	if( appServerScript() && !appIsBrowserURL( URL ) )
 	{
 		if( Error )
 			*Error = LocalizeError("UrlFailed");
