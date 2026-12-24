@@ -16,6 +16,34 @@ Revision history:
 BYTE* GNullContextResult = NULL;
 INT   GNullContextSize   = 0;
 
+// The expression of a foreach that begins just now.
+static BYTE* GIteratorCode = NULL;
+
+//
+// There is no object or class to go on in: leave out what the script wants there. The result is zero, as far as the
+// compiler knew its size.
+//
+static void SkipContext( FFrame& Stack, BYTE* Result, UBOOL bIterator )
+{
+	INT wSkip = Stack.ReadWord();
+	BYTE bSize = *Stack.Code++;
+	Stack.Code += wSkip;
+	if( Result )
+	{
+		appMemset( Result, 0, bSize );
+		GNullContextResult = Result;
+		GNullContextSize   = bSize;
+	}
+	GBoolAddr = NULL;
+
+	// A foreach over the actors of nobody ends at once. What follows is the place of its end.
+	if( bIterator )
+	{
+		INT wEndOffset = Stack.ReadWord();
+		Stack.Code     = &Stack.Node->Script( wEndOffset + 1 );
+	}
+}
+
 /*-----------------------------------------------------------------------------
 	Globals.
 -----------------------------------------------------------------------------*/
@@ -238,6 +266,7 @@ AUTOREGISTER_INTRINSIC( UObject, EX_DefaultVariable, execDefaultVariable );
 void UObject::execClassContext( FFrame& Stack, BYTE*& Result )
 {
 	guard(UObject::execClassContext);
+	const UBOOL bIterator = GIteratorCode==Stack.Code-1;
 
 	// Get class expression.
 	BYTE Buffer[MAX_CONST_SIZE], *Addr=Buffer;
@@ -254,16 +283,7 @@ void UObject::execClassContext( FFrame& Stack, BYTE*& Result )
 	else
 	{
 		Stack.ScriptWarn( 0, "Accessed null class context" );
-		INT wSkip = Stack.ReadWord();
-		BYTE bSize = *Stack.Code++;
-		Stack.Code += wSkip;
-		if( Result )
-		{
-			appMemset( Result, 0, bSize );
-			GNullContextResult = Result;
-			GNullContextSize   = bSize;
-		}
-		GBoolAddr = NULL;
+		SkipContext( Stack, Result, bIterator );
 	}
 
 	unguardexec;
@@ -530,6 +550,7 @@ AUTOREGISTER_INTRINSIC( UObject, EX_Self, execSelf );
 void UObject::execContext( FFrame& Stack, BYTE*& Result )
 {
 	guardSlow(UObject::execContext);
+	const UBOOL bIterator = GIteratorCode==Stack.Code-1;
 
 	// Get actor variable. (The buffer starts zeroed for a pointer's width: a None context inside -- `None.A.B`,
 	// `Pawn(None.A)` -- fills only the compiler's 4 bytes, and on LP64 the rest is the pointer's high half.)
@@ -547,16 +568,7 @@ void UObject::execContext( FFrame& Stack, BYTE*& Result )
 	else
 	{
 		Stack.ScriptWarn( 0, "Accessed None" );
-		INT wSkip = Stack.ReadWord();
-		BYTE bSize = *Stack.Code++;
-		Stack.Code += wSkip;
-		if( Result )
-		{
-			appMemset( Result, 0, bSize );
-			GNullContextResult = Result;
-			GNullContextSize   = bSize;
-		}
-		GBoolAddr = NULL;
+		SkipContext( Stack, Result, bIterator );
 	}
 	unguardexecSlow;
 }
@@ -2760,7 +2772,9 @@ AUTOREGISTER_INTRINSIC( UObject, 284, execGetStateName );
 -----------------------------------------------------------------------------*/
 
 void UObject::execIterator( FFrame& Stack, BYTE*& Result )
-{}
+{
+	GIteratorCode = Stack.Code;
+}
 AUTOREGISTER_INTRINSIC( UObject, EX_Iterator, execIterator );
 
 /*-----------------------------------------------------------------------------
