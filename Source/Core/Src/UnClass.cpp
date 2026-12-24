@@ -642,6 +642,8 @@ void UStruct::Serialize( FArchive& Ar )
 	// Script code.
 	INT ScriptSize = Script.Num();
 	Ar << ScriptSize;
+	if( ScriptSize < 0 )
+		appErrorf( "%s is damaged: its code has the size %i", GetFullName(), ScriptSize );
 	Script.SetNum( ScriptSize );
 	INT iCode = 0;
 	while( iCode < ScriptSize )
@@ -1265,7 +1267,9 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 {
 	EExprToken Expr=(EExprToken)0;
 	guard(SerializeExpr);
-	#define XFER(T) {Ar << *(T*)&Script(iCode); iCode += sizeof(T); }
+	// The size of the code is the file's, and what follows an instruction that does not fit cannot be read.
+	#define XFER_ROOM(n) {if( (INT)(n)>Script.Num()-iCode ) appErrorf( "%s is damaged: its code ends inside an instruction", GetFullName() );}
+	#define XFER(T) {XFER_ROOM(sizeof(T)); Ar << *(T*)&Script(iCode); iCode += sizeof(T); }
 	// A script object reference: the stream keeps a 4-byte slot holding the object's index
 	// (FObjectManager::GetScriptRef), never an address, so no code offset depends on the pointer width. The
 	// archive always sees the object itself -- a loader resolves it, a saver writes the package's reference,
@@ -1273,6 +1277,7 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 	// into the slot.
 	#define XFER_OBJ \
 	{ \
+		XFER_ROOM(sizeof(INT)); \
 		UObject* Obj = NULL; \
 		if( !Ar.IsLoading() ) \
 		{ \
