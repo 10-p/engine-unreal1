@@ -168,7 +168,7 @@ void ULevel::PostLoad()
 		}
 	}
 	if( Bad )
-		debugf( NAME_Warning, TEXT("%s is damaged: %i path(s) that are not there were left out"), GetFullName(), Bad );
+		debugf( NAME_DevPath, TEXT("%s: %i path number(s) without a path"), GetFullName(), Bad );
 	unguard;
 }
 void ULevel::SetActorCollision( UBOOL bCollision )
