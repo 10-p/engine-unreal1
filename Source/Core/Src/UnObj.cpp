@@ -1470,7 +1470,7 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 			{
 				while( *Str==' ' )
 					Str++;
-				if( appServerCommand() && appIsProtectedSection( Property->GetOwnerClass()->GetPathName() ) )
+				if( appIsLockedSetting( Property->GetOwnerClass()->GetPathName(), Property->GetName() ) )
 					Out->Logf( NAME_ExecWarning, "%s cannot be changed while playing on a server, after one has sent a package, or from a key", PropertyName );
 				else
 					GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );

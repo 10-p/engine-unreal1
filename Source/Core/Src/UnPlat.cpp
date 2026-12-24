@@ -1103,10 +1103,17 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 -----------------------------------------------------------------------------*/
 
 //
-// The settings that name the game's folders: they stay as they are while playing on a server (appServerCommand).
+// Whether a setting stays as it is now: the game's folders and what the player's own server starts with, while playing on
+// a server (appServerCommand).
 //
-CORE_API UBOOL appIsProtectedSection( const char* Section )
+CORE_API UBOOL appIsLockedSetting( const char* Section, const char* Key )
 {
+	if( !appServerCommand() )
+		return 0;
+	static const char* Keys[] = { "AdminPassword", "ServerActors", "ServerPackages" };
+	for( INT i=0; i<ARRAY_COUNT(Keys); i++ )
+		if( appStrnicmp( Key, Keys[i], appStrlen(Keys[i]) )==0 )
+			return 1;
 	return appStricmp( Section, "Core.System" )==0;
 }
 
@@ -1825,7 +1832,7 @@ void SetConfigString
 )
 {
 	guard(SetConfigString);
-	if( !appServerCommand() || !appIsProtectedSection( Section ) )
+	if( !appIsLockedSetting( Section, Key ) )
 		GConfigCache.SetString( Section, Key, Value, Filename );
 	unguard;
 }	

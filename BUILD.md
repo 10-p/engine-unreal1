@@ -382,8 +382,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   FpsLogSeconds=<s>` or `FPSLOG <s>` logs an `FPS:` line every `<s>` seconds.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
   its file: its name and its value end at their first line break, and a section named over two lines is not written.
-- **Files and folders.** While playing on a server, and from a key's binding, `SET` leaves `[Core.System]` alone and `EXEC`
-  runs files of the game's folder only. No package is loaded from a network share (`\\server\...`) while the game runs.
+- **Files and folders.** While playing on a server, and from a key's binding, `[Core.System]`, `AdminPassword`,
+  `ServerActors` and `ServerPackages` keep their values and `EXEC` runs files of the game's folder only. No package is loaded from a network share (`\\server\...`) while the game runs.
 - **Packages.** One that is damaged, or of version 68 or later, is refused with a message that says which of the two it is.
 - **Limits.** A mesh has 16 textures and 65,535 vertices a frame at most, a texture 12 mips and sides of 8,192
   pixels, a fire or water texture sides of 256.
