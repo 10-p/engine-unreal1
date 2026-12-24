@@ -63,11 +63,26 @@ void* ResolveThreadEntry( void* Arg )
 {
 	FResolveInfo* Info = (FResolveInfo*)Arg;
 	IpSetInt( Info->Addr, 0 );
+#if defined(PLATFORM_WIN32) || defined(PLATFORM_PSVITA)
+	// WinSock keeps one result for each thread.
 	HOSTENT* HostEnt = gethostbyname( Info->HostName ); 
 	if( HostEnt==NULL || HostEnt->h_addrtype!=PF_INET )
 		appSprintf( Info->Error, "Can't find host %s", Info->HostName );
 	else
 		Info->Addr = *(in_addr*)( *HostEnt->h_addr_list );
+#else
+	// Another name can be on its way at the same time, so nothing static may be used here.
+	addrinfo Hints, *List = NULL;
+	appMemset( &Hints, 0, sizeof(Hints) );
+	Hints.ai_family   = AF_INET;
+	Hints.ai_socktype = SOCK_DGRAM;
+	if( getaddrinfo( Info->HostName, NULL, &Hints, &List )!=0 || !List )
+		appSprintf( Info->Error, "Can't find host %s", Info->HostName );
+	else
+		Info->Addr = ((sockaddr_in*)List->ai_addr)->sin_addr;
+	if( List )
+		freeaddrinfo( List );
+#endif
 	Info->ThreadId = 0;
 	return 0;
 }
