@@ -59,9 +59,7 @@ CORE_API UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out 
 CORE_API void appHandleSuspendResume( UBOOL bIsSuspending );
 
 // Names and addresses that come from scripts and packages.
-CORE_API UBOOL appIsLockedSetting( const char* Section, const char* Key );
-CORE_API const char* appFileNameOnly( const char* Path );
-CORE_API UBOOL appIsGamePath( const char* Path );
+CORE_API UBOOL appIsLockedSection( const char* Section );
 CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size );
 CORE_API UBOOL appIsBrowserURL( const char* URL );
 

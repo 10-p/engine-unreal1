@@ -1103,10 +1103,9 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a setting stays as it is now: the game's folders and what the player's own server starts with, while playing on
-// a server (appServerCommand).
+// Whether a section stays as it is now: the one of the game's folders, while playing on a server.
 //
-CORE_API UBOOL appIsLockedSetting( const char* Section, const char* Key )
+CORE_API UBOOL appIsLockedSection( const char* Section )
 {
 	return appServerScript() && appStricmp( Section, "Core.System" )==0;
 }
@@ -1790,7 +1789,7 @@ void SetConfigString
 )
 {
 	guard(SetConfigString);
-	if( !appIsLockedSetting( Section, Key ) )
+	if( !appIsLockedSection( Section ) )
 		GConfigCache.SetString( Section, Key, Value, Filename );
 	unguard;
 }	
