@@ -404,7 +404,7 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   dedicated server. An Android app closes; on the web it is a fatal error, `Failed to launch process. Relaunch:
   <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
   takes `LOG=` and `INI=` only with the plain name of a `.log` or `.ini` file, which is one in the System folder, and
-  leaves out `EXEC=` and `INPUTTEST=`; the log has a warning for each argument left out.
+  leaves out `EXEC=`, `INPUTTEST=` and `-ini:`; the log has a warning for each argument left out.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option

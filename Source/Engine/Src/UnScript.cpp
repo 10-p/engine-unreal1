@@ -840,7 +840,7 @@ void AActor::execError( FFrame& Stack, BYTE*& Result )
 	P_GET_STRING(S);
 	P_FINISH;
 
-	Stack.ScriptWarn( 0, S );
+	Stack.ScriptWarn( 0, "%s", S );
 	XLevel->DestroyActor( this );
 
 	unguardexecSlow;
