@@ -677,7 +677,7 @@ UBOOL UViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	{
 		// Screenshot.
 		TCHAR File[32];
-		for( INT i=0; i<10000; i++ )
+		for( INT i=0; i<256; i++ )
 		{
 			appSprintf( File, TEXT("Shot%04i.bmp"), i );
 			if( GFileManager->FileSize(File) < 0 )
