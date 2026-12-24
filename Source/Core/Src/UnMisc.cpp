@@ -1480,9 +1480,6 @@ CORE_API const TCHAR* Localize( const TCHAR* Section, const TCHAR* Key, const TC
 		appStrcpy( Result, Key );
 		return Result;
 	}
-	// While playing on a server the package is a name, not a path.
-	if( appServerScript() )
-		Package = appFileNameOnly( Package );
 	const TCHAR* Stem = Package;
 	UBOOL LookedOutside = 0;
 	LangExt = LangExt ? LangExt : UObject::GetLanguage();
