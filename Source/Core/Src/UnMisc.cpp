@@ -1558,7 +1558,7 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// The settings that name folders to write and clean and programs to start: they come from the ini file. SET never
+// The settings that name folders to write and clean, the logs' included: they come from the ini file. SET never
 // changes them (a key binding that a server's script has saved may hold the command).
 //
 CORE_API UBOOL appIsProtectedSection( const TCHAR* Section )
