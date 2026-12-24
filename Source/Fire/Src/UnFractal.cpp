@@ -4145,7 +4145,7 @@ void UFireTexture::PostLoad()
 		//Sparks.Debug(); 
 	}
 
-	// The places come from a file.
+	// Places lie within the picture.
 	for( INT i=0; i<Sparks.Num(); i++ )
 	{
 		Sparks(i).X &= UMask;
@@ -4265,7 +4265,7 @@ void UFireTexture::Serialize( FArchive& Ar )
 	Ar << Sparks;
 	if( Ar.IsLoading() )
 	{
-		// The counts come from a file.
+		// Settle the counts after loading.
 		SparksLimit    = Clamp<INT>( SparksLimit, MINSPARKSLIMIT, MAXSPARKSLIMIT );
 		ActiveSparkNum = Clamp<INT>( ActiveSparkNum, 0, Sparks.Num() );
 	}
@@ -4659,7 +4659,6 @@ void UWetTexture::PostLoad()
 
 	if( !SourceTexture ) return;
 
-	// Its sizes are checked there.
 	SourceTexture->ConditionalPostLoad();
 
 	// Make sure the source texture data is in memory !
@@ -4829,7 +4828,7 @@ void UIceTexture::PostLoad()
 
 	// Validate all sizes: minima & matching requirements.
 	if( GlassTexture )
-		GlassTexture->ConditionalPostLoad();	// Its sizes are checked there.
+		GlassTexture->ConditionalPostLoad();
 	if( SourceTexture )  
 	{
 		SourceTexture->ConditionalPostLoad();

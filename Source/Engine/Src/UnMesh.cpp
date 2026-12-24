@@ -88,7 +88,7 @@ void UMesh::CheckLoaded()
 }
 
 //
-// Leave out triangles that refer to vertices that are not there.
+// Settle a mesh's triangles after loading.
 //
 void UMesh::CheckTris()
 {
@@ -171,7 +171,7 @@ void UMesh::LoadFrames()
 }
 
 //
-// Make sure that the triangles of each vertex are loaded, and that they are there.
+// Load the triangles of each vertex.
 //
 void UMesh::LoadLinks()
 {

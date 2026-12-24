@@ -205,9 +205,7 @@ CORE_API UBOOL appServerScript()
 }
 
 //
-// Whether script of a remote server may be behind the command that runs now: beside the above, a key's or an alias's
-// command, which such script may have saved on an earlier visit. A server, a local game and what the player installed
-// name files and folders as they like.
+// Whether the rules for playing on a server hold for the command that runs now. They hold for a key's or an alias's too.
 //
 CORE_API UBOOL appServerCommand()
 {

@@ -1480,7 +1480,7 @@ CORE_API const TCHAR* Localize( const TCHAR* Section, const TCHAR* Key, const TC
 		appStrcpy( Result, Key );
 		return Result;
 	}
-	// To script of a server the package is a name, not a path.
+	// While playing on a server the package is a name, not a path.
 	if( appServerScript() )
 		Package = appFileNameOnly( Package );
 	const TCHAR* Stem = Package;
@@ -1559,8 +1559,8 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// Whether nothing changes a section now: those that name folders to write and clean, the logs' included, while a server's
-// script may be behind it (appServerCommand).
+// Whether a section stays as it is now: those that name the folders of the game and of its logs, while playing on a server
+// (appServerCommand).
 //
 CORE_API UBOOL appIsLockedSection( const TCHAR* Section )
 {
@@ -1580,8 +1580,7 @@ CORE_API const TCHAR* appFileNameOnly( const TCHAR* Path )
 }
 
 //
-// The ini file for the name of a class's config or of an object. While script of a server may run it is one in the System
-// folder; a server, a local game and what the player installed place theirs where they say.
+// The ini file for the name of a class's config or of an object: one in the System folder while playing on a server.
 //
 CORE_API FString appConfigFileName( const TCHAR* Name )
 {
@@ -1626,8 +1625,7 @@ CORE_API UBOOL appIsGamePath( const TCHAR* Path )
 
 //
 // The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
-// are kept. The options are looked for anywhere in a part, as Parse does. In a local game too: the server menu puts its
-// saved settings into the command, which a server's script may have changed on an earlier visit.
+// are kept. The options are looked for anywhere in a part, as Parse does.
 //
 CORE_API FString appRelaunchParms( const TCHAR* Parms )
 {

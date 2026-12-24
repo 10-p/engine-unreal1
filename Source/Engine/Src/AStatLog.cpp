@@ -73,7 +73,7 @@ static FString FinishChecksum( FMD5Context* Context )
 }
 
 //
-// Where a log goes: where the script says, which writes its paths as on Windows.
+// The path of a log, with this platform's separators.
 //
 static FString GetLogPath( const FString& Name )
 {

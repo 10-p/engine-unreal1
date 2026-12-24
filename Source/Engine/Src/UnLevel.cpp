@@ -390,7 +390,7 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		FURL URL;
 		if( ParseToken( Cmd, URL.Map, 0 ) )
 		{
-			// For a server's script in the System folder, under the name alone.
+			// While playing on a server it goes into the System folder.
 			if( appServerCommand() )
 				URL.Map = FString( appFileNameOnly(*URL.Map) );
 			if( URL.Map.Right(4)!=TEXT(".dem") )

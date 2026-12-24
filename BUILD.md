@@ -401,17 +401,11 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   into the binary (`batchexport`). Files that `#exec` lines name are found with backslashes and in any case, on Linux too.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
   its file: its name and its value end at their first line break, and a section named over two lines is not written.
-- **Files and folders that commands and scripts name.** A server, a local game and what the player installed name them as they
-  like. What a server's script may be behind is held to rules (`appServerCommand()`: `appServerScript()`, below, or the
-  command of a key or an alias, which such script may have saved): `SET` and `SaveConfig` leave `[Core.System]` and
-  `[Engine.StatLog]`, the folders of the game and of its stat logs, alone, `EXEC` runs and `DEMOPLAY` plays a file in the
-  folder of the game only (a relative path that goes up once at most), `DEMOREC` records into the System folder, an object's
-  config is a file there, and the package of a localized text is a name without a path. On any level no package is loaded
-  from a network share (`\\server\...`) while the game runs: a server names packages before its level is there. A package
-  whose header or tables do not fit the file is refused with a message.
-- **Numbers in packages.** The counts and indices of models, textures (fire and water too), meshes and sounds are checked
-  once, when they are loaded or first used. A wrong one is replaced or left out, with a warning that names the object.
-  Script code that ends inside an instruction is an error.
+- **Files and folders.** While playing on a server, and from a key's binding, `SET` leaves `[Core.System]` and
+  `[Engine.StatLog]` alone, `EXEC` and `DEMOPLAY` take files of the game's folder only, and an object's config and the demos
+  of `DEMOREC` go into the System folder. No package is loaded from a network share (`\\server\...`) while the game runs.
+- **Limits.** A mesh has 16 textures and 65,535 vertices a frame at most, a texture 12 mips and sides of 8,192 pixels, a fire
+  or water texture sides of 256.
 - **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
   the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH`,
   commandlets started by script (`Commandlet.Main`) and the log files of `StatLogFile` and `TimeDemo` are then not
@@ -419,12 +413,11 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
   `<`, `>`, `|`, on any level.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
-  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit). The last
-  packets of a client whose connection has ended open no new one for 5 seconds.
+  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
 - **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
   is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
   ignored (`DevNet` in the log).
-- **Downloads.** A client takes a package of 1 GB at most, and not more of it than the server announced.
+- **Downloads.** A client downloads packages of 1 GB at most.
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
@@ -432,10 +425,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
   takes `LOG=`, `INI=` and `USERINI=` only with the plain name of a `.log` or `.ini` file, which is one in the System
   folder, and leaves out the other options that name files or settings (`EXEC=`, `INPUTTEST=`, `-ini:` and others); the log
-  has a warning for each argument left out. That holds in a local game too: the server menu puts its saved settings into the
-  command, which a server's script may have changed.
-- **The player's class.** A class that the address or `[DefaultPlayer] Class` names and that is gone, or is none for a
-  player, gives way to the one of `DefUser.ini`, then to the game's own.
+  has a warning for each argument left out.
+- **The player's class.** One that cannot be loaded gives way to `[DefaultPlayer] Class` of `DefUser.ini`, then to the game's.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option
