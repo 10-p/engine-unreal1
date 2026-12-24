@@ -48,6 +48,13 @@ struct CORE_API FMainFrame : public FFrame
 	QWORD   ProbeMask;
 	INT     LatentAction;
 
+	// State code that runs now. A GotoState in the middle of one of its statements lets the statement end first:
+	// the place in the new state waits in PendingNode and PendingCode.
+	static UObject* Executor;
+	static UStruct* PendingNode;
+	static BYTE*    PendingCode;
+	static UBOOL    IsPending;
+
 	// Functions.
 	FMainFrame( UObject* InObject );
 	const char* Describe();

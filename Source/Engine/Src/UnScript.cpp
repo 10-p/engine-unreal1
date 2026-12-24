@@ -1963,11 +1963,21 @@ void AActor::ProcessState( FLOAT DeltaSeconds )
 			(this->*GIntrinsics[GetMainFrame()->LatentAction])( *GetMainFrame(), Addr=Buffer );
 
 		// Execute code.
+		UObject* OldExecutor  = FMainFrame::Executor;
+		FMainFrame::Executor  = this;
+		FMainFrame::IsPending = 0;
 		INT NumStates=0;
 		while( !bDeleteMe && GetMainFrame()->Code && !GetMainFrame()->LatentAction )
 		{
 			UState* OldStateNode = GetMainFrame()->StateNode;
 			GetMainFrame()->Step( this, Addr=Buffer );
+			if( FMainFrame::IsPending )
+			{
+				// A GotoState in the statement takes effect at its end.
+				GetMainFrame()->Node  = FMainFrame::PendingNode;
+				GetMainFrame()->Code  = FMainFrame::PendingCode;
+				FMainFrame::IsPending = 0;
+			}
 			if( GetMainFrame()->StateNode != OldStateNode )
 			{
 				if( ++NumStates > 4 )
@@ -1977,6 +1987,8 @@ void AActor::ProcessState( FLOAT DeltaSeconds )
 				}
 			}
 		}
+		FMainFrame::Executor  = OldExecutor;
+		FMainFrame::IsPending = 0;
 		if( --GScriptEntryTag==0 )
 			uunclock(GScriptCycles);
 	}

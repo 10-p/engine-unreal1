@@ -98,6 +98,10 @@ void CDECL FFrame::ScriptWarn( UBOOL Critical, char* Fmt, ... )
 // If state is NAME_None or was not found, goes to no state.
 // Returns 1 if we went to a state, 0 if went to no state.
 //
+UObject* FMainFrame::Executor    = NULL;
+UStruct* FMainFrame::PendingNode = NULL;
+BYTE*    FMainFrame::PendingCode = NULL;
+UBOOL    FMainFrame::IsPending   = 0;
 EGotoState UObject::GotoState( FName NewState )
 {
 	guard(UObject::GotoState);
@@ -2583,6 +2587,14 @@ void UObject::execGotoState( FFrame& Stack, BYTE*& Result )
 	P_GET_NAME_OPT( L, NAME_None );
 	P_FINISH;
 
+	// The object's own state code has to finish the statement that this call is a part of.
+	static INT Depth = 0;
+	const UBOOL bExecuting = MainFrame && FMainFrame::Executor==this;
+	UStruct*    OldNode    = bExecuting ? MainFrame->Node : NULL;
+	BYTE*       OldCode    = bExecuting ? MainFrame->Code : NULL;
+	if( bExecuting )
+		Depth++;
+
 	// Go to the state.
 	EGotoState Result = GOTOSTATE_Success;
 	if( S!=CurrentStateName )
@@ -2604,6 +2616,14 @@ void UObject::execGotoState( FFrame& Stack, BYTE*& Result )
 	else
 	{
 		// Safely preempted by another GotoState.
+	}
+	if( bExecuting && --Depth==0 )
+	{
+		FMainFrame::PendingNode = MainFrame->Node;
+		FMainFrame::PendingCode = MainFrame->Code;
+		FMainFrame::IsPending   = 1;
+		MainFrame->Node         = OldNode;
+		MainFrame->Code         = OldCode;
 	}
 	unguardexecSlow;
 }
