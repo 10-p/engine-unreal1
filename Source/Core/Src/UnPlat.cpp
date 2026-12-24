@@ -1191,7 +1191,7 @@ CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 		}
 		Part[PartLen] = Text[TextLen] = 0;
 
-		static const char* Options[] = { "LOG=", "INI=", "INI:", "EXEC=", "INPUTTEST=", "ALLADMIN", "ADMINPASSWORD=" };
+		static const char* Options[] = { "LOG=", "INI=", "INI:", "EXEC=", "INPUTTEST=" };
 		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
 		{
 			for( const char* Found=appStrfind(Text,Options[i]); Found && Allowed; Found=appStrfind(Found+1,Options[i]) )
