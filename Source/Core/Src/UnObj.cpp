@@ -2321,7 +2321,15 @@ UClass* UObject::StaticLoadClass( UClass* BaseClass, UObject* InOuter, const TCH
 	{
 		UClass* Class = LoadObject<UClass>( InOuter, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
 		if( Class && !Class->IsChildOf(BaseClass) )
+#ifdef __EMSCRIPTEN__
+		{
+			// A throw would escape the catch below and abort the module.
+			SafeLoadError( LoadFlags, TEXT(""), TEXT("%s"), *FillText( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetOuter()->GetName(), BaseClass->GetName() ) );
+			return NULL;
+		}
+#else
 			appThrowf( TEXT("%s"), *FillText( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetOuter()->GetName(), BaseClass->GetName() ) );
+#endif
 		return Class;
 	}
 	catch( const TCHAR* Error )
