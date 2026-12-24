@@ -1626,7 +1626,8 @@ CORE_API UBOOL appIsGamePath( const TCHAR* Path )
 
 //
 // The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
-// are kept. The options are looked for anywhere in a part, as Parse does.
+// are kept. The options are looked for anywhere in a part, as Parse does. In a local game too: the server menu puts its
+// saved settings into the command, which a server's script may have changed on an earlier visit.
 //
 CORE_API FString appRelaunchParms( const TCHAR* Parms )
 {

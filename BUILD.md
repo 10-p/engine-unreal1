@@ -432,7 +432,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
   takes `LOG=`, `INI=` and `USERINI=` only with the plain name of a `.log` or `.ini` file, which is one in the System
   folder, and leaves out the other options that name files or settings (`EXEC=`, `INPUTTEST=`, `-ini:` and others); the log
-  has a warning for each argument left out.
+  has a warning for each argument left out. That holds in a local game too: the server menu puts its saved settings into the
+  command, which a server's script may have changed.
 - **The player's class.** A class that the address or `[DefaultPlayer] Class` names and that is gone, or is none for a
   player, gives way to the one of `DefUser.ini`, then to the game's own.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
