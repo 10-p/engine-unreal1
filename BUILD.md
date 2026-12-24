@@ -390,8 +390,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
   the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits.
   A server's level is never saved. Servers are not limited, nor is a client that has only met installed
-  packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
-  `<`, `>`, `|`, on any level.
+  packages once it has left. An address outside the game opens only when
+  it is http, https, ftp or mailto and has no spaces, quotes or `<`, `>`, `|`, on any level.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
   the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
 - **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn

@@ -1223,7 +1223,7 @@ CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 }
 
 //
-// Whether an address is one for a web browser: http or https.
+// Whether an address is one for a program outside of the game: http, https, ftp or mailto.
 //
 CORE_API UBOOL appIsBrowserURL( const char* URL )
 {
@@ -1233,7 +1233,9 @@ CORE_API UBOOL appIsBrowserURL( const char* URL )
 			return 0;
 	return
 		appStrnicmp( URL, "http://",  7 )==0
-	||	appStrnicmp( URL, "https://", 8 )==0;
+	||	appStrnicmp( URL, "https://", 8 )==0
+	||	appStrnicmp( URL, "ftp://", 6 )==0
+	||	appStrnicmp( URL, "mailto:", 7 )==0;
 	unguard;
 }
 
