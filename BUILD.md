@@ -388,8 +388,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **Limits.** A mesh has 16 textures and 65,535 vertices a frame at most, a texture 12 mips and sides of 8,192
   pixels, a fire or water texture sides of 256.
 - **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
-  the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH` is
-  then not available. A server's level is never saved. Servers are not limited, nor is a client that has only met installed
+  the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits.
+  A server's level is never saved. Servers are not limited, nor is a client that has only met installed
   packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
   `<`, `>`, `|`, on any level.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
@@ -402,9 +402,10 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
   dedicated server. An Android app closes; on the web it is a fatal error, `Failed to launch process. Relaunch:
-  <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
-  takes `LOG=` and `INI=` only with the plain name of a `.log` or `.ini` file, which is one in the System folder, and
-  leaves out `EXEC=`, `INPUTTEST=` and `-ini:`; the log has a warning for each argument left out.
+  <arguments>`. It is not available on a server's level, nor to a key's binding or an alias (`GInputCommands`).
+  It takes `LOG=` with the plain name of a `.log` file, which is one in the System folder, and `INI=` with the ini of the
+  running game, and leaves out `EXEC=`, `INPUTTEST=`, `-ini:`, `-alladmin` and `AdminPassword=`; the log has a warning for
+  each argument left out.
 - **The player's class.** One that cannot be loaded gives way to `[DefaultPlayer] Class` of `Default.ini`, then to the game's.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.

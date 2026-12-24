@@ -234,9 +234,9 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
-		if( appServerCommand() )
+		if( GIsRemoteClient || GInputCommands>0 )
 		{
-			Out->Logf( "RELAUNCH is not available while playing on a server, after one has sent a package, or from a key." );
+			Out->Logf( "RELAUNCH is not available while playing on a server, or from a key." );
 			return 1;
 		}
 		char Parms[4096];
@@ -1158,12 +1158,15 @@ CORE_API UBOOL appIsGamePath( const char* Path )
 }
 
 //
-// The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
-// are kept. The options are looked for anywhere in a part, as Parse does.
+// The command line for a new start of the game. Of the options that name files, a log in the System folder and the ini of
+// this run are kept. The options are looked for anywhere in a part, as Parse does.
 //
 CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 {
 	guard(appRelaunchParms);
+	char Ini[256];
+	if( !Parse( appCmdLine(), "INI=", Ini, ARRAY_COUNT(Ini) ) )
+		appSprintf( Ini, "%s.ini", appPackage() );
 	INT Used = 0;
 	*Result  = 0;
 	while( *Parms )
@@ -1188,17 +1191,20 @@ CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 		}
 		Part[PartLen] = Text[TextLen] = 0;
 
-		static const char* Options[] = { "LOG=",  "INI=",  "INI:",  "EXEC=", "INPUTTEST=" };
-		static const char* Exts   [] = { ".log",  ".ini",  NULL,    NULL,    NULL         };
+		static const char* Options[] = { "LOG=", "INI=", "INI:", "EXEC=", "INPUTTEST=", "ALLADMIN", "ADMINPASSWORD=" };
 		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
 		{
 			for( const char* Found=appStrfind(Text,Options[i]); Found && Allowed; Found=appStrfind(Found+1,Options[i]) )
 			{
 				const char* Value = Found + appStrlen(Options[i]);
 				const INT   Len   = appStrlen( Value );
-				Allowed = Exts[i] && Len>=4 && appStricmp( Value+Len-4, Exts[i] )==0;
-				for( ; *Value && Allowed; Value++ )
-					Allowed = appIsAlnum(*Value) || *Value=='_' || *Value=='-' || *Value=='.';
+				if( i==0 )
+				{
+					Allowed = Len>=4 && appStricmp( Value+Len-4, ".log" )==0;
+					for( ; *Value && Allowed; Value++ )
+						Allowed = appIsAlnum(*Value) || *Value=='_' || *Value=='-' || *Value=='.';
+				}
+				else Allowed = i==1 && appStricmp( Value, Ini )==0;
 			}
 		}
 		if( !PartLen )
