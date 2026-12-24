@@ -413,6 +413,8 @@ static void InstallExitSignalHandlers()
 	sigaction( SIGTERM, &Action, NULL );
 	sigaction( SIGHUP,  &Action, NULL );
 	sigaction( SIGINT,  &Action, NULL );
+	// A peer that hangs up is an error of the next send, not the end of the process.
+	signal( SIGPIPE, SIG_IGN );
 #endif
 }
 #endif

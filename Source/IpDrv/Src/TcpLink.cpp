@@ -515,7 +515,7 @@ void ATcpLink::execSendText( FFrame& Stack, BYTE*& Result )
 
 	if( LinkState == TCP_Open )
 	{
-		if( Offset < StringLen )
+		if( Offset>=0 && Offset < StringLen )
 		{
 			NumSent = send( (SOCKET)ConnectSocket, (char *)(Str+Offset), StringLen-Offset, 0);
 
@@ -552,8 +552,8 @@ void ATcpLink::execReadText( FFrame& Stack, BYTE*& Result )
 
 	if( LinkState == TCP_Open )
 	{
-		// Assume that ReadLen is less than the length of the buffer
-		numRcvd = recv( (SOCKET)ConnectSocket, (char *)Str, ReadLen, 0 );
+		// The script's length can be more than the buffer has.
+		numRcvd = recv( (SOCKET)ConnectSocket, (char *)Str, Clamp<INT>(ReadLen,0,MAX_STRING_CONST_SIZE-1), 0 );
 		if( numRcvd == SOCKET_ERROR ) 
 			numRcvd = 0;
 		// Add a terminating NULL to the end of the string
