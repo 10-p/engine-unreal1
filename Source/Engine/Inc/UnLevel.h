@@ -158,6 +158,7 @@ class ENGINE_API ULevel : public ULevelBase
 	// UObject interface.
 	void Export( FOutputDevice& Out, const char* FileType, int Indent );
 	void Serialize( FArchive &Ar );
+	void PostLoad();
 	void Destroy();
 
 	// ULevel interface.

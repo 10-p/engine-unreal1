@@ -165,6 +165,31 @@ void ULevel::Serialize( FArchive& Ar )
 
 	unguard;
 }
+void ULevel::PostLoad()
+{
+	guard(ULevel::PostLoad);
+	Super::PostLoad();
+
+	// The paths of the navigation points are numbers in the level's list of them, -1 for none.
+	INT Bad=0;
+	for( INT i=0; i<Num(); i++ )
+	{
+		ANavigationPoint* Nav = Cast<ANavigationPoint>( Actors(i) );
+		INT* Lists[] = { Nav ? Nav->Paths : NULL, Nav ? Nav->upstreamPaths : NULL, Nav ? Nav->PrunedPaths : NULL };
+		for( INT j=0; Nav && j<ARRAY_COUNT(Lists)*ARRAY_COUNT(Nav->Paths); j++ )
+		{
+			INT& iSpec = Lists[j/ARRAY_COUNT(Nav->Paths)][j%ARRAY_COUNT(Nav->Paths)];
+			if( iSpec!=-1 && !ReachSpecs.IsValidIndex(iSpec) )
+			{
+				iSpec = -1;
+				Bad++;
+			}
+		}
+	}
+	if( Bad )
+		debugf( NAME_Warning, "%s is damaged: %i path(s) that are not there were left out", GetFullName(), Bad );
+	unguard;
+}
 void ULevel::Export( FOutputDevice& Out, const char* FileType, int Indent )
 {
 	guard(ULevel::Export);
