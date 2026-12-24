@@ -2628,10 +2628,16 @@ FName FObjectManager::MakeUniqueObjectName( UObject* Parent, UClass* Class )
 		End--;
 	*End = 0;
 
-	// Append numbers to base name.
+	// Append numbers to base name. Names stay in memory until the map changes, so a game takes the numbers of objects that
+	// are gone again, unless too many of them are in use.
+	const INT Reused = GIsEditor ? 0 : 4096;
+	INT       Tries  = 0;
 	do
 	{
-		appSprintf( TempIntStr, "%i", Class->ClassUnique++ );
+		INT Number = Class->ClassUnique++;
+		if( Reused && Number>=Reused && ++Tries<=64 )
+			Number %= Reused;
+		appSprintf( TempIntStr, "%i", Number );
 		appStrncpy( Result, NewBase, NAME_SIZE-appStrlen(TempIntStr)-1 );
 		appStrcat( Result, TempIntStr );
 	} while( FindObject( NULL, Parent, Result ) );
