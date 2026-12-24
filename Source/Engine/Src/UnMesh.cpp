@@ -78,6 +78,67 @@ void UMesh::CheckLoaded()
 			debugf( NAME_Warning, TEXT("%s has %i frames in the sequence %s"), GetFullName(), AnimSeqs(i).NumFrames, *AnimSeqs(i).Name );
 			AnimSeqs(i).NumFrames = 1;
 		}
+
+	// Without lazy loading the rest is there already.
+	if( Tris.Num() )
+		CheckTris();
+	if( Connects.Num() || VertLinks.Num() )
+		CheckLinks();
+	unguardobj;
+}
+
+//
+// Leave out triangles that refer to vertices that are not there.
+//
+void UMesh::CheckTris()
+{
+	guard(UMesh::CheckTris);
+	INT Bad=0;
+	for( INT i=Tris.Num()-1; i>=0; i-- )
+		if( Tris(i).iVertex[0]>=FrameVerts || Tris(i).iVertex[1]>=FrameVerts || Tris(i).iVertex[2]>=FrameVerts )
+		{
+			Tris.Remove( i );
+			Bad++;
+		}
+		else if( Tris(i).TextureIndex<0 || Tris(i).TextureIndex>=MAX_MESH_TEXTURES )
+		{
+			Tris(i).TextureIndex = 0;
+			Bad++;
+		}
+	if( Bad )
+		debugf( NAME_Warning, TEXT("%s has %i triangle(s) with vertices or textures that are not there"), GetFullName(), Bad );
+	unguardobj;
+}
+
+//
+// Each vertex has a list of its triangles: in VertLinks, at the place that Connects says.
+//
+void UMesh::CheckLinks()
+{
+	guard(UMesh::CheckLinks);
+	INT i, Bad=0;
+	if( Connects.Num()<FrameVerts )
+	{
+		Connects.AddZeroed( FrameVerts-Connects.Num() );
+		Bad++;
+	}
+	for( i=0; i<VertLinks.Num(); i++ )
+		if( VertLinks(i)<0 || VertLinks(i)>=Tris.Num() )
+		{
+			VertLinks(i) = 0;
+			Bad++;
+		}
+	for( i=0; i<Connects.Num(); i++ )
+	{
+		FMeshVertConnect& Connect = Connects(i);
+		if( Connect.NumVertTriangles>0 && (!Tris.Num() || Connect.TriangleListOffset<0 || Connect.TriangleListOffset>VertLinks.Num()-Connect.NumVertTriangles) )
+		{
+			Connect.NumVertTriangles = 0;
+			Bad++;
+		}
+	}
+	if( Bad )
+		debugf( NAME_Warning, TEXT("%s has %i wrong link(s) from vertices to triangles"), GetFullName(), Bad );
 	unguardobj;
 }
 
@@ -105,22 +166,21 @@ void UMesh::LoadFrames()
 		Verts.AddZeroed( Missing );
 	}
 	if( First )
-	{
-		INT Bad=0;
-		for( INT i=Tris.Num()-1; i>=0; i-- )
-			if( Tris(i).iVertex[0]>=FrameVerts || Tris(i).iVertex[1]>=FrameVerts || Tris(i).iVertex[2]>=FrameVerts )
-			{
-				Tris.Remove( i );
-				Bad++;
-			}
-			else if( Tris(i).TextureIndex<0 || Tris(i).TextureIndex>=MAX_MESH_TEXTURES )
-			{
-				Tris(i).TextureIndex = 0;
-				Bad++;
-			}
-		if( Bad )
-			debugf( NAME_Warning, TEXT("%s has %i triangle(s) with vertices or textures that are not there"), GetFullName(), Bad );
-	}
+		CheckTris();
+	unguardobj;
+}
+
+//
+// Make sure that the triangles of each vertex are loaded, and that they are there.
+//
+void UMesh::LoadLinks()
+{
+	guard(UMesh::LoadLinks);
+	const UBOOL First = !Connects.Num() || !VertLinks.Num();
+	Connects.Load();
+	VertLinks.Load();
+	if( First )
+		CheckLinks();
 	unguardobj;
 }
 void UMesh::SetScale( FVector NewScale )
@@ -594,8 +654,7 @@ void UMesh::GetFrame
 
 	// Make sure lazy-loadable arrays are ready.
 	LoadFrames();
-	Connects.Load();
-	VertLinks.Load();
+	LoadLinks();
 
 #if ASM3DNOW
 	if( GIs3DNow )

@@ -245,6 +245,9 @@ class ENGINE_API UMesh : public UPrimitive
 	void Serialize( FArchive& Ar );
 	void CheckLoaded();
 	void LoadFrames();
+	void LoadLinks();
+	void CheckTris();
+	void CheckLinks();
 	INT GetFrameOffset( INT Frame ) const;
 
 	// UPrimitive interface.
