@@ -73,6 +73,16 @@ CORE_API UBOOL appServerScript()
 }
 
 //
+// Whether script of a remote server may be behind the command that runs now: beside the above, a key's or an alias's
+// command, which such script may have saved on an earlier visit. A server, a local game and what the player installed
+// name files and folders as they like.
+//
+CORE_API UBOOL appServerCommand()
+{
+	return appServerScript() || GInputCommands>0;
+}
+
+//
 // Whether a package file about to be opened came from a server. A download keeps one of these two file types, by
 // whatever path or setting it is reached.
 //

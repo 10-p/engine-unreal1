@@ -382,12 +382,13 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   FpsLogSeconds=<s>` or `FPSLOG <s>` logs an `FPS:` line every `<s>` seconds.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
   its file: its name and its value end at their first line break, and a section named over two lines is not written.
-  `[Core.System]`, which names the game's folders, comes from the ini file alone: `SET` never changes it, and nothing
-  writes it while the game runs.
-- **Files that scripts and packages name.** `EXEC` runs a file in the folder of the game only (a relative path that goes up
-  once at most), the package of a localized text is a name without a path, and no package is loaded from a network share
-  (`\\server\...`) while the game runs. A package that is damaged, or of version 68 or later, is refused with a message
-  that says which of the two it is.
+- **Files and folders that commands and scripts name.** A server, a local game and what the player installed name them as they
+  like. What a server's script may be behind is held to rules (`appServerCommand()`: `appServerScript()`, below, or the
+  command of a key or an alias, which such script may have saved): `SET` and `SaveConfig` leave `[Core.System]`, the game's
+  folders, alone, `EXEC` runs a file in the folder of the game only (a relative path that goes up once at most), and the
+  package of a localized text is a name without a path. On any level no package is loaded from a network share
+  (`\\server\...`) while the game runs: a server names packages before its level is there. A package that is damaged, or
+  of version 68 or later, is refused with a message that says which of the two it is.
 - **Numbers in packages.** The counts and indices of models, textures (fire and water too), meshes and sounds are checked
   once, when they are loaded. A wrong one is replaced or left out, with one warning for the object (`<object> is damaged:
   <n> wrong number(s) were replaced`). A count that the file cannot hold is an error, and so is script code that ends

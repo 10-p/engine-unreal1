@@ -234,7 +234,7 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
-		if( appServerScript() || GInputCommands>0 )
+		if( appServerCommand() )
 		{
 			Out->Logf( "RELAUNCH is not available while playing on a server, after one has sent a package, or from a key." );
 			return 1;
@@ -1103,8 +1103,7 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 -----------------------------------------------------------------------------*/
 
 //
-// The settings that name folders to write and clean: they come from the ini file alone. SET never changes them, and
-// nothing writes them while the game runs.
+// The settings that name folders to write and clean: a server's script does not change them (appServerCommand).
 //
 CORE_API UBOOL appIsProtectedSection( const char* Section )
 {
@@ -1826,7 +1825,7 @@ void SetConfigString
 )
 {
 	guard(SetConfigString);
-	if( !GIsRunning || GIsEditor || !appIsProtectedSection( Section ) )
+	if( !appServerCommand() || !appIsProtectedSection( Section ) )
 		GConfigCache.SetString( Section, Key, Value, Filename );
 	unguard;
 }	

@@ -570,7 +570,7 @@ UBOOL UViewport::Exec( const char* Cmd, FOutputDevice* Out )
 		char Filename[64];
 		if( ParseToken( Cmd, Filename, ARRAY_COUNT(Filename), 0 ) )
 		{
-			if( appIsGamePath( Filename ) )
+			if( !appServerCommand() || appIsGamePath( Filename ) )
 				ExecMacro( Filename, Out );
 			else
 				Out->Logf( NAME_ExecWarning, "%s is outside of the game's folders", Filename );
