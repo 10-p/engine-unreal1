@@ -49,7 +49,7 @@ void UDatabase::Serialize( FArchive& Ar )
 	}
 	if( Ar.IsLoading() )
 	{
-		// The counts are the file's. The entries past DbNum are room for later.
+		// The entries past DbNum are room for later.
 		Ar.ValidCount( DbNum );
 		DbMax = Clamp( DbMax, DbNum, 2*DbNum + 65536 );
 		Realloc();
@@ -362,8 +362,7 @@ void UModel::PostLoad()
 }
 
 //
-// What draws and collides relies on the indices and counts of a model, which come from a file. A wrong one is replaced
-// by one that does no harm.
+// Settle a model's indices and counts after loading.
 //
 void UModel::CheckLoaded()
 {
@@ -413,7 +412,7 @@ void UModel::CheckLoaded()
 		}
 		if( Index.iLightActors!=INDEX_NONE )
 		{
-			// The shadows of every light of the list have to be there.
+			// Each light of the list has its shadows.
 			INT Size = ((Index.UClamp+7)>>3)*Index.VClamp, Num=0;
 			while( Lights(Index.iLightActors+Num) )
 				Num++;

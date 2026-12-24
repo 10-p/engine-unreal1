@@ -513,7 +513,7 @@ APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const
 		PlayerClass = LoadClass<APlayerPawn>( NULL, "ini:DefaultPlayer.Class", NULL, LOAD_NoWarn | LOAD_KeepImports, GetSandbox() );
 	if( !PlayerClass )
 	{
-		// The ini can name a class that is gone or that is none for a player: the one it was shipped with, or the game's own.
+		// The class of Default.ini, then the game's own.
 		char Shipped[256];
 		AGameInfo* Game = GetLevelInfo()->Game;
 		if( GetConfigString( "DefaultPlayer", "Class", Shipped, ARRAY_COUNT(Shipped), "Default.ini" ) && *Shipped )

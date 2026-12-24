@@ -1246,7 +1246,7 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 			}
 			else if( Bunch.Header.DataSize > Info.FileSize-Transfered )
 			{
-				// More than the server said there is.
+				// Past the file's size.
 				appSprintf( Error, LocalizeError("NetSize") );
 				Close();
 			}

@@ -71,7 +71,7 @@ void* ResolveThreadEntry( void* Arg )
 	else
 		Info->Addr = *(in_addr*)( *HostEnt->h_addr_list );
 #else
-	// Another name can be on its way at the same time, so nothing static may be used here.
+	// Each name is looked up in a thread of its own.
 	addrinfo Hints, *List = NULL;
 	appMemset( &Hints, 0, sizeof(Hints) );
 	Hints.ai_family   = AF_INET;
@@ -116,7 +116,7 @@ class DLL_EXPORT UTcpNetDriver : public UNetDriver
 	INT					MaxConnPerIPPerMinute;
 	TArray<FRecentAddr>	RecentAddrs;
 
-	// The addresses of clients whose connection has ended. What is still on its way from them opens no new one.
+	// The addresses of connections that ended a moment ago.
 	enum {CLOSED_ADDR_SECONDS=5};
 	struct FClosedAddr
 	{
@@ -659,7 +659,7 @@ UBOOL UTcpNetDriver::AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened )
 }
 
 //
-// Whether a client at this address had a connection until a moment ago.
+// Whether a connection from this address ended a moment ago.
 //
 UBOOL UTcpNetDriver::JustClosed( sockaddr_in& FromAddr )
 {

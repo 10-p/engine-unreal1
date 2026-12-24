@@ -174,7 +174,7 @@ FBox::FBox( const TArray<FVector>& Points )
 FVector FVector::SafeNormal() const
 {
 	FLOAT SquareSum = X*X + Y*Y + Z*Z;
-	if( !(SquareSum >= SMALL_NUMBER) ) // Also of a vector that is no number, such as one that a script divided by zero.
+	if( !(SquareSum >= SMALL_NUMBER) ) // NaN has no direction either.
 		return FVector( 0.0, 0.0, 0.0 );
 
 	FLOAT Size = appSqrt(SquareSum); 

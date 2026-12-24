@@ -1924,7 +1924,7 @@ UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const c
 		if( Class && !Class->IsChildOf(BaseClass) )
 #ifdef __EMSCRIPTEN__
 		{
-			// A throw would escape the catch below and abort the module.
+			// The web build reports it without a throw.
 			SafeLoadError( LoadFlags, "", LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetParent()->GetName(), BaseClass->GetName() );
 			return NULL;
 		}

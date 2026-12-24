@@ -318,7 +318,7 @@ void UTexture::Serialize( FArchive& Ar )
 }
 
 //
-// The sizes and the pixels of a texture come from a file, and what draws it relies on them.
+// Settle a texture's sizes and pixels after loading.
 //
 void UTexture::CheckLoaded()
 {
@@ -790,7 +790,7 @@ void UPalette::Serialize( FArchive& Ar )
 	Ar << Colors;
 	if( Ar.IsLoading() && Colors.Num()<NUM_PAL_COLORS )
 	{
-		// A pixel can have any of them.
+		// A palette has all its colors.
 		debugf( NAME_Warning, "%s has %i colors", GetFullName(), Colors.Num() );
 		Colors.AddZeroed( NUM_PAL_COLORS-Colors.Num() );
 	}

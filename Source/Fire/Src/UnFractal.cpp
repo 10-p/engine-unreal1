@@ -4140,7 +4140,7 @@ void UFireTexture::PostLoad()
 		//Sparks.Debug(); 
 	}
 
-	// The places come from a file.
+	// Places lie within the picture.
 	for( INT i=0; i<Sparks.Num(); i++ )
 	{
 		Sparks(i).X &= UMask;
@@ -4264,7 +4264,7 @@ void UFireTexture::Serialize( FArchive& Ar )
 	Ar << Sparks;
 	if( Ar.IsLoading() )
 	{
-		// The counts come from a file.
+		// Settle the counts after loading.
 		SparksLimit    = Clamp<INT>( SparksLimit, MINSPARKSLIMIT, MAXSPARKSLIMIT );
 		ActiveSparkNum = Clamp<INT>( ActiveSparkNum, 0, Sparks.Num() );
 	}
@@ -4346,7 +4346,7 @@ void UWaterTexture::PostLoad()
 			SourceFields[i] = 128;
 	};
 
-	// The number of drops and their places come from a file. The water has half the size of the picture.
+	// Places lie within the water, which has half the size of the picture.
 	NumDrops = Clamp<INT>( NumDrops, 0, MaxDrops );
 	for( INT i=0; i<MaxDrops; i++ )
 	{

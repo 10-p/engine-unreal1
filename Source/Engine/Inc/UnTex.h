@@ -335,7 +335,7 @@ inline int GColorBytes( ETextureFormat F )
 // Information about a locked texture. Used for ease of rendering.
 //
 enum {MAX_MIPS=12};
-enum {MAX_MIP_BITS=13};				// The bits of the largest side a file can ask for.
+enum {MAX_MIP_BITS=13};				// The bits of a mip's largest side.
 struct FTextureInfo
 {
 	QWORD				CacheID;		// Unique cache ID.

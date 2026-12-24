@@ -51,8 +51,7 @@ void UMesh::Serialize( FArchive& Ar )
 }
 
 //
-// The counts and indices of a mesh come from a file, and what draws it relies on them. What is wrong is left out or
-// replaced.
+// Settle a mesh's counts and indices after loading.
 //
 void UMesh::CheckLoaded()
 {
@@ -78,7 +77,7 @@ void UMesh::CheckLoaded()
 	for( i=0; i<AnimSeqs.Num(); i++ )
 		if( AnimSeqs(i).NumFrames<1 )
 		{
-			// Frames are divided by the length of the sequence.
+			// A sequence has a frame at least.
 			AnimSeqs(i).NumFrames = 1;
 			Bad++;
 		}

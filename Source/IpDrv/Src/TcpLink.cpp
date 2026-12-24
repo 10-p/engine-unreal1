@@ -552,7 +552,6 @@ void ATcpLink::execReadText( FFrame& Stack, BYTE*& Result )
 
 	if( LinkState == TCP_Open )
 	{
-		// The script's length can be more than the buffer has.
 		numRcvd = recv( (SOCKET)ConnectSocket, (char *)Str, Clamp<INT>(ReadLen,0,MAX_STRING_CONST_SIZE-1), 0 );
 		if( numRcvd == SOCKET_ERROR ) 
 			numRcvd = 0;

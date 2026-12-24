@@ -230,7 +230,7 @@ void FWaveModInfo::ByteSwapWave( TArray<BYTE>& WavData )
 #endif // !__INTEL_BYTE_ORDER__
 
 //
-//	The data of a chunk of a wave file, or NULL. Size gets how much of it is there, whatever length the file says.
+//	The data of a chunk of a wave file, or NULL. Size gets its length.
 //
 static BYTE* FindWaveChunk( TArray<BYTE>& WavData, DWORD Id, INT& Size )
 {

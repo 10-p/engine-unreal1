@@ -1606,7 +1606,7 @@ CORE_API const char* Localize( const char* Section, const char* Key, const char*
 {
 	guard(Localize);
 
-	// To script of a server the package is a name, not a path.
+	// While playing on a server the package is a name, not a path.
 	if( appServerScript() )
 		Package = appFileNameOnly( Package );
 	FString Filename;	// a path of any length

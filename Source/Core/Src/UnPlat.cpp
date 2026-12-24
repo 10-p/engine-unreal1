@@ -413,7 +413,7 @@ static void InstallExitSignalHandlers()
 	sigaction( SIGTERM, &Action, NULL );
 	sigaction( SIGHUP,  &Action, NULL );
 	sigaction( SIGINT,  &Action, NULL );
-	// A peer that hangs up is an error of the next send, not the end of the process.
+	// A closed connection is an error of send().
 	signal( SIGPIPE, SIG_IGN );
 #endif
 }
@@ -1103,7 +1103,7 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 -----------------------------------------------------------------------------*/
 
 //
-// The settings that name folders to write and clean: a server's script does not change them (appServerCommand).
+// The settings that name the game's folders: they stay as they are while playing on a server (appServerCommand).
 //
 CORE_API UBOOL appIsProtectedSection( const char* Section )
 {
@@ -1152,8 +1152,7 @@ CORE_API UBOOL appIsGamePath( const char* Path )
 
 //
 // The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
-// are kept. The options are looked for anywhere in a part, as Parse does. In a local game too: the server menu puts its
-// saved settings into the command, which a server's script may have changed on an earlier visit.
+// are kept. The options are looked for anywhere in a part, as Parse does.
 //
 CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 {

@@ -1267,7 +1267,7 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 {
 	EExprToken Expr=(EExprToken)0;
 	guard(SerializeExpr);
-	// The size of the code is the file's, and what follows an instruction that does not fit cannot be read.
+	// Room for n more bytes of code.
 	#define XFER_ROOM(n) {if( (INT)(n)>Script.Num()-iCode ) appErrorf( "%s is damaged: its code ends inside an instruction", GetFullName() );}
 	#define XFER(T) {XFER_ROOM(sizeof(T)); Ar << *(T*)&Script(iCode); iCode += sizeof(T); }
 	// A script object reference: the stream keeps a 4-byte slot holding the object's index
