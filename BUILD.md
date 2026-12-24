@@ -411,7 +411,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   dedicated server. An Android app closes; on the web it is a fatal error, `Failed to launch process. Relaunch:
   <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
   takes `LOG=` and `INI=` only with the plain name of a `.log` or `.ini` file, which is one in the System folder, and
-  leaves out `EXEC=`, `INPUTTEST=` and `-ini:`; the log has a warning for each argument left out.
+  leaves out `EXEC=`, `INPUTTEST=` and `-ini:`; the log has a warning for each argument left out. That holds in a local
+  game too: the server menu puts its saved settings into the command, which a server's script may have changed.
 - **The player's class.** A class that the address or `[DefaultPlayer] Class` names and that is gone, or is none for a
   player, gives way to the one of `Default.ini`, then to the game's own.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
