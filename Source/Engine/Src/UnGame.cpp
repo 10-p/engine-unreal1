@@ -24,6 +24,9 @@ void UGameEngine::PaintProgress()
 {
 	guard(PaintProgress);
 
+	// A dedicated server has no screen.
+	if( !Client || !Client->Viewports.Num() || !Client->Viewports(0)->Actor )
+		return;
 	FVector LoadFog(0,.1,.25);
 	FVector LoadScale(.2,.2,.2);
 	UViewport* Viewport=Client->Viewports(0);
@@ -252,7 +255,9 @@ UBOOL UGameEngine::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand(&Str,"SAVEGAME") )
 	{
-		if( !GIsEditor && appIsDigit(Str[0]) && Str[1]==0 )
+		if( GLevel && GLevel->GetLevelInfo()->NetMode==NM_Client )
+			Out->Log( "A network game is saved at the server" );
+		else if( !GIsEditor && appIsDigit(Str[0]) && Str[1]==0 )
 			SaveGame( appAtoi(Str) );
 		return 1;
 	}

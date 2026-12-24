@@ -422,7 +422,7 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   Walking button does: the stick keeps a bit of its own set in the player's `bRun` (the Walking key writes the whole
   byte; the stick sets its bit again the next tick), and the moves a client sends to its server carry `bRun`. A
   spectator, moved directly by its input, gets X and Y as they are. The right stick keeps a dead zone per axis (`DeadZoneRUV`).
-- **Saves** sort their name, import and export tables with a stable sort, so the same save gives the same file on
+- **Saves** are made where the game runs: `SAVEGAME` at a client of a server says so. They sort their name, import and export tables with a stable sort, so the same save gives the same file on
   every platform.
 
 ## Release archives
