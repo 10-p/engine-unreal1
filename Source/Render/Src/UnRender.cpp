@@ -1125,9 +1125,8 @@ UBOOL URender::BoundVisible
 	if( AllCodes & 2 ) BoxMaxX = Frame->X;
 	if( AllCodes & 4 ) BoxMinY = 0;
 	if( AllCodes & 8 ) BoxMaxY = Frame->Y;
-	for( INT i=1; i<8; i++ )
+	for( INT i=1; i<8; i++,Pt++ )
 	{
-		Pt       = &Pts[i];
 		FLOAT RZ = Frame->Proj.Z / Pt->Point.Z;
 		BoxX     = appFloor( Frame->FX2 + Pt->Point.X * RZ );
 		BoxY     = appFloor( Frame->FY2 + Pt->Point.Y * RZ );
@@ -1251,25 +1250,6 @@ void Traverse( FSceneNode* Frame, INT iNode )
 	}
 	if( Node->iChild[1-IsFront] != INDEX_NONE )
 		Traverse( Frame, Node->iChild[1-IsFront] );	
-}
-
-//
-// The zone behind a portal. The builds of some maps left single nodes of a portal without one: nothing would be drawn
-// there, so it is taken from another node of the same portal.
-//
-static BYTE ZoneBehind( UModel* Model, const FBspNode& Node, INT IsFront )
-{
-	guardSlow(ZoneBehind);
-	BYTE Zone = Node.iZone[1-IsFront];
-	if( !Zone && Node.iZone[IsFront] )
-		for( INT i=0; i<Model->Nodes->Num() && !Zone; i++ )
-		{
-			const FBspNode& Other = Model->Nodes->Element(i);
-			if( Other.iSurf==Node.iSurf && Other.NumVertices && Other.iZone[IsFront]==Node.iZone[IsFront] && (FVector(Other.Plane)|FVector(Node.Plane))>0.0 )
-				Zone = Other.iZone[1-IsFront];
-		}
-	return Zone;
-	unguardSlow;
 }
 
 void URender::OccludeBsp( FSceneNode* Frame )
@@ -1619,7 +1599,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 						0,
 						SkyZone->Region.ZoneNumber,
 						Frame->Mirror,
-						FPlane(0,0,0,0), // the plane of a mirror lies in the world, not in the sky
+						Frame->NearClip,
 						Coords,
 						Toggle ? NULL : &Bounds
 					);
@@ -1672,7 +1652,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 				else if( (PolyFlags & PF_Portal) && (Viewport->Actor->RendMap!=REN_Zones || (PolyFlags&PF_NoOcclude) ) )
 				{
 					UBOOL RenderPortal = !(PolyFlags & PF_Invisible);
-					BYTE iOppositeZone = ZoneBehind( Model, *Node, IsFront ) & ViewZoneMask;
+					BYTE iOppositeZone = Node->iZone[1-IsFront] & ViewZoneMask;
 					if( iOppositeZone!=0 && (PolyFlags&PF_NoOcclude) )
 					{
 						AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Nodes->Zones[iOppositeZone].ZoneActor;
