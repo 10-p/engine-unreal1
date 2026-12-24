@@ -95,8 +95,7 @@ fetched libraries, the main link flags and the files' checksums. The frontend's 
 - **Glue ABI.** `vendor/glue/` is vendored from the frontend's `@ufront/glue` at ABI version 2: `ue_abi.h` (the C
   declarations), `net-shim.js` (the `ue_net_*` imports WebRTCDrv calls, forwarded to `Module.UE.net`),
   `wasmfs-shim.js`, and `webgl-shim.js` (Emscripten's canvas resize, made to survive a lost WebGL context), plus the
-  optional modules proxynet (`ue_proxynet_abi.h`, `proxynet-shim.js`: ProxyNetDrv's transport) and pkgguid
-  (`ue_pkgguid_abi.h`, `pkgguid-shim.js`: the GUID of a package from the page's manifest, for joins). They are
+  optional proxynet module (`ue_proxynet_abi.h`, `proxynet-shim.js`: ProxyNetDrv's transport). They are
   `--js-library` inputs of the link, with `Source/Unreal/msaa-backbuffer.js`. The engine exports
   `ue_exec_command`, which runs a console command and returns its output.
 - **Rendering.** NOpenGLESDrv runs its GLES2 calls on WebGL 2. Its antialiasing (`NumAASamples`) is a

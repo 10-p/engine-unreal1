@@ -2498,41 +2498,6 @@ void UObject::ResetLoaders( UObject* Pkg, UBOOL DynamicOnly, UBOOL ForceLazyLoad
 	unguard;
 }
 
-//
-// The GUID of the file that a loaded package comes from; 0 = the package has no loader.
-//
-UBOOL UObject::GetLoadedPackageGuid( UObject* Package, FGuid& OutGuid )
-{
-	guard(UObject::GetLoadedPackageGuid);
-	for( INT i=0; i<GObjLoaders.Num(); i++ )
-		if( GetLoader(i)->LinkerRoot==Package )
-		{
-			OutGuid = GetLoader(i)->Summary.Guid;
-			return 1;
-		}
-	return 0;
-	unguard;
-}
-
-//
-// Let go of the loader of a package that has no objects and that no other loader imports from, so that another
-// version of its file can be loaded. Returns 0 if the package is in use.
-//
-UBOOL UObject::UnloadEmptyPackage( UObject* Package )
-{
-	guard(UObject::UnloadEmptyPackage);
-	for( FObjectIterator It; It; ++It )
-		if( It->GetOuter()==Package )
-			return 0;
-	for( INT i=0; i<GObjLoaders.Num(); i++ )
-		for( INT j=0; j<GetLoader(i)->ImportMap.Num(); j++ )
-			if( GetLoader(i)->ImportMap(j).SourceLinker && GetLoader(i)->ImportMap(j).SourceLinker->LinkerRoot==Package )
-				return 0;
-	ResetLoaders( Package, 0, 1 );
-	return 1;
-	unguard;
-}
-
 /*-----------------------------------------------------------------------------
 	File saving.
 -----------------------------------------------------------------------------*/

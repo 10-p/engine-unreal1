@@ -722,38 +722,6 @@ void UGameEngine::NotifyLevelChange()
 }
 
 //
-// Before a server's level is loaded: a package that is loaded in another version than the server's has to go. Returns
-// 0 and says which one if it is still in use.
-//
-static UBOOL UnloadOtherVersions( UGameEngine* Engine, UPackageMap* PackageMap, FString& Error )
-{
-	guard(UnloadOtherVersions);
-	UBOOL Collected=0;
-	for( INT i=0; i<PackageMap->List.Num(); i++ )
-	{
-		FPackageInfo& Info = PackageMap->List(i);
-		FGuid LoadedGuid;
-		if( !UObject::GetLoadedPackageGuid( Info.Parent, LoadedGuid ) || LoadedGuid==Info.Guid )
-			continue;
-		if( !Collected )
-		{
-			PackageMap->AddToRoot();
-			Engine->Flush( 0 );
-			UObject::CollectGarbage( RF_Native );
-			PackageMap->RemoveFromRoot();
-			Collected = 1;
-		}
-		if( UObject::GetLoadedPackageGuid( Info.Parent, LoadedGuid ) && LoadedGuid!=Info.Guid && !UObject::UnloadEmptyPackage( Info.Parent ) )
-		{
-			Error = FString::Printf( TEXT("Another version of '%s' is in use. Leave this game and join again"), Info.Parent->GetName() );
-			return 0;
-		}
-	}
-	return 1;
-	unguard;
-}
-
-//
 // Load a map.
 //
 ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMap<FString,FString>* TravelInfo, FString& Error )
@@ -787,12 +755,6 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 	if( Pending )
 		PackageMap = Pending->GetDriver()->ServerConnection->PackageMap;
 
-	if( PackageMap && !UnloadOtherVersions( this, PackageMap, Error ) )
-	{
-		SetProgress( TEXT("Failed To Load Map"), *Error, 6.0 );
-		return NULL;
-	}
-
 	// Verify that we can load all packages we need.
 	UObject* MapParent = NULL;
 	guard(VerifyPackages);
@@ -821,7 +783,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 				{
 					const TCHAR* Name = PackageMap->List(i).Parent->GetName();
 					TCHAR Found[256];
-					const UBOOL HaveFile = appFindPackageFile( Name, NULL, Found );
+					const UBOOL HaveFile = appFindPackageFile( Name, &PackageMap->List(i).Guid, Found );
 					Error = FillText( HaveFile ? LocalizeError("PackageVersion") : LocalizeError("PackageNotFound"), Name );
 					EndLoad();
 					SetProgress( TEXT("Failed To Load Map"), *Error, 6.0 );
