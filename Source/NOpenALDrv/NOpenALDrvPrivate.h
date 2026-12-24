@@ -53,6 +53,7 @@ class DLL_EXPORT UNOpenALAudioSubsystem : public UAudioSubsystem
 	// Constructors.
 	static void InternalClassInitializer( UClass* Class );
 	UNOpenALAudioSubsystem();
+	void SetDefaults();
 
 	// UObject interface.
 	virtual void Destroy() override;

@@ -39,6 +39,9 @@ void UNSDLClient::InternalClassInitializer( UClass* Class )
 		new(Class, "InvertV",           RF_Public)UBoolProperty(CPP_PROPERTY(InvertV),           "Joystick", CPF_Config );
 		new(Class, "PadTiltSpeed",      RF_Public)UBoolProperty(CPP_PROPERTY(PadTiltSpeed),      "Joystick", CPF_Config );
 		new(Class, "PadWalkTilt",       RF_Public)UFloatProperty(CPP_PROPERTY(PadWalkTilt),      "Joystick", CPF_Config );
+
+		// On the class as well: SET saves every setting of the class.
+		((UNSDLClient*)Class->GetDefaultObject())->SetDefaults();
 	}
 	unguard;
 }
@@ -51,6 +54,16 @@ UNSDLClient::UNSDLClient()
 	guard(UNSDLClient::UWindowsClient);
 	Controller = NULL;
 	TouchPadJoystick = NULL;
+	SetDefaults();
+	unguard;
+}
+
+//
+// The compiled defaults of the settings; the ini overrides them.
+//
+void UNSDLClient::SetDefaults()
+{
+	guard(UNSDLClient::SetDefaults);
 	DefaultDisplay = 0;
 	UseJoystick = true;
 #if defined(__ANDROID__)
@@ -66,7 +79,7 @@ UNSDLClient::UNSDLClient()
 	PadTiltSpeed = 1;	// the move stick's tilt sets the player's speed
 	PadWalkTilt = 0.5f;	// with PadTiltSpeed off, the move stick walks below half its travel
 
-	// Compiled defaults for the inherited UClient settings, for an ini with no [NSDLDrv.NSDLClient] section (a
+	// The inherited UClient settings, for an ini with no [NSDLDrv.NSDLClient] section (a
 	// retail Unreal .ini has none): UClient::InternalClassInitializer (Engine/Src/UnCamMgr.cpp) registers its
 	// display options and assigns none of them. Values mirror Engine/Config/Unreal.ini; the ini still overrides.
 	ViewportX         = 800;

@@ -162,10 +162,22 @@ void UNOpenALAudioSubsystem::InternalClassInitializer( UClass* Class )
 	new(Class, "UseReverb",          RF_Public)UBoolProperty  ( CPP_PROPERTY( UseReverb          ), "Audio", CPF_Config );
 	new(Class, "UseHRTF",            RF_Public)UBoolProperty  ( CPP_PROPERTY( UseHRTF            ), "Audio", CPF_Config );
 	new(Class, "MusicInterpolation", RF_Public)UByteProperty  ( CPP_PROPERTY( MusicInterpolation ), "Audio", CPF_Config );
+
+	// On the class as well: SET saves every setting of the class.
+	((UNOpenALAudioSubsystem*)Class->GetDefaultObject())->SetDefaults();
 	unguardSlow;
 }
 
 UNOpenALAudioSubsystem::UNOpenALAudioSubsystem()
+{
+	SetDefaults();
+	ReverbKind = REVERB_EAX;
+}
+
+//
+// The compiled defaults of the settings; the ini overrides them.
+//
+void UNOpenALAudioSubsystem::SetDefaults()
 {
 	OutputRate = DEFAULT_OUTPUT_RATE;
 	MasterVolume = 255;
@@ -175,7 +187,6 @@ UNOpenALAudioSubsystem::UNOpenALAudioSubsystem()
 	DopplerFactor = 0.01f;
 	UseHRTF = false;	// the player's choice (see Init)
 	UseReverb = true;
-	ReverbKind = REVERB_EAX;
 	MusicInterpolation = XMP_INTERP_LINEAR;
 }
 

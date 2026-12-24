@@ -140,6 +140,7 @@ class NSDLDRV_API UNSDLClient : public UClient, public FNotifyHook
 	// Constructors.
 	UNSDLClient();
 	static void InternalClassInitializer( UClass* Class );
+	void SetDefaults();
 
 	// UObject interface.
 	virtual void Destroy() override;
