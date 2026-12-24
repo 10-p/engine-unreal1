@@ -217,7 +217,7 @@ public:
 	void SetString( const TCHAR* Section, const TCHAR* Key, const TCHAR* Value, const TCHAR* Filename )
 	{
 		guard(FConfigCacheIni::SetString);
-		if( appIsLockedSection( Section ) )
+		if( appIsLockedSetting( Section, Key ) )
 			return;
 		FConfigFile* File = Find( Filename, 1 );
 		FConfigSection* Sec  = File->Find( Section );

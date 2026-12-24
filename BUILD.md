@@ -401,8 +401,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   into the binary (`batchexport`). Files that `#exec` lines name are found with backslashes and in any case, on Linux too.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
   its file: its name and its value end at their first line break, and a section named over two lines is not written.
-- **Files and folders.** While playing on a server, and from a key's binding, `SET` leaves `[Core.System]` and
-  `[Engine.StatLog]` alone, `EXEC` and `DEMOPLAY` take files of the game's folder only, and an object's config and the demos
+- **Files and folders.** While playing on a server, and from a key's binding, `[Core.System]`, `[Engine.StatLog]`,
+  `AdminPassword`, `ServerActors` and `ServerPackages` keep their values, `EXEC` and `DEMOPLAY` take files of the game's folder only, and an object's config and the demos
   of `DEMOREC` go into the System folder. No package is loaded from a network share (`\\server\...`) while the game runs.
 - **Limits.** A mesh has 16 textures and 65,535 vertices a frame at most, a texture 12 mips and sides of 8,192 pixels, a fire
   or water texture sides of 256.

@@ -1559,13 +1559,18 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a section stays as it is now: those that name the folders of the game and of its logs, while playing on a server
-// (appServerCommand).
+// Whether a setting stays as it is now: the folders of the game and of its logs, and what the player's own server starts
+// with, while playing on a server (appServerCommand).
 //
-CORE_API UBOOL appIsLockedSection( const TCHAR* Section )
+CORE_API UBOOL appIsLockedSetting( const TCHAR* Section, const TCHAR* Key )
 {
-	return appServerCommand()
-		&& (appStricmp( Section, TEXT("Core.System") )==0 || appStricmp( Section, TEXT("Engine.StatLog") )==0);
+	if( !appServerCommand() )
+		return 0;
+	static const TCHAR* Keys[] = { TEXT("AdminPassword"), TEXT("ServerActors"), TEXT("ServerPackages") };
+	for( INT i=0; i<ARRAY_COUNT(Keys); i++ )
+		if( appStrnicmp( Key, Keys[i], appStrlen(Keys[i]) )==0 )
+			return 1;
+	return appStricmp( Section, TEXT("Core.System") )==0 || appStricmp( Section, TEXT("Engine.StatLog") )==0;
 }
 
 //

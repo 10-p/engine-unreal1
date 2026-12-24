@@ -879,7 +879,7 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 			const TCHAR*    Section = PerObject ? GetName() : (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass()->GetPathName() : GetClass()->GetPathName();
 			UArrayProperty* Array   = Cast<UArrayProperty>( *It );
 			UMapProperty*   Map     = Cast<UMapProperty>( *It );
-			if( appIsLockedSection( Section ) )
+			if( appIsLockedSetting( Section, Key ) )
 				continue;
 			if( Array )
 			{
@@ -1775,7 +1775,7 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 			{
 				while( *Str==' ' )
 					Str++;
-				if( appIsLockedSection( Property->GetOwnerClass()->GetPathName() ) )
+				if( appIsLockedSetting( Property->GetOwnerClass()->GetPathName(), Property->GetName() ) )
 					Ar.Logf( NAME_ExecWarning, TEXT("%s cannot be changed while playing on a server, after one has sent a package, or from a key"), PropertyName );
 				else
 					GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
