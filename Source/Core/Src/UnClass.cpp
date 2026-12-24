@@ -1161,6 +1161,49 @@ static inline void XferAligned( FArchive& Ar, T* Ptr )
 #endif
 
 //
+// The number of the function that looks after a latent one, such as Sleep, while it waits.
+//
+static INT GetPollIndex( INT NativeIndex )
+{
+	return NativeIndex==256 ? EPOLL_Sleep : NativeIndex==261 ? EPOLL_FinishAnim : NativeIndex+1;
+}
+
+//
+// Where a saved game goes on in state code that may have been compiled anew since: a place in the old code can be the middle
+// of an instruction here. An object that waited goes on behind the nearest call of the same latent function, another one at the
+// nearest label. INDEX_NONE if there is neither. SameCode = the place is right if an instruction begins there.
+//
+INT UStruct::FindResumeOffset( INT Offset, INT& LatentAction, UBOOL SameCode )
+{
+	guard(UStruct::FindResumeOffset);
+	INT      Best = INDEX_NONE;
+	FArchive Ar;
+	for( INT iCode=0; iCode<Script.Num(); )
+	{
+		if( SameCode && iCode==Offset )
+			return Offset;
+		const INT  Start = iCode;
+		const BYTE Token = Script(Start);
+		SerializeExpr( iCode, Ar );
+		if( Token==EX_LabelTable )
+			break;
+		if( LatentAction && Token>=EX_ExtendedNative && Token<EX_FirstNative && GetPollIndex((Token-EX_ExtendedNative)*256+Script(Start+1))==LatentAction )
+			if( iCode<Script.Num() && (Best==INDEX_NONE || Abs(iCode-Offset)<Abs(Best-Offset)) )
+				Best = iCode;
+	}
+	if( Best!=INDEX_NONE )
+		return Best;
+	LatentAction = 0;
+	UState* State = Cast<UState>( this );
+	if( State && State->LabelTableOffset!=MAXWORD && State->LabelTableOffset<Script.Num() )
+		for( FLabelEntry* Label=(FLabelEntry*)&Script(State->LabelTableOffset); Label->Name!=NAME_None; Label++ )
+			if( Label->iCode<Script.Num() && (Best==INDEX_NONE || Abs(Label->iCode-Offset)<Abs(Best-Offset)) )
+				Best = Label->iCode;
+	return Best;
+	unguardobj;
+}
+
+//
 // Serialize an expression to an archive.
 // Returns expression token.
 //

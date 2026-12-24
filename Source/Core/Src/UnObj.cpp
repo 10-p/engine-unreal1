@@ -518,9 +518,13 @@ void UObject::Serialize( FArchive& Ar )
 					check(StateFrame->Code>=&StateFrame->Node->Script(0) && StateFrame->Code<&StateFrame->Node->Script(StateFrame->Node->Script.Num()));
 				INT Offset = StateFrame->Code ? StateFrame->Code - &StateFrame->Node->Script(0) : INDEX_NONE;
 				Ar << AR_INDEX(Offset);
-				if( Offset!=INDEX_NONE )
-					if( Offset<0 || Offset>=StateFrame->Node->Script.Num() )
-						appErrorf( TEXT("%s: Offset mismatch: %i %i"), GetFullName(), Offset, StateFrame->Node->Script.Num() );
+				if( Offset!=INDEX_NONE && Ar.IsLoading() )
+				{
+					const INT Old = Offset;
+					Offset = StateFrame->Node->FindResumeOffset( Offset, StateFrame->LatentAction, Ar.Ver()>=PACKAGE_FILE_VERSION );
+					if( Offset!=Old )
+						debugf( TEXT("%s goes on at %i, not %i, in %s"), GetFullName(), Offset, Old, StateFrame->Node->GetFullName() );
+				}
 				StateFrame->Code = Offset!=INDEX_NONE ? &StateFrame->Node->Script(Offset) : NULL;
 			}
 			else StateFrame->Code = NULL;
