@@ -221,7 +221,7 @@ void UPendingLevel::NotifyReceivedText( UNetConnection* Connection, const char* 
 					// We need to download this package.
 					FilesNeeded++;
 					Info.PackageFlags |= PKG_Need;
-					if( !(Info.PackageFlags & PKG_AllowDownload) )
+					if( !(Info.PackageFlags & PKG_AllowDownload) || Info.FileSize<=0 || Info.FileSize>MAX_DOWNLOAD_SIZE )
 					{
 						char Msg[256];
 						appSprintf( Msg, "Downloading '%s' not allowed", Info.Parent->GetName() );

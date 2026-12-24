@@ -1244,6 +1244,12 @@ void FFileChannel::ReceivedBunch( FInBunch& Bunch )
 				appSprintf( Error, LocalizeError("NetOpen") );
 				Close();
 			}
+			else if( Bunch.Header.DataSize > Info.FileSize-Transfered )
+			{
+				// More than the server said there is.
+				appSprintf( Error, LocalizeError("NetSize") );
+				Close();
+			}
 			else if( appFwrite( Bunch.Data, 1, Bunch.Header.DataSize, File ) != Bunch.Header.DataSize )
 			{
 				// Write failed.

@@ -21,6 +21,9 @@ class FOutBunch;
 
 enum {NET_REVISION=1};
 
+// The largest package a client gets from a server.
+enum {MAX_DOWNLOAD_SIZE=1<<30};
+
 /*-----------------------------------------------------------------------------
 	Includes.
 -----------------------------------------------------------------------------*/

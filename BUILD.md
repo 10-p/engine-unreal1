@@ -402,6 +402,7 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
   is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
   ignored (`DevNet` in the log).
+- **Downloads.** A client takes a package of 1 GB at most, and not more of it than the server announced.
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
