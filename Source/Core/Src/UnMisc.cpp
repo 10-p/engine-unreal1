@@ -1656,7 +1656,7 @@ CORE_API FString appRelaunchParms( const TCHAR* Parms )
 				Text += Char;
 		}
 
-		static const TCHAR* Options[] = { TEXT("LOG="), TEXT("INI="), TEXT("USERINI="), TEXT("INI:"), TEXT("ABSLOG="), TEXT("READINI="), TEXT("EXEC="), TEXT("CDPATH="), TEXT("INPUTTEST="), TEXT("ALLADMIN"), TEXT("ADMINPASSWORD=") };
+		static const TCHAR* Options[] = { TEXT("LOG="), TEXT("INI="), TEXT("USERINI="), TEXT("INI:"), TEXT("ABSLOG="), TEXT("READINI="), TEXT("EXEC="), TEXT("CDPATH="), TEXT("INPUTTEST=") };
 		UBOOL Allowed = Part.Len()!=0;
 		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
 		{
