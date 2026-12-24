@@ -1693,8 +1693,9 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 	}
 	if( GEntry && GEntry!=GLevel )
 		GEntry->Tick( LEVELTICK_All, DeltaSeconds );
-	if( Client && Client->Viewports.Num() && Client->Viewports(0)->Actor->GetLevel()!=GLevel )
-		Client->Viewports(0)->Actor->GetLevel()->Tick( LEVELTICK_All, DeltaSeconds );
+	ULevel* PlayerLevel = Client && Client->Viewports.Num() ? Client->Viewports(0)->Actor->GetLevel() : NULL;
+	if( PlayerLevel && PlayerLevel!=GLevel && PlayerLevel!=GEntry )
+		PlayerLevel->Tick( LEVELTICK_All, DeltaSeconds );
 	unclock(GameCycles);
 	unguard;
 
