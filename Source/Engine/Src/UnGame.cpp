@@ -336,6 +336,41 @@ static void MatchViewportsToActors( UClient* Client, ULevel* Level, const FURL& 
 }
 
 //
+// The file of a level on the hub stack: of the running game (INDEX_NONE), or of the game in a slot.
+//
+static void GetHubFilename( char (&Result)[256], INT Slot, INT Index )
+{
+	if( Slot==INDEX_NONE )
+		appSprintf( Result, "%s" PATH_SEPARATOR "Game%i.usa", PATH(GSys->SavePath), Index );
+	else
+		appSprintf( Result, "%s" PATH_SEPARATOR "Save%i_Hub%i.usa", PATH(GSys->SavePath), Slot, Index );
+}
+
+//
+// Copy the levels on the hub stack from the running game (INDEX_NONE) to a slot or back, and remove what was there beyond them.
+//
+static void CopyHubStack( INT From, INT To, INT Num )
+{
+	guard(CopyHubStack);
+	char Src[256], Dest[256];
+	for( INT i=0; i<Num; i++ )
+	{
+		GetHubFilename( Src, From, i );
+		GetHubFilename( Dest, To, i );
+		if( !appCopyFile( Src, Dest ) )
+			appUnlink( Dest );
+	}
+	for( INT i=Num; ; i++ )
+	{
+		GetHubFilename( Dest, To, i );
+		if( appFSize(Dest)<=0 )
+			break;
+		appUnlink( Dest );
+	}
+	unguard;
+}
+
+//
 // Browse to a specified URL, relative to the current one.
 //
 UBOOL UGameEngine::Browse( FURL URL, char* Error256 )
@@ -416,22 +451,7 @@ UBOOL UGameEngine::Browse( FURL URL, char* Error256 )
 		appSprintf( Temp, "%s\\Save%i.usa?load", GSys->SavePath, appAtoi(Option) );
 		if( LoadMap(FURL(&LastURL,Temp,TRAVEL_Partial),NULL,Error256) )
 		{
-			// Copy the hub stack.
-			INT i;
-			for( i=0; i<GLevel->GetLevelInfo()->HubStackLevel; i++ )
-			{
-				char Src[256], Dest[256];
-				appSprintf( Src, "%s" PATH_SEPARATOR "Save%i%i.usa", PATH(GSys->SavePath), appAtoi(Option), i );
-				appSprintf( Dest, "%s" PATH_SEPARATOR "Game%i.usa", PATH(GSys->SavePath), i );
-				appCopyFile( Src, Dest );
-			}
-			while( 1 )
-			{
-				appSprintf( Temp, "%s" PATH_SEPARATOR "Game%i.usa", PATH(GSys->SavePath), i++ );
-				if( appFSize(Temp)<=0 )
-					break;
-				appUnlink( Temp );
-			}
+			CopyHubStack( appAtoi(Option), INDEX_NONE, GLevel->GetLevelInfo()->HubStackLevel );
 			LastURL = GLevel->URL;
 			return 1;
 		}
@@ -1317,22 +1337,7 @@ void UGameEngine::SaveGame( INT Position )
 	GLevel->CleanupDestroyed( 1 );
 	if( GObj.SavePackage( GLevel->GetParent(), GLevel, 0, Filename ) )
 	{
-		// Copy the hub stack.
-		INT i;
-		for( i=0; i<GLevel->GetLevelInfo()->HubStackLevel; i++ )
-		{
-			char Src[256], Dest[256];
-			appSprintf( Src, "%s" PATH_SEPARATOR "Game%i.usa", PATH(GSys->SavePath), i );
-			appSprintf( Dest, "%s" PATH_SEPARATOR "Save%i%i.usa", PATH(GSys->SavePath), Position, i );
-			appCopyFile( Src, Dest );
-		}
-		while( 1 )
-		{
-			appSprintf( Filename, "%s" PATH_SEPARATOR "Save%i%i.usa", PATH(GSys->SavePath), Position, i++ );
-			if( appFSize(Filename)<=0 )
-				break;
-			appUnlink( Filename );
-		}
+		CopyHubStack( INDEX_NONE, Position, GLevel->GetLevelInfo()->HubStackLevel );
 	}
 	for( INT i=0; i<GLevel->Num(); i++ )
 		if( Cast<AMover>(GLevel->Actors(i)) )
