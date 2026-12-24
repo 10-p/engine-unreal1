@@ -1599,7 +1599,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 						0,
 						SkyZone->Region.ZoneNumber,
 						Frame->Mirror,
-						Frame->NearClip,
+						FPlane(0,0,0,0), // the plane of a mirror lies in the world, not in the sky
 						Coords,
 						Toggle ? NULL : &Bounds
 					);
