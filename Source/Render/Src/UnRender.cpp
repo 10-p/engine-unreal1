@@ -1253,6 +1253,25 @@ void Traverse( FSceneNode* Frame, INT iNode )
 		Traverse( Frame, Node->iChild[1-IsFront] );	
 }
 
+//
+// The zone behind a portal. The builds of some maps left single nodes of a portal without one: nothing would be drawn
+// there, so it is taken from another node of the same portal.
+//
+static BYTE ZoneBehind( UModel* Model, const FBspNode& Node, INT IsFront )
+{
+	guardSlow(ZoneBehind);
+	BYTE Zone = Node.iZone[1-IsFront];
+	if( !Zone && Node.iZone[IsFront] )
+		for( INT i=0; i<Model->Nodes->Num() && !Zone; i++ )
+		{
+			const FBspNode& Other = Model->Nodes->Element(i);
+			if( Other.iSurf==Node.iSurf && Other.NumVertices && Other.iZone[IsFront]==Node.iZone[IsFront] && (FVector(Other.Plane)|FVector(Node.Plane))>0.0 )
+				Zone = Other.iZone[1-IsFront];
+		}
+	return Zone;
+	unguardSlow;
+}
+
 void URender::OccludeBsp( FSceneNode* Frame )
 {
 	UModel*				Model;
@@ -1653,7 +1672,7 @@ void URender::OccludeBsp( FSceneNode* Frame )
 				else if( (PolyFlags & PF_Portal) && (Viewport->Actor->RendMap!=REN_Zones || (PolyFlags&PF_NoOcclude) ) )
 				{
 					UBOOL RenderPortal = !(PolyFlags & PF_Invisible);
-					BYTE iOppositeZone = Node->iZone[1-IsFront] & ViewZoneMask;
+					BYTE iOppositeZone = ZoneBehind( Model, *Node, IsFront ) & ViewZoneMask;
 					if( iOppositeZone!=0 && (PolyFlags&PF_NoOcclude) )
 					{
 						AWarpZoneInfo* Warp = (AWarpZoneInfo*)Model->Nodes->Zones[iOppositeZone].ZoneActor;
