@@ -46,6 +46,7 @@ class ENGINE_API UModel : public UPrimitive
 
 	// UObject interface.
 	void Serialize( FArchive& Ar );
+	void PostLoad();
 	void Export( FOutputDevice& Out, const char* FileType, int Indent );
 
 	// UPrimitive interface.
@@ -70,6 +71,7 @@ class ENGINE_API UModel : public UPrimitive
 	FBox GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const;
 
 	// UModel interface.
+	void CheckLoaded();
 	void AllocDatabases( UBOOL AllocPolys );
 	void Modify();
 	void BuildBound();
