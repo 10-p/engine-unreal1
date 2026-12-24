@@ -415,7 +415,7 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option
-  opens or closes the first pad at once; pads hot-plug; sticks and triggers are read from the pad's state. The left
+  (`windrv.windowsclient usejoystick`, which `GET` and `SET` take for this client's) opens or closes the first pad at once; pads hot-plug; sticks and triggers are read from the pad's state. The left
   stick is the move stick: its dead zone (`DeadZoneXYZ`, 0.1) is radial, so every direction between the axes keeps
   both of its parts. Out of it, on any pad but the touch pad, a player with physics gets the direction at full length on
   the bindings, so it sets off at once as on a key, and, with `[NSDLDrv.NSDLClient] PadTiltSpeed` (on unless the ini says False), the tilt past the dead zone is that share of full speed (`GMoveStickPawn`, `GMoveStickSpeed`, read in `APawn::calcVelocity`). On a client of a server the server moves the player at its own speed and corrects the client. With the switch off, a tilt below `[NSDLDrv.NSDLClient] PadWalkTilt` (0.5 of the stick's travel; 0 never) walks, as the

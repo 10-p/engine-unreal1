@@ -1400,6 +1400,20 @@ static void ShowClasses( UClass* Class, FOutputDevice* Out, int Indent )
 			ShowClasses( *It, Out, Indent+2 );
 }
 
+//
+// The class that a GET or SET names. The menus name Windows' own viewport client for the joystick's setting: that is
+// the client of this build.
+//
+static UClass* FindSettingsClass( const char* Name )
+{
+	guard(FindSettingsClass);
+	UClass* Class = ::FindObject<UClass>( ANY_PACKAGE, Name );
+	if( !Class && appStricmp( Name, "WinDrv.WindowsClient" )==0 )
+		Class = ::FindObject<UClass>( ANY_PACKAGE, "ini:Engine.Engine.ViewportManager" );
+	return Class;
+	unguard;
+}
+
 UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 {
 	guard(FObjectManager::Exec);
@@ -1424,7 +1438,7 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 		UProperty* Property;
 		if
 		(	ParseToken( Str, ClassName, ARRAY_COUNT(ClassName), 1 )
-		&&	(Class=::FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
+		&&	(Class=FindSettingsClass( ClassName ))!=NULL )
 		{
 			if
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )
@@ -1448,7 +1462,7 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 		UProperty* Property;
 		if
 		(	ParseToken( Str, ClassName, ARRAY_COUNT(ClassName), 1 )
-		&&	(Class=::FindObject<UClass>( ANY_PACKAGE, ClassName))!=NULL )
+		&&	(Class=FindSettingsClass( ClassName ))!=NULL )
 		{
 			if
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )

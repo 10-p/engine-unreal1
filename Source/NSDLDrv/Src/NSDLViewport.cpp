@@ -1310,8 +1310,8 @@ UBOOL UNSDLViewport::TickInput()
 	if( InputTest )
 		InputTest->Tick( this );
 
-	// UseJoystick, every tick. The game's own joystick option (`set ini:Engine.Engine.ViewportManager UseJoystick
-	// ...`) sets it on this live client, so it takes effect at once: off closes the pad (keys released), back on
+	// UseJoystick, every tick. The game's own joystick option (`set windrv.windowsclient usejoystick ...`) sets it
+	// on this live client, so it takes effect at once: off closes the pad (keys released), back on
 	// opens the first one present (a pad connected while it was off has already sent its ADDED event).
 	{
 		const INT On = Client->UseJoystick ? 1 : 0;
