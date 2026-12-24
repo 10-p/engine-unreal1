@@ -1250,10 +1250,6 @@ UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 {
 	guard(appFindPackageFile);
 
-	// Only from this computer while the game runs.
-	if( GIsRunning && !GIsEditor && (In[0]=='/' || In[0]=='\\') && (In[1]=='/' || In[1]=='\\') )
-		return 0;
-
 	// Don't return it if it's a library.
 	if( strlen(In)>4 && stricmp( In + strlen(In) - (sizeof(DLLEXT)-1), DLLEXT )==0 )
 		return 0;
