@@ -187,7 +187,7 @@ void ULevel::PostLoad()
 		}
 	}
 	if( Bad )
-		debugf( NAME_Warning, "%s is damaged: %i path(s) that are not there were left out", GetFullName(), Bad );
+		debugf( NAME_DevPath, "%s: %i path number(s) without a path", GetFullName(), Bad );
 	unguard;
 }
 void ULevel::Export( FOutputDevice& Out, const char* FileType, int Indent )
