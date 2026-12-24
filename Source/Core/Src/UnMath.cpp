@@ -168,7 +168,7 @@ FBox::FBox( const FVector* Points, INT Count )
 FVector FVector::SafeNormal() const
 {
 	FLOAT SquareSum = X*X + Y*Y + Z*Z;
-	if( SquareSum < SMALL_NUMBER )
+	if( !(SquareSum >= SMALL_NUMBER) ) // Also of a vector that is no number, such as one that a script divided by zero.
 		return FVector( 0.0, 0.0, 0.0 );
 
 	FLOAT Size = appSqrt(SquareSum); 
