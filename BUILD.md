@@ -380,31 +380,18 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   [<pitch>]]` moves the local player. Allowed in a standalone game and for a listen host, refused elsewhere unless
   `[Engine.GameEngine] AllowNetCheats=True`; each use logs a `Cheat:` line. `[Engine.GameEngine]
   FpsLogSeconds=<s>` or `FPSLOG <s>` logs an `FPS:` line every `<s>` seconds.
-- **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
-  its file: its name and its value end at their first line break, and a section named over two lines is not written.
-  `[Core.System]`, which names the game's folders, comes from the ini file alone: `SET` never changes it, and nothing
-  writes it while the game runs.
-- **Files that scripts and packages name.** `EXEC` runs a file in the folder of the game only (a relative path that goes up
-  once at most), the package of a localized text is a name without a path, and no package is loaded from a network share
-  (`\\server\...`) while the game runs. A package that is damaged, or of version 68 or later, is refused with a message
-  that says which of the two it is.
-- **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
-  the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH` is
-  then not available. A server's level is never saved. Servers are not limited, nor is a client that has only met installed
-  packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
-  `<`, `>`, `|`, on any level.
-- **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
-  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
-- **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
-  is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
-  ignored (`DevNet` in the log).
+- **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache.
+  The folders of the game are edited in the ini file.
+- **Playing on a server.** `RELAUNCH` and saving the game are not available, and only http and https addresses open.
+- **New connections.** `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` is how many a server on UDP takes from one address in a
+  minute (0 or no key is 60, a negative value no limit).
+- **Map restart.** Players can start the map again once the match has ended.
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
   dedicated server. An Android app closes; on the web it is a fatal error, `Failed to launch process. Relaunch:
-  <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
-  takes `LOG=` and `INI=` only with the plain name of a `.log` or `.ini` file, which is one in the System folder, and
-  leaves out `EXEC=`, `INPUTTEST=` and `-ini:`; the log has a warning for each argument left out.
+  <arguments>`. The menus and the
+  console can run it, a key's binding cannot.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option
