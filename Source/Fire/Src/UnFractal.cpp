@@ -5006,9 +5006,8 @@ void UIceTexture::Destroy()
 {
 	guard(UWetTexture::Destroy);
 
-	// Free memory.
-	if( LocalSourceBitmap )
-		delete LocalSourceBitmap;
+	// LocalSourceBitmap is the texture's own first mip, which the base class frees.
+	LocalSourceBitmap = NULL;
 
 	UTexture::Destroy(); // must call base class' destroy.
 
