@@ -130,6 +130,9 @@ struct FMeshVertConnect
 	UMesh.
 -----------------------------------------------------------------------------*/
 
+// The most textures a mesh can have, and vertices a frame.
+enum {MAX_MESH_TEXTURES=16, MAX_FRAME_VERTS=65535};
+
 //
 // A mesh, completely describing a 3D object (creature, weapon, etc) and
 // its animation sequences.  Does not reference textures.
@@ -184,6 +187,12 @@ class ENGINE_API UMesh : public UPrimitive
 
 	// UMesh interface.
 	UMesh( int NumPolys, int NumVerts, int NumFrames );
+	void CheckLoaded();
+	INT GetFrameOffset( INT Frame ) const
+	{
+		// A sequence can go on after the last frame: it stays there.
+		return Clamp( Frame, 0, Max(AnimFrames,1)-1 ) * FrameVerts;
+	}
 	const FMeshAnimSeq* GetAnimSeq( FName SeqName ) const
 	{
 		guardSlow(UMesh::GetAnimSeq);

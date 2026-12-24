@@ -15,8 +15,8 @@
 UBOOL               HasSpecialCoords;
 FCoords             SpecialCoords;
 static FLOAT        UScale, VScale;
-static UTexture*    Textures[16];
-static FTextureInfo TextureInfo[16];
+static UTexture*    Textures[MAX_MESH_TEXTURES];
+static FTextureInfo TextureInfo[MAX_MESH_TEXTURES];
 static FTextureInfo EnvironmentInfo;
 static FVector      GUnlitColor;
 
@@ -484,6 +484,8 @@ void URender::DrawMesh
 		UTexture* EnvironmentMap = NULL;
 		guardSlow(Lock);
 		check(Mesh->Textures.Num()<=ARRAY_COUNT(TextureInfo));
+		for( INT i=Mesh->Textures.Num(); i<ARRAY_COUNT(Textures); i++ )
+			Textures[i] = NULL;	// A triangle can ask for one that the mesh does not have.
 		for( INT i=0; i<Mesh->Textures.Num(); i++ )
 		{
 			Textures[i] = Mesh->GetTexture( i, Owner );

@@ -388,6 +388,10 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   once at most), the package of a localized text is a name without a path, and no package is loaded from a network share
   (`\\server\...`) while the game runs. A package that is damaged, or of version 68 or later, is refused with a message
   that says which of the two it is.
+- **Numbers in packages.** The counts and indices of models, textures (fire and water too), meshes and sounds are checked
+  once, when they are loaded. A wrong one is replaced or left out, with one warning for the object (`<object> is damaged:
+  <n> wrong number(s) were replaced`). A count that the file cannot hold is an error, and so is script code that ends
+  inside an instruction.
 - **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
   the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH` is
   then not available. A server's level is never saved. Servers are not limited, nor is a client that has only met installed

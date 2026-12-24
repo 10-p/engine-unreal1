@@ -44,8 +44,87 @@ void UMesh::Serialize( FArchive& Ar )
 	Ar << AndFlags << OrFlags;
 	Ar << Scale << Origin << RotOrigin;
 	Ar << CurPoly << CurVertex;
+	if( Ar.IsLoading() )
+		CheckLoaded();
 
 	unguard;
+}
+
+//
+// The counts and indices of a mesh come from a file, and what draws it relies on them. What is wrong is left out or
+// replaced.
+//
+void UMesh::CheckLoaded()
+{
+	guard(UMesh::CheckLoaded);
+	INT i, Bad=0;
+	if( FrameVerts<0 || FrameVerts>MAX_FRAME_VERTS || AnimFrames<0 || (SQWORD)FrameVerts*AnimFrames>MAXINT/(INT)sizeof(FMeshVert) )
+	{
+		FrameVerts = Clamp<INT>( FrameVerts, 0, MAX_FRAME_VERTS );
+		AnimFrames = Clamp<INT>( AnimFrames, 0, 1 );
+		Bad++;
+	}
+	INT Missing = FrameVerts*Max(AnimFrames,1) - Verts.Num();
+	if( Missing>0 )
+	{
+		Verts.AddZeroed( Missing );
+		Bad++;
+	}
+	if( Textures.Num()>MAX_MESH_TEXTURES )
+	{
+		Textures.Remove( MAX_MESH_TEXTURES, Textures.Num()-MAX_MESH_TEXTURES );
+		Bad++;
+	}
+	for( i=0; i<AnimSeqs.Num(); i++ )
+		if( AnimSeqs(i).NumFrames<1 )
+		{
+			// Frames are divided by the length of the sequence.
+			AnimSeqs(i).NumFrames = 1;
+			Bad++;
+		}
+	for( i=0; i<Tris.Num(); i++ )
+	{
+		// A triangle keeps its place, which VertLinks refers to.
+		FMeshTri& Tri = Tris(i);
+		if( Tri.iVertex[0]>=FrameVerts || Tri.iVertex[1]>=FrameVerts || Tri.iVertex[2]>=FrameVerts )
+		{
+			Tri.iVertex[0] = Tri.iVertex[1] = Tri.iVertex[2] = 0;
+			Bad++;
+		}
+		if( Tri.TextureIndex<0 || Tri.TextureIndex>=MAX_MESH_TEXTURES )
+		{
+			Tri.TextureIndex = 0;
+			Bad++;
+		}
+	}
+	if( Tris.Num() && !FrameVerts )
+	{
+		Tris.Empty();
+		Bad++;
+	}
+	if( Connects.Num()<FrameVerts && Tris.Num() )
+	{
+		Connects.AddZeroed( FrameVerts-Connects.Num() );
+		Bad++;
+	}
+	for( i=0; i<VertLinks.Num(); i++ )
+		if( VertLinks(i)<0 || VertLinks(i)>=Tris.Num() )
+		{
+			VertLinks(i) = 0;
+			Bad++;
+		}
+	for( i=0; i<Connects.Num(); i++ )
+	{
+		FMeshVertConnect& Connect = Connects(i);
+		if( Connect.NumVertTriangles>0 && (!Tris.Num() || Connect.TriangleListOffset<0 || Connect.TriangleListOffset>VertLinks.Num()-Connect.NumVertTriangles) )
+		{
+			Connect.NumVertTriangles = 0;
+			Bad++;
+		}
+	}
+	if( Bad )
+		debugf( NAME_Warning, "%s is damaged: %i wrong number(s) were replaced", GetFullName(), Bad );
+	unguardobj;
 }
 IMPLEMENT_CLASS(UMesh);
 
@@ -64,12 +143,12 @@ FBox UMesh::GetRenderBoundingBox( const AActor* Owner, UBOOL Exact ) const
 	// Get frame indices.
 	INT iFrame1 = 0, iFrame2 = 0;
 	const FMeshAnimSeq *Seq = GetAnimSeq( Owner->AnimSequence );
-	if( Seq && Owner->AnimFrame>=0.0 )
+	if( Seq && Owner->AnimFrame>=0.0 && BoundingBoxes.Num() )
 	{
 		// Animating, so use bound enclosing two frames' bounds.
 		INT iFrame = appFloor((Owner->AnimFrame+1.0) * Seq->NumFrames);
-		iFrame1    = Seq->StartFrame + ((iFrame + 0) % Seq->NumFrames);
-		iFrame2    = Seq->StartFrame + ((iFrame + 1) % Seq->NumFrames);
+		iFrame1    = Clamp( Seq->StartFrame + ((iFrame + 0) % Seq->NumFrames), 0, BoundingBoxes.Num()-1 );
+		iFrame2    = Clamp( Seq->StartFrame + ((iFrame + 1) % Seq->NumFrames), 0, BoundingBoxes.Num()-1 );
 		Bound      = BoundingBoxes(iFrame1) + BoundingBoxes(iFrame2);
 	}
 	else
@@ -187,8 +266,8 @@ void UMesh::GetFrame
 			FLOAT Frame   = ::Max(Owner->AnimFrame,0.f) * Seq->NumFrames;
 			INT iFrame    = appFloor(Frame);
 			Alpha         = Frame - iFrame;
-			iFrameOffset1 = (Seq->StartFrame + ((iFrame + 0) % Seq->NumFrames)) * FrameVerts;
-			iFrameOffset2 = (Seq->StartFrame + ((iFrame + 1) % Seq->NumFrames)) * FrameVerts;
+			iFrameOffset1 = GetFrameOffset( Seq->StartFrame + ((iFrame + 0) % Seq->NumFrames) );
+			iFrameOffset2 = GetFrameOffset( Seq->StartFrame + ((iFrame + 1) % Seq->NumFrames) );
 		}
 
 		// Interpolate two frames.
@@ -207,7 +286,7 @@ void UMesh::GetFrame
 	{
 		// Compute tweening numbers.
 		FLOAT StartFrame = Seq ? (-1.0 / Seq->NumFrames) : 0.0;
-		INT iFrameOffset = Seq ? Seq->StartFrame * FrameVerts : 0;
+		INT iFrameOffset = Seq ? GetFrameOffset( Seq->StartFrame ) : 0;
 		FLOAT Alpha = 1.0 - Owner->AnimFrame / CachedFrame;
 		if( CachedSeq!=Owner->AnimSequence || Alpha<0.0 || Alpha>1.0)
 		{
