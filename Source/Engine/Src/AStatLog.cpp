@@ -73,16 +73,16 @@ static FString FinishChecksum( FMD5Context* Context )
 }
 
 //
-// Where a log goes. The scripts of a server name the file as well, so only the last part of the name counts.
+// Where a log goes: where the script says, which writes its paths as on Windows.
 //
 static FString GetLogPath( const FString& Name )
 {
 	guard(GetLogPath);
-	INT Start = 0;
-	for( INT i=0; i<Name.Len(); i++ )
-		if( (*Name)[i]=='/' || (*Name)[i]=='\\' || (*Name)[i]==':' )
-			Start = i+1;
-	return FString(TEXT("..") PATH_SEPARATOR TEXT("Logs") PATH_SEPARATOR) + Name.Mid( Start );
+	FString Path = Name;
+	for( TCHAR* c=const_cast<TCHAR*>(*Path); *c; c++ )
+		if( *c=='\\' )
+			*c = PATH_SEPARATOR[0];
+	return Path;
 	unguard;
 }
 

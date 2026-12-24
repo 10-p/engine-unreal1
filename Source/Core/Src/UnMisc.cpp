@@ -1480,8 +1480,9 @@ CORE_API const TCHAR* Localize( const TCHAR* Section, const TCHAR* Key, const TC
 		appStrcpy( Result, Key );
 		return Result;
 	}
-	// The package is a name, not a path.
-	Package = appFileNameOnly( Package );
+	// To script of a server the package is a name, not a path.
+	if( appServerScript() )
+		Package = appFileNameOnly( Package );
 	const TCHAR* Stem = Package;
 	UBOOL LookedOutside = 0;
 	LangExt = LangExt ? LangExt : UObject::GetLanguage();
@@ -1558,22 +1559,13 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// The settings that name folders to write and clean, the logs' included: they come from the ini file. SET never
-// changes them (a key binding that a server's script has saved may hold the command).
-//
-CORE_API UBOOL appIsProtectedSection( const TCHAR* Section )
-{
-	return appStricmp( Section, TEXT("Core.System") )==0 || appStricmp( Section, TEXT("Engine.StatLog") )==0;
-}
-
-//
-// Whether nothing writes a section now: the game's folders while it runs, those of the stat logs while script of a
-// server may.
+// Whether nothing changes a section now: those that name folders to write and clean, the logs' included, while a server's
+// script may be behind it (appServerCommand).
 //
 CORE_API UBOOL appIsLockedSection( const TCHAR* Section )
 {
-	return !GIsEditor && (GIsRunning || appServerScript()) && appIsProtectedSection( Section )
-		&& (appServerScript() || appStricmp( Section, TEXT("Core.System") )==0);
+	return appServerCommand()
+		&& (appStricmp( Section, TEXT("Core.System") )==0 || appStricmp( Section, TEXT("Engine.StatLog") )==0);
 }
 
 //
@@ -1588,11 +1580,14 @@ CORE_API const TCHAR* appFileNameOnly( const TCHAR* Path )
 }
 
 //
-// The ini file for the name of a class's config or of an object: always one in the System folder.
+// The ini file for the name of a class's config or of an object. While script of a server may run it is one in the System
+// folder; a server, a local game and what the player installed place theirs where they say.
 //
 CORE_API FString appConfigFileName( const TCHAR* Name )
 {
 	guard(appConfigFileName);
+	if( !appServerScript() )
+		return Name;
 	FString File = appFileNameOnly( Name );
 	if( File.InStr(TEXT("."))!=INDEX_NONE && File.Right(4)!=TEXT(".ini") )
 		File += TEXT(".ini");

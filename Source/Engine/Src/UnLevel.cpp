@@ -390,8 +390,9 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		FURL URL;
 		if( ParseToken( Cmd, URL.Map, 0 ) )
 		{
-			// In the System folder, under the name alone.
-			URL.Map = FString( appFileNameOnly(*URL.Map) );
+			// For a server's script in the System folder, under the name alone.
+			if( appServerCommand() )
+				URL.Map = FString( appFileNameOnly(*URL.Map) );
 			if( URL.Map.Right(4)!=TEXT(".dem") )
 				URL.Map += TEXT(".dem");
 			debugf( TEXT("Attempting to record demo %s"), *URL.Map );
@@ -420,7 +421,7 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		FURL URL;
 		if( ParseToken( Cmd, URL.Map, 0 ) )
 		{
-			if( !appIsGamePath( *URL.Map ) )
+			if( appServerCommand() && !appIsGamePath( *URL.Map ) )
 			{
 				Ar.Logf( TEXT("%s is outside of the game's folders"), *URL.Map );
 				return 1;

@@ -401,13 +401,14 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   into the binary (`batchexport`). Files that `#exec` lines name are found with backslashes and in any case, on Linux too.
 - **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
   its file: its name and its value end at their first line break, and a section named over two lines is not written.
-  `[Core.System]`, which names the game's folders, and `[Engine.StatLog]`, which names those of the stat logs, come from
-  the ini file alone (`appIsProtectedSection`): `SET` never changes them, nothing writes the first while the game runs,
-  and nothing the second while script of a server may be running.
-- **Files that scripts and packages name.** `EXEC` runs a file in the folder of the game only (a relative path that goes up
-  once at most), the package of a localized text is a name without a path, an object's config is a file in the System
-  folder, and no package is loaded from a network share (`\\server\...`) while the game runs. A package whose header or
-  tables do not fit the file is refused with a message.
+- **Files and folders that commands and scripts name.** A server, a local game and what the player installed name them as they
+  like. What a server's script may be behind is held to rules (`appServerCommand()`: `appServerScript()`, below, or the
+  command of a key or an alias, which such script may have saved): `SET` and `SaveConfig` leave `[Core.System]` and
+  `[Engine.StatLog]`, the folders of the game and of its stat logs, alone, `EXEC` runs and `DEMOPLAY` plays a file in the
+  folder of the game only (a relative path that goes up once at most), `DEMOREC` records into the System folder, an object's
+  config is a file there, and the package of a localized text is a name without a path. On any level no package is loaded
+  from a network share (`\\server\...`) while the game runs: a server names packages before its level is there. A package
+  whose header or tables do not fit the file is refused with a message.
 - **Numbers in packages.** The counts and indices of models, textures (fire and water too), meshes and sounds are checked
   once, when they are loaded or first used. A wrong one is replaced or left out, with a warning that names the object.
   Script code that ends inside an instruction is an error.
