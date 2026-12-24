@@ -101,6 +101,15 @@ class DLL_EXPORT UTcpNetDriver : public UNetDriver
 	INT					MaxConnPerIPPerMinute;
 	TArray<FRecentAddr>	RecentAddrs;
 
+	// The addresses of clients whose connection has ended. What is still on its way from them opens no new one.
+	enum {CLOSED_ADDR_SECONDS=5};
+	struct FClosedAddr
+	{
+		sockaddr_in	Addr;
+		DOUBLE		EndTime;
+	};
+	TArray<FClosedAddr>	ClosedAddrs;
+
 	// Constructor.
 	static void InternalClassInitializer( UClass* Class );
 
@@ -118,6 +127,7 @@ class DLL_EXPORT UTcpNetDriver : public UNetDriver
 	// UTcpNetDriver interface.
 	UTcpipConnection* GetServerConnection() {return (UTcpipConnection*)ServerConnection;}
 	UBOOL AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened );
+	UBOOL JustClosed( sockaddr_in& FromAddr );
 };
 IMPLEMENT_CLASS(UTcpNetDriver);
 
@@ -188,6 +198,12 @@ class DLL_EXPORT UTcpipConnection : public UNetConnection
 		{
 			Channels[0]->Close();
 			FlushNet();
+		}
+		if( !OpenedLocally )
+		{
+			UTcpNetDriver::FClosedAddr& Closed = GetDriver()->ClosedAddrs( GetDriver()->ClosedAddrs.Add() );
+			Closed.Addr    = RemoteAddr;
+			Closed.EndTime = Driver->Time;
 		}
 		Super::Destroy();
 		unguard;
@@ -626,6 +642,24 @@ UBOOL UTcpNetDriver::AcceptAddr( sockaddr_in& FromAddr, UBOOL Opened )
 	return 0;
 	unguard;
 }
+
+//
+// Whether a client at this address had a connection until a moment ago.
+//
+UBOOL UTcpNetDriver::JustClosed( sockaddr_in& FromAddr )
+{
+	guard(UTcpNetDriver::JustClosed);
+	UBOOL Result = 0;
+	for( INT i=ClosedAddrs.Num()-1; i>=0; i-- )
+	{
+		if( Time-ClosedAddrs(i).EndTime>=CLOSED_ADDR_SECONDS )
+			ClosedAddrs.Remove( i );
+		else if( IpMatches( ClosedAddrs(i).Addr, FromAddr ) )
+			Result = 1;
+	}
+	return Result;
+	unguard;
+}
 void UTcpNetDriver::InternalClassInitializer( UClass* Class )
 {
 	guard(UTcpNetDriver::InternalClassInitializer);
@@ -681,7 +715,7 @@ void UTcpNetDriver::Tick()
 		if( Connection==NULL )
 		{
 			// Notify the server that the connection was created.
-			if( !AcceptAddr(FromAddr,0) || Notify->NotifyAcceptingConnection()!=ACCEPTC_Accept )
+			if( JustClosed(FromAddr) || !AcceptAddr(FromAddr,0) || Notify->NotifyAcceptingConnection()!=ACCEPTC_Accept )
 				continue;
 			AcceptAddr( FromAddr, 1 );
 

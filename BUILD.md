@@ -398,7 +398,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
   `<`, `>`, `|`, on any level.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
-  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
+  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit). The last
+  packets of a client whose connection has ended open no new one for 5 seconds.
 - **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
   is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
   ignored (`DevNet` in the log).
