@@ -259,6 +259,7 @@ void UPendingLevel::NotifyReceivedFile( UNetConnection* Connection, INT PackageI
 		// If transfer failed, so propagate error.
 		if( !Error256[0] )
 			appSprintf( Error256, LocalizeError("DownloadFailed"), Info.Parent->GetName(), Error );
+		Engine->SetProgress( "Unable To Enter This Server", Error256, 10.0 );
 	}
 	else
 	{

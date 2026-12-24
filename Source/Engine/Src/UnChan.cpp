@@ -1385,8 +1385,8 @@ FFileChannel::~FFileChannel()
 	if( OpenedLocally && Filename[0] && Error[0] )
 		appUnlink( Filename );
 
-	// Notify that the receive is complete.
-	if( OpenedLocally && *Error && State!=UCHAN_Closing )
+	// Notify that the receive failed, unless it did because the connection ended.
+	if( OpenedLocally && *Error && Connection->State!=USOCK_Closed )
 		Connection->Driver->Notify->NotifyReceivedFile( Connection, PackageIndex, Error );
 
 	unguard;
