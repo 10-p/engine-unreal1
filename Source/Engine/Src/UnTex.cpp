@@ -275,6 +275,8 @@ void UTexture::Serialize( FArchive& Ar )
 		for( INT i=0; i<Mips.Num(); i++ )
 			Mips(i).DataArray.Empty();
 	Ar << Mips;
+	if( Ar.IsLoading() )
+		CheckLoaded();
 	if( (Ar.IsSaving() || Ar.IsLoading()) && (TextureFlags & TF_Parametric) )
 		for( INT i=0; i<Mips.Num(); i++ )
 			Mips(i).DataArray.AddZeroed( Mips(i).USize * Mips(i).VSize );
@@ -313,6 +315,59 @@ void UTexture::Serialize( FArchive& Ar )
 	}
 #endif
 	unguard;
+}
+
+//
+// The sizes and the pixels of a texture come from a file, and what draws it relies on them.
+//
+void UTexture::CheckLoaded()
+{
+	guard(UTexture::CheckLoaded);
+	INT Bad=0;
+	if( !Mips.Num() )
+	{
+		new(Mips)FMipmap( 0, 0 );
+		Mips(0).DataArray(0) = 0;
+		Bad++;
+	}
+	if( Mips.Num()>MAX_MIPS )
+	{
+		Mips.Remove( MAX_MIPS, Mips.Num()-MAX_MIPS );
+		Bad++;
+	}
+	for( INT i=0; i<Mips.Num(); i++ )
+	{
+		FMipmap& Mip = Mips(i);
+		if( Mip.USize<1 || Mip.USize>(1<<MAX_MIP_BITS) || Mip.VSize<1 || Mip.VSize>(1<<MAX_MIP_BITS) )
+		{
+			Mip.USize = Mip.VSize = 1;
+			Bad++;
+		}
+		if( Mip.UBits!=FLogTwo(Mip.USize) || Mip.VBits!=FLogTwo(Mip.VSize) )
+		{
+			// The software renderer finds pixels by the bits.
+			Mip.UBits = FLogTwo(Mip.USize);
+			Mip.VBits = FLogTwo(Mip.VSize);
+			Bad++;
+		}
+		INT Missing = (1<<(Mip.UBits+Mip.VBits)) - Mip.DataArray.Num();
+		if( Missing>0 && !(TextureFlags & TF_Parametric) )
+		{
+			Mip.DataArray.AddZeroed( Missing );
+			Bad++;
+		}
+	}
+	if( USize!=Mips(0).USize || VSize!=Mips(0).VSize || UBits!=Mips(0).UBits || VBits!=Mips(0).VBits )
+	{
+		USize = Mips(0).USize;
+		VSize = Mips(0).VSize;
+		UBits = Mips(0).UBits;
+		VBits = Mips(0).VBits;
+		Bad++;
+	}
+	if( Bad )
+		debugf( NAME_Warning, "%s is damaged: %i wrong size(s) were replaced, it has %ix%i pixels now", GetFullName(), Bad, USize, VSize );
+	unguardobj;
 }
 void UTexture::Export( FOutputDevice& Out, const char* FileType, int Indent )
 {
@@ -733,6 +788,12 @@ void UPalette::Serialize( FArchive& Ar )
 	guard(UPalette::Serialize);
 	UObject::Serialize( Ar );
 	Ar << Colors;
+	if( Ar.IsLoading() && Colors.Num()<NUM_PAL_COLORS )
+	{
+		// A pixel can have any of them.
+		debugf( NAME_Warning, "%s has %i colors", GetFullName(), Colors.Num() );
+		Colors.AddZeroed( NUM_PAL_COLORS-Colors.Num() );
+	}
 	unguard;
 }
 IMPLEMENT_CLASS(UPalette);

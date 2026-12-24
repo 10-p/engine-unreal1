@@ -3965,6 +3965,25 @@ void UFractalTexture::PostLoad()
 	
 }
 
+
+//
+// A place is a byte in each direction, and rows are found by shifting.
+//
+void UFractalTexture::CheckLoaded()
+{
+	guard(UFractalTexture::CheckLoaded);
+	UTexture::CheckLoaded();
+	if( UBits>8 || VBits>8 || USize!=(1<<UBits) || VSize!=(1<<VBits) )
+	{
+		debugf( NAME_Warning, "%s is damaged: %ix%i pixels", GetFullName(), USize, VSize );
+		UBits = VBits = 6;
+		USize = VSize = 1<<UBits;
+		Mips.Empty();
+		new(Mips)FMipmap( UBits, VBits );
+	}
+	unguardobj;
+}
+
 IMPLEMENT_CLASS(UFractalTexture);
 
 
@@ -4121,6 +4140,13 @@ void UFireTexture::PostLoad()
 		//Sparks.Debug(); 
 	}
 
+	// The places come from a file.
+	for( INT i=0; i<Sparks.Num(); i++ )
+	{
+		Sparks(i).X &= UMask;
+		Sparks(i).Y &= VMask;
+	}
+
 	unguard;
 }
 
@@ -4236,6 +4262,12 @@ void UFireTexture::Serialize( FArchive& Ar )
 
 	Super::Serialize( Ar );
 	Ar << Sparks;
+	if( Ar.IsLoading() )
+	{
+		// The counts come from a file.
+		SparksLimit    = Clamp<INT>( SparksLimit, MINSPARKSLIMIT, MAXSPARKSLIMIT );
+		ActiveSparkNum = Clamp<INT>( ActiveSparkNum, 0, Sparks.Num() );
+	}
 
 	// Expand the compacted array again. Sparks.Num() should always be equal to SparksLimit !
 	if (Sparks.Num() < SparksLimit)
@@ -4313,6 +4345,14 @@ void UWaterTexture::PostLoad()
 		for( INT  i=0; i< USize * VSize / 2; i++ )
 			SourceFields[i] = 128;
 	};
+
+	// The number of drops and their places come from a file. The water has half the size of the picture.
+	NumDrops = Clamp<INT>( NumDrops, 0, MaxDrops );
+	for( INT i=0; i<MaxDrops; i++ )
+	{
+		Drops[i].X &= UMask >> 1;
+		Drops[i].Y &= VMask >> 1;
+	}
 
 	unguard;
 }

@@ -292,6 +292,7 @@ class ENGINE_API UTexture : public UBitmap
 	virtual void Init( INT InUSize, INT InVSize );
 	virtual void Tick( FLOAT DeltaSeconds );
 	virtual void ConstantTimeTick();
+	virtual void CheckLoaded();
 	virtual void MousePosition( DWORD Buttons, FLOAT X, FLOAT Y ) {}
 	virtual void Click( DWORD Buttons, FLOAT X, FLOAT Y ) {}
 
@@ -334,6 +335,7 @@ inline int GColorBytes( ETextureFormat F )
 // Information about a locked texture. Used for ease of rendering.
 //
 enum {MAX_MIPS=12};
+enum {MAX_MIP_BITS=13};				// The bits of the largest side a file can ask for.
 struct FTextureInfo
 {
 	QWORD				CacheID;		// Unique cache ID.
