@@ -399,12 +399,34 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   (`--check` verifies each).
 - **ucc.** `ucc help` lists the commandlets the game's `.int` files name; `ucc <name>` runs one of those or any linked
   into the binary (`batchexport`). Files that `#exec` lines name are found with backslashes and in any case, on Linux too.
-- **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache.
+- **Config.** `SaveConfig` writes the file at once; `FLUSHCONFIG` writes the whole config cache. A setting is one line of
+  its file: its name and its value end at their first line break, and a section named over two lines is not written.
+  `[Core.System]`, which names the game's folders, and `[Engine.StatLog]`, which names those of the stat logs, come from
+  the ini file alone (`appIsProtectedSection`): `SET` never changes them, nothing writes the first while the game runs,
+  and nothing the second while script of a server may be running.
+- **Files that scripts and packages name.** `EXEC` runs a file in the folder of the game only (a relative path that goes up
+  once at most), the package of a localized text is a name without a path, an object's config is a file in the System
+  folder, and no package is loaded from a network share (`\\server\...`) while the game runs. A package whose header or
+  tables do not fit the file is refused with a message.
+- **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
+  the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH`,
+  commandlets started by script (`Commandlet.Main`) and the log files of `StatLogFile` and `TimeDemo` are then not
+  available. A server's level is never saved. Servers are not limited, nor is a client that has only met installed
+  packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
+  `<`, `>`, `|`, on any level.
+- **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
+  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
+- **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
+  is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
+  ignored (`DevNet` in the log).
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
   dedicated server. An Android app closes; on the web it is a fatal error, `Failed to launch process. Relaunch:
-  <arguments>`.
+  <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
+  takes `LOG=`, `INI=` and `USERINI=` only with the plain name of a `.log` or `.ini` file, which is one in the System
+  folder, and leaves out the other options that name files or settings (`EXEC=`, `INPUTTEST=`, `-ini:` and others); the log
+  has a warning for each argument left out.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option

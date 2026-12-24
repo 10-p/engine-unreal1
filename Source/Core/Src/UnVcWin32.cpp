@@ -173,6 +173,11 @@ UBOOL USystem::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 	else if( ParseCommand( &Cmd, TEXT("RELAUNCH") ) )
 	{
+		if( appServerScript() || GInputCommands>0 )
+		{
+			Ar.Logf( TEXT("%s"), TEXT("RELAUNCH is not available while playing on a server, after one has sent a package, or from a key.") );
+			return 1;
+		}
 		const FString Parms = appRelaunchParms( Cmd );
 		Cmd = *Parms;
 		debugf( TEXT("Relaunch: %s"), Cmd );
@@ -470,6 +475,14 @@ void appLaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error )
 {
 	guard(appLaunchURL);
 	debugf( NAME_Log, TEXT("LaunchURL %s %s"), URL, Parms?Parms:TEXT("") );
+
+	// A web address only: anything else names a program or a file.
+	if( !appIsBrowserURL( URL ) )
+	{
+		if( Error )
+			*Error = LocalizeError("UrlFailed");
+		return;
+	}
 	INT Code = (INT)TCHAR_CALL_OS(ShellExecuteW(NULL,TEXT("open"),URL,Parms?Parms:TEXT(""),TEXT(""),SW_SHOWNORMAL),ShellExecuteA(NULL,"open",TCHAR_TO_ANSI(URL),Parms?TCHAR_TO_ANSI(Parms):"","",SW_SHOWNORMAL));
 	if( Error )
 		*Error = Code<=32 ? LocalizeError("UrlFailed") : TEXT("");

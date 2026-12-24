@@ -89,6 +89,8 @@ void FOutputDevice::Logf( const TCHAR* Fmt, ... )
 void FArray::Realloc( INT ElementSize )
 {
 	guard(FArray::Realloc);
+	if( ArrayMax<0 || (SQWORD)ArrayMax*ElementSize>MAXINT )
+		appErrorf( TEXT("Array too large: %i*%i"), ArrayMax, ElementSize );
 	INT TotalSize = ArrayMax * ElementSize;
 	Data = appRealloc( Data, TotalSize, TEXT("FArray") );
 	unguardf(( TEXT("%i*%i"), ArrayMax, ElementSize ));
@@ -1189,9 +1191,10 @@ CORE_API UBOOL ParseToken( const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL U
 			if( c=='\\' && UseEscape )
 			{
 				// Get escape.
-				c = *Str++;
+				c = *Str;
 				if( !c )
 					break;
+				Str++;
 			}
 			if( (Len+1)<MaxLen )
 				Result[Len++] = c;
@@ -1555,18 +1558,22 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// The folders of the game come from the ini file alone: these settings stay as they are while the game runs.
+// The settings that name folders to write and clean and programs to start: they come from the ini file. SET never
+// changes them (a key binding that a server's script has saved may hold the command).
 //
-CORE_API UBOOL appIsProtectedSetting( const TCHAR* Section, const TCHAR* Key )
+CORE_API UBOOL appIsProtectedSection( const TCHAR* Section )
 {
-	return
-		GIsRunning
-	&&	!GIsEditor
-	&&	appStricmp( Section, TEXT("Core.System") )==0
-	&&	(	appStrnicmp( Key, TEXT("SavePath"),  8 )==0
-		||	appStrnicmp( Key, TEXT("CachePath"), 9 )==0
-		||	appStrnicmp( Key, TEXT("CacheExt"),  8 )==0
-		||	appStrnicmp( Key, TEXT("Paths"),     5 )==0 );
+	return appStricmp( Section, TEXT("Core.System") )==0 || appStricmp( Section, TEXT("Engine.StatLog") )==0;
+}
+
+//
+// Whether nothing writes a section now: the game's folders while it runs, those of the stat logs while script of a
+// server may.
+//
+CORE_API UBOOL appIsLockedSection( const TCHAR* Section )
+{
+	return !GIsEditor && (GIsRunning || appServerScript()) && appIsProtectedSection( Section )
+		&& (appServerScript() || appStricmp( Section, TEXT("Core.System") )==0);
 }
 
 //
@@ -1647,8 +1654,8 @@ CORE_API FString appRelaunchParms( const TCHAR* Parms )
 				Text += Char;
 		}
 
-		static const TCHAR* Options[] = { TEXT("LOG="),  TEXT("INI="),  TEXT("USERINI="), TEXT("ABSLOG="), TEXT("READINI="), TEXT("EXEC="), TEXT("CDPATH="), TEXT("INPUTTEST=") };
-		static const TCHAR* Exts   [] = { TEXT(".log"), TEXT(".ini"), TEXT(".ini"),     NULL,            NULL,             NULL,          NULL,            NULL               };
+		static const TCHAR* Options[] = { TEXT("LOG="),  TEXT("INI="),  TEXT("INI:"), TEXT("USERINI="), TEXT("ABSLOG="), TEXT("READINI="), TEXT("EXEC="), TEXT("CDPATH="), TEXT("INPUTTEST=") };
+		static const TCHAR* Exts   [] = { TEXT(".log"), TEXT(".ini"), NULL,         TEXT(".ini"),     NULL,            NULL,             NULL,          NULL,            NULL               };
 		UBOOL Allowed = Part.Len()!=0;
 		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
 		{
@@ -1844,25 +1851,25 @@ static UBOOL appFindFileNoCase( const TCHAR* Dir, const TCHAR* In, const TCHAR* 
 {
 	guard(appFindFileNoCase);
 	TCHAR Spec[256];
-	appStrcpy( Spec, Dir );
-	appStrcat( Spec, TEXT("*") );
+	appStrncpy( Spec, Dir, 256 );
+	appStrncat( Spec, TEXT("*"), 256 );
 	if( Ext )
-		appStrcat( Spec, Ext );
+		appStrncat( Spec, Ext, 256 );
 	TArray<FString> Files = GFileManager->FindFiles( Spec, 1, 0 );
 
 	TCHAR InExt[256];
 	*InExt = 0;
 	if( Ext )
 	{
-		appStrcpy( InExt, In );
-		appStrcat( InExt, Ext );
+		appStrncpy( InExt, In, 256 );
+		appStrncat( InExt, Ext, 256 );
 	}
 	for( INT i=0; Files.IsValidIndex(i); i++ )
 	{
 		if( appStricmp( *(Files(i)), In )==0 || (Ext && appStricmp( *(Files(i)), InExt )==0) )
 		{
-			appStrcpy( Out, Dir );
-			appStrcat( Out, *(Files(i)) );
+			appStrncpy( Out, Dir, 256 );
+			appStrncat( Out, *(Files(i)), 256 );
 			if( GFileManager->FileSize( Out ) >= 0 )
 			{
 				debugf( TEXT("Case-insensitive search: %s -> %s"), In, Out );
@@ -2001,12 +2008,12 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out, INT Ex
 			*Temp = 0;
 			if( DoCd )
 			{
-				appStrcat( Temp, GCdPath );
-				appStrcat( Temp, TEXT("System") PATH_SEPARATOR );
+				appStrncat( Temp, GCdPath, 256 );
+				appStrncat( Temp, TEXT("System") PATH_SEPARATOR, 256 );
 			}
 			if( i<GSys->Paths.Num() )
 			{
-				appStrcat( Temp, *GSys->Paths(i) );
+				appStrncat( Temp, *GSys->Paths(i), 256 );
 				TCHAR* Ext2 = appStrstr(Temp,TEXT("*"));
 				if( Ext2 )
 					*Ext2++ = 0;
@@ -2014,8 +2021,8 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out, INT Ex
 			}
 			else
 			{
-				appStrcat( Temp, *GSys->CachePath );
-				appStrcat( Temp, PATH_SEPARATOR );
+				appStrncat( Temp, *GSys->CachePath, 256 );
+				appStrncat( Temp, PATH_SEPARATOR, 256 );
 				Ext = *GSys->CacheExt;
 			}
 			if( appStrlen(Temp)+appStrlen(In)+(Ext ? appStrlen(Ext) : 0)>=ARRAY_COUNT(Temp) )

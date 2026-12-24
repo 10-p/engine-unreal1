@@ -465,6 +465,7 @@ class ENGINE_API UPolys : public UObject
 			Ar << DbNum << DbMax;
 			if( Ar.IsLoading() )
 			{
+				DbNum = Ar.ValidCount( DbNum );
 				Element.Empty( DbNum );
 				Element.AddZeroed( DbNum );
 			}

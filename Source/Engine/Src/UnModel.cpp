@@ -181,11 +181,13 @@ class ENGINE_API UBspNodes : public UObject
 		{
 			INT DbNum=Element.Num(), DbMax=DbNum;
 			Ar << DbNum << DbMax;
+			DbNum = Ar.ValidCount( DbNum );
 			Element.Empty( DbNum );
 			Element.AddZeroed( DbNum );
 			for( INT i=0; i<Element.Num(); i++ )
 				Ar << Element(i);
 			Ar << AR_INDEX(_NumZones);
+			_NumZones = Ar.ValidCount( _NumZones, FBspNode::MAX_ZONES );
 			for( INT i=0; i<_NumZones; i++ )
 				Ar << _Zones[i];
 		}
@@ -206,6 +208,7 @@ class ENGINE_API UBspSurfs : public UObject
 		{
 			INT DbNum=0, DbMax=0;
 			Ar << DbNum << DbMax;
+			DbNum = Ar.ValidCount( DbNum );
 			Element.Empty( DbNum );
 			Element.AddZeroed( DbNum );
 			for( INT i=0; i<Element.Num(); i++ )
@@ -228,6 +231,7 @@ class ENGINE_API UVectors : public UObject
 		{
 			INT DbNum=Element.Num(), DbMax=DbNum;
 			Ar << DbNum << DbMax;
+			DbNum = Ar.ValidCount( DbNum );
 			Element.Empty( DbNum );
 			Element.Add( DbNum );
 			for( INT i=0; i<Element.Num(); i++ )
@@ -252,6 +256,7 @@ class ENGINE_API UVerts : public UObject
 			Element.CountBytes( Ar );
 			INT DbNum=Element.Num(), DbMax=DbNum;
 			Ar << DbNum << DbMax;
+			DbNum = Ar.ValidCount( DbNum );
 			Element.Empty( DbNum );
 			Element.Add( DbNum );
 			for( INT i=0; i<Element.Num(); i++ )

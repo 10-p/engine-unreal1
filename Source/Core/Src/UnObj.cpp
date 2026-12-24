@@ -573,8 +573,8 @@ void UObject::ExportProperties
 			for( INT j=0; j<It->ArrayDim; j++ )
 			{
 				// Export single element.
-				TCHAR Value[4096];
-				if( It->ExportText( j, Value, Object, (DiffClass && DiffClass->IsChildOf(It.GetStruct())) ? Diff : NULL, PPF_Delimited ) )
+				FString Value;
+				if( It->ExportTextString( j, Value, Object, (DiffClass && DiffClass->IsChildOf(It.GetStruct())) ? Diff : NULL, PPF_Delimited ) )
 				{
 					if
 					(	(It->IsA(UObjectProperty::StaticClass()))
@@ -589,9 +589,9 @@ void UObject::ExportProperties
 						}
 					}
 					if( It->ArrayDim == 1 )
-						Out.Logf( TEXT("%s %s=%s\r\n"), appSpc(Indent), It->GetName(), Value );
+						Out.Logf( TEXT("%s %s=%s\r\n"), appSpc(Indent), It->GetName(), *Value );
 					else
-						Out.Logf( TEXT("%s %s(%i)=%s\r\n"), appSpc(Indent), It->GetName(), j, Value );
+						Out.Logf( TEXT("%s %s(%i)=%s\r\n"), appSpc(Indent), It->GetName(), j, *Value );
 				}
 			}
 		}
@@ -869,12 +869,13 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 	{
 		if( (It->PropertyFlags & Flags)==Flags )
 		{
-			TCHAR TempKey[256], Value[1024]=TEXT("");
+			TCHAR TempKey[256];
+			FString Value;
 			const TCHAR*    Key     = It->GetName();
 			const TCHAR*    Section = PerObject ? GetName() : (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass()->GetPathName() : GetClass()->GetPathName();
 			UArrayProperty* Array   = Cast<UArrayProperty>( *It );
 			UMapProperty*   Map     = Cast<UMapProperty>( *It );
-			if( appIsProtectedSetting( Section, Key ) )
+			if( appIsLockedSection( Section ) )
 				continue;
 			if( Array )
 			{
@@ -885,10 +886,10 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 				INT     Size = Array->Inner->ElementSize;
 				for( INT i=0; i<Ptr->Num(); i++ )
 				{
-					TCHAR Buffer[1024]=TEXT("");
-					BYTE* Dest = (BYTE*)Ptr->GetData() + i*Size;
-					Array->Inner->ExportTextItem( Buffer, Dest, Dest, PPF_Config );
-					Sec->Add( Key, Buffer );
+					FString Buffer;
+					BYTE* Dest = (BYTE*)Ptr->GetData() + i*Size - Array->Inner->Offset;
+					Array->Inner->ExportTextString( 0, Buffer, Dest, Dest, PPF_Config );
+					Sec->Add( Key, *Buffer );
 				}
 			}
 			else if( Map )
@@ -913,8 +914,8 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 					appSprintf( TempKey, TEXT("%s[%i]"), It->GetName(), Index );
 					Key = TempKey;
 				}
-				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, PPF_Config );
-				GConfig->SetString( Section, Key, Value, Filename );
+				It->ExportTextString( Index, Value, (BYTE*)this, (BYTE*)this, PPF_Config );
+				GConfig->SetString( Section, Key, *Value, Filename );
 			}
 		}
 	}
@@ -1744,9 +1745,9 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 			(	ParseToken( Str, PropertyName, ARRAY_COUNT(PropertyName), 1 )
 			&&	(Property=FindField<UProperty>( Class, PropertyName))!=NULL )
 			{
-				TCHAR Temp[256]=TEXT("");
+				FString Temp;
 				if( Class->Defaults.Num() )
-					Property->ExportText( 0, Temp, &Class->Defaults(0), &Class->Defaults(0), PPF_Localized );
+					Property->ExportTextString( 0, Temp, &Class->Defaults(0), &Class->Defaults(0), PPF_Localized );
 				Ar.Log( Temp );
 			}
 			else Ar.Logf( NAME_ExecWarning, TEXT("Unrecognized property %s"), PropertyName );
@@ -1770,7 +1771,7 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 			{
 				while( *Str==' ' )
 					Str++;
-				if( appIsProtectedSetting( Property->GetOwnerClass()->GetPathName(), PropertyName ) )
+				if( appIsProtectedSection( Property->GetOwnerClass()->GetPathName() ) )
 					Ar.Logf( NAME_ExecWarning, TEXT("%s can only be changed in the ini file"), PropertyName );
 				else
 					GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
@@ -2078,7 +2079,7 @@ ULinkerLoad* UObject::GetPackageLinker
 
 			// Resolve package name from filename.
 			TCHAR Tmp[256], *T=Tmp;
-			appStrcpy( Tmp, InFilename );
+			appStrncpy( Tmp, InFilename, ARRAY_COUNT(Tmp) );
 			while( 1 )
 			{
 				if( appStrchr(T,'\\') )
@@ -2118,7 +2119,22 @@ ULinkerLoad* UObject::GetPackageLinker
 
 		// Create new linker.
 		if( !Result )
+		{
 			Result = new ULinkerLoad( InOuter, NewFilename, LoadFlags );
+			if( !Result->Success )
+			{
+				// The file's header or tables are bad.
+				delete Result;
+				Result = NULL;
+				FString Why = FillText( LocalizeError("BinaryFormat"), NewFilename );
+#ifdef __EMSCRIPTEN__
+				SafeLoadError( LoadFlags, *Why, LocalizeError("FailedLoad"), InOuter->GetName(), *Why );
+				return NULL;
+#else
+				appThrowf( TEXT("%s"), *Why );
+#endif
+			}
+		}
 
 		// Verify compatibility.
 		if( CompatibleGuid && Result->Summary.Guid!=*CompatibleGuid )
@@ -2705,6 +2721,14 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	check(InOuter);
 	check(Filename);
 	DWORD Time=0; clock(Time);
+
+	// The level of a server is not kept: its script would come back with it in a later game.
+	UPackage* Package = Cast<UPackage>( InOuter );
+	if( !GIsEditor && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
+	{
+		debugf( NAME_Log, TEXT("A server's level is not saved") );
+		return 0;
+	}
 
 	// Tag parent flags.
 	//!!should be user-controllable in UnrealEd.
@@ -3961,7 +3985,8 @@ void UCommandlet::execMain( FFrame& Stack, RESULT_DECL )
 	P_GET_STR(Parms);
 	P_FINISH;
 
-	*(INT*)Result = Main( *Parms );
+	// The commandlets are tools that write files.
+	*(INT*)Result = appServerScript() ? 1 : Main( *Parms );
 
 	unguardexecSlow;
 }

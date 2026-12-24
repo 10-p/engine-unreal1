@@ -376,13 +376,6 @@ UBOOL UGameEngine::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		return 1;
 	if( UfrontFpsLogExec( Cmd, Ar ) )
 		return 1;
-	if( ParseCommand( &Str, TEXT("RELAUNCH") ) && (GPendingLevel || (GLevel && GLevel->NetDriver && GLevel->NetDriver->ServerConnection)) )
-	{
-		// Not in the middle of a network game.
-		Ar.Log( TEXT("The game cannot be started again while it is connected to a server") );
-		return 1;
-	}
-	Str = Cmd;
 	if( ParseCommand( &Str, TEXT("OPEN") ) )
 	{
 		if( !ServerBrowseCommand( this, Str, TRAVEL_Partial ) )
@@ -418,7 +411,8 @@ UBOOL UGameEngine::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	else if( ParseCommand( &Str, TEXT("GSPYLITE") ) )
 	{
 		FString Error;
-		appLaunchURL( TEXT("GSpyLite.exe"), TEXT(""), &Error );
+		if( !appServerScript() )
+			appLaunchURL( TEXT("GSpyLite.exe"), TEXT(""), &Error );
 		return 1;
 	}
 	else if( ParseCommand(&Str,TEXT("SAVEGAME")) )
@@ -617,6 +611,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 		}
 		NotifyLevelChange();
 		GLevel = GEntry;
+		GIsRemoteClient = 0;
 		GLevel->GetLevelInfo()->LevelAction = LEVACT_None;
 		check(Client && Client->Viewports.Num());
 		MatchViewportsToActors( Client, GLevel, URL );
@@ -982,7 +977,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 		// Setup network package info.
 		PackageMap->Compute();
 		for( INT i=0; i<PackageMap->List.Num(); i++ )
-			if( PackageMap->List(i).LocalGeneration!=PackageMap->List(i).RemoteGeneration )
+			if( Pending && PackageMap->List(i).LocalGeneration!=PackageMap->List(i).RemoteGeneration )
 				Pending->NetDriver->ServerConnection->Logf( TEXT("HAVE GUID=%s GEN=%i"), PackageMap->List(i).Guid.String(), PackageMap->List(i).LocalGeneration );
 	}
 
@@ -1011,6 +1006,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 
 	// Handle pending level.
 	guard(ActivatePending);
+	GIsRemoteClient = Pending && Pending->NetDriver;
 	if( Pending )
 	{
 		check(Pending==GPendingLevel);
@@ -1551,10 +1547,10 @@ void ExportTravel( FOutputDevice& Out, AActor* Actor )
 	{
 		for( INT Index=0; Index<It->ArrayDim; Index++ )
 		{
-			TCHAR Value[1024];
+			FString Value;
 			if
 			(	(It->PropertyFlags & CPF_Travel)
-			&&	It->ExportText( Index, Value, (BYTE*)Actor, &Actor->GetClass()->Defaults(0), 0 ) )
+			&&	It->ExportTextString( Index, Value, (BYTE*)Actor, &Actor->GetClass()->Defaults(0), 0 ) )
 			{
 				Out.Log( It->GetName() );
 				if( It->ArrayDim!=1 )
@@ -1566,7 +1562,7 @@ void ExportTravel( FOutputDevice& Out, AActor* Actor )
 					UObject* Obj = *(UObject**)( (BYTE*)Actor + It->Offset + Index*It->ElementSize );
 					Out.Logf( TEXT("%s\r\n"), Obj ? Obj->GetName() : TEXT("None") );
 				}
-				Out.Logf( TEXT("%s\r\n"), Value );
+				Out.Logf( TEXT("%s\r\n"), *Value );
 			}
 		}
 	}

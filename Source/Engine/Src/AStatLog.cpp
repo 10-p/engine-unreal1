@@ -14,6 +14,21 @@
 
 IMPLEMENT_CLASS(ATimeDemo);
 
+//
+// Script of a remote server writes no files. Nor does it reach the functions that use LogAr, Context and FileAr: these
+// are variables of the script, which are pointers here. Refusals are logged once.
+//
+static UBOOL RefusedOnClient()
+{
+	static UBOOL Logged=0;
+	if( appServerScript() && !Logged )
+	{
+		debugf( TEXT("Log files of scripts are not available while playing on a server, or after one has sent a package") );
+		Logged = 1;
+	}
+	return appServerScript();
+}
+
 void AStatLog::execGetGMTRef( FFrame& Stack, RESULT_DECL )
 {
 	guard(AStatLog::execGetGMTRef);
@@ -75,6 +90,8 @@ void AStatLogFile::execOpenLog( FFrame& Stack, RESULT_DECL )
 {
 	guard(AStatLogFile::execOpenLog);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	GFileManager->MakeDirectory( TEXT("..") PATH_SEPARATOR TEXT("Logs") );
 	StatLogFile = GetLogPath( StatLogFile );
@@ -91,6 +108,8 @@ void AStatLogFile::execCloseLog( FFrame& Stack, RESULT_DECL )
 {
 	guard(AStatLogFile::execCloseLog);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	if( Context )
 		delete (FMD5Context*)Context;
@@ -112,6 +131,8 @@ void AStatLogFile::execWatermark( FFrame& Stack, RESULT_DECL )
 	guard(AStatLogFile::execWatermark);
 	P_GET_STR(EventString);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	// Update the context...
 	EventString += TEXT("\r\n");
@@ -126,7 +147,7 @@ void AStatLogFile::execGetChecksum( FFrame& Stack, RESULT_DECL )
 	guard(AStatLogFile::execGetChecksum);
 	P_FINISH;
 
-	*(FString*)Result = Context ? FinishChecksum( (FMD5Context*)Context ) : FString();
+	*(FString*)Result = Context && !RefusedOnClient() ? FinishChecksum( (FMD5Context*)Context ) : FString();
 
 	unguardexec;
 }
@@ -151,6 +172,8 @@ void AStatLogFile::execFileFlush( FFrame& Stack, RESULT_DECL )
 {
 	guard(AStatLogFile::execFileFlush);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	if( LogAr )
 		((FArchive*)LogAr)->Flush();
@@ -163,6 +186,8 @@ void AStatLogFile::execFileLog( FFrame& Stack, RESULT_DECL )
 	guard(AStatLogFile::execFileLog);
 	P_GET_STR(EventString);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	#if _MSC_VER
 	FString LogString = EventString + TEXT("\r\n");
@@ -229,6 +254,8 @@ void ATimeDemo::execOpenFile( FFrame& Stack, RESULT_DECL )
 {
 	guard(ATimeDemo::execOpenFile);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	FileAr = (PTRINT)GFileManager->CreateFileWriter( TEXT("fps.txt"), FILEWRITE_EvenIfReadOnly );
 
@@ -240,6 +267,8 @@ void ATimeDemo::execWriteToFile( FFrame& Stack, RESULT_DECL )
 	guard(ATimeDemo::execWriteToFile);
 	P_GET_STR(Text);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	if( FileAr )
 	{
@@ -254,6 +283,8 @@ void ATimeDemo::execCloseFile( FFrame& Stack, RESULT_DECL )
 {
 	guard(ATimeDemo::execCloseFile);
 	P_FINISH;
+	if( RefusedOnClient() )
+		return;
 
 	if( FileAr )
 		delete (FArchive*)FileAr;

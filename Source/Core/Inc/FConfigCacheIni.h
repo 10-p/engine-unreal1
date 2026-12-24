@@ -69,6 +69,14 @@ public:
 		}
 		unguard;
 	}
+	// A setting's name or value ends at its first line break: what follows would be read back as other settings.
+	static INT LineLen( const TCHAR* Str )
+	{
+		INT Len = 0;
+		while( Str[Len] && Str[Len]!='\r' && Str[Len]!='\n' )
+			Len++;
+		return Len;
+	}
 	UBOOL Write( const TCHAR* Filename )
 	{
 		guard(FConfigFile::Write);
@@ -78,23 +86,16 @@ public:
 		FString Text;
 		for( TIterator It(*this); It; ++It )
 		{
-			Text += FString::Printf( TEXT("[%s]\r\n"), *OneLine(It.Key()) );
+			// (a section named over two lines would be read back as another one)
+			if( (*It.Key())[LineLen(*It.Key())] )
+				continue;
+			Text += FString::Printf( TEXT("[%s]\r\n"), *It.Key() );
 			for( FConfigSection::TIterator It2(It.Value()); It2; ++It2 )
-				Text += FString::Printf( TEXT("%s=%s\r\n"), *OneLine(It2.Key()), *OneLine(It2.Value()) );
+				Text += FString::Printf( TEXT("%.*s=%.*s\r\n"), LineLen(*It2.Key()), *It2.Key(), LineLen(*It2.Value()), *It2.Value() );
 			Text += FString::Printf( TEXT("\r\n") );
 		}
 		return appSaveStringToFile( Text, Filename );
 		unguard;
-	}
-private:
-	// A section and a setting are one line each.
-	static FString OneLine( const FString& Text )
-	{
-		FString Line = Text;
-		for( TCHAR* c=const_cast<TCHAR*>(*Line); *c; c++ )
-			if( *c=='\r' || *c=='\n' )
-				*c = ' ';
-		return Line;
 	}
 };
 
@@ -194,7 +195,7 @@ public:
 		TCHAR* End = Result;
 		// Whole "key=value" entries while they fit, with the final terminator.
 		for( FConfigSection::TIterator It(*Sec); It && End-Result+It.Key().Len()+1+It.Value().Len()+1<Size; ++It )
-			End += appSprintf( End, TEXT("%s=%s"), *It.Key(), *It.Value() ) + 1;
+			End += appSnprintf( End, Size-(End-Result), TEXT("%s=%s"), *It.Key(), *It.Value() ) + 1;
 		*End++ = 0;
 		return 1;
 		unguard;
@@ -216,7 +217,7 @@ public:
 	void SetString( const TCHAR* Section, const TCHAR* Key, const TCHAR* Value, const TCHAR* Filename )
 	{
 		guard(FConfigCacheIni::SetString);
-		if( appIsProtectedSetting( Section, Key ) )
+		if( appIsLockedSection( Section ) )
 			return;
 		FConfigFile* File = Find( Filename, 1 );
 		FConfigSection* Sec  = File->Find( Section );
