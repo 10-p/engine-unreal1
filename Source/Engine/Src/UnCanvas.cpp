@@ -128,7 +128,7 @@ void UCanvas::StrLen
 	guard(UCanvas::StrLen);
 
 	XL = YL = 0;
-	for( const char* c=Text+iStart; *c && NumChars>0; c++,NumChars-- )
+	for( const BYTE* c=(const BYTE*)Text+iStart; *c && NumChars>0; c++,NumChars-- )
 	{
 		if( *c < Font->Characters.Num() )
 		{
@@ -258,6 +258,8 @@ void VARARGS UCanvas::Printf
 		//const char* C=LocalizeGeneral("Copyright","Core");
 		//while( *C ) 
 		//	debugf("%i",*C);
+		if( *c >= Font->Characters.Num() )
+			continue;
 		FFontCharacter& Char = Font->Characters( *c );
 		DrawChar( this, Info, OrgX+X, OrgY+Y, Char.USize, Char.VSize, Char.StartU, Char.StartV, Char.USize, Char.VSize, DrawColor );
 		X += Char.USize + SpaceX;
