@@ -410,6 +410,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   <arguments>`. A key's binding or an alias cannot run it (`GInputCommands`); the menus and the console can. It
   takes `LOG=` and `INI=` only with the plain name of a `.log` or `.ini` file, which is one in the System folder, and
   leaves out `EXEC=`, `INPUTTEST=` and `-ini:`; the log has a warning for each argument left out.
+- **The player's class.** A class that the address or `[DefaultPlayer] Class` names and that is gone, or is none for a
+  player, gives way to the one of `Default.ini`, then to the game's own.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option

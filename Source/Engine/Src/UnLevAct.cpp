@@ -510,7 +510,24 @@ APlayerPawn* ULevel::SpawnPlayActor( UPlayer* Player, ENetRole RemoteRole, const
 	if( Str )
 		PlayerClass = LoadClass<APlayerPawn>( NULL, Str, NULL, LOAD_NoWarn | LOAD_KeepImports, GetSandbox() );
 	if( !PlayerClass )
-		PlayerClass = LoadClass<APlayerPawn>( NULL, "ini:DefaultPlayer.Class", NULL, LOAD_NoFail | LOAD_KeepImports, GetSandbox() );
+		PlayerClass = LoadClass<APlayerPawn>( NULL, "ini:DefaultPlayer.Class", NULL, LOAD_NoWarn | LOAD_KeepImports, GetSandbox() );
+	if( !PlayerClass )
+	{
+		// The ini can name a class that is gone or that is none for a player: the one it was shipped with, or the game's own.
+		char Shipped[256];
+		AGameInfo* Game = GetLevelInfo()->Game;
+		if( GetConfigString( "DefaultPlayer", "Class", Shipped, ARRAY_COUNT(Shipped), "Default.ini" ) && *Shipped )
+			PlayerClass = LoadClass<APlayerPawn>( NULL, Shipped, NULL, LOAD_NoWarn | LOAD_KeepImports, GetSandbox() );
+		if( !PlayerClass && Game && Game->DefaultPlayerClass && Game->DefaultPlayerClass->IsChildOf(APlayerPawn::StaticClass) )
+			PlayerClass = Game->DefaultPlayerClass;
+	}
+	if( !PlayerClass )
+	{
+		if( !Player->IsA(UNetConnection::StaticClass) )
+			appErrorf( "No class for the player" );
+		appStrcpy( Error256, "No class for the player" );
+		return NULL;
+	}
 
 	// Make the option string.
 	char Options[1024]="";
