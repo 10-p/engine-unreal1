@@ -2000,6 +2000,7 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 		return 0;
 
 	// Set actor and optimization flags.
+	const FLocalEffectEntry& Effect = Effects[Light->LightEffect<LE_MAX ? Light->LightEffect : 0];
 	if( Actor )
 	{
 		// Distance-reject will reject lights that partially hit the mesh
@@ -2019,8 +2020,8 @@ UBOOL FLightManager::AddLight( AActor* Actor, AActor* Light )
 	else if
 	(	Light->bStatic 
 	&&	Light->LightType==LT_Steady
-	&&	!Effects[Light->LightEffect].IsSpatialDynamic
-	&&	!Effects[Light->LightEffect].IsMergeDynamic )
+	&&	!Effect.IsSpatialDynamic
+	&&	!Effect.IsMergeDynamic )
 	{
 		LastLight->Opt = ALO_StaticLight;
 		StaticLights++;
