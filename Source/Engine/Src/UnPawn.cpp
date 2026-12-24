@@ -377,8 +377,10 @@ void ANavigationPoint::execdescribeSpec( FFrame& Stack, BYTE*& Result )
 	P_GET_INT(iSpec);
 	P_FINISH;
 
+	if( !GetLevel()->ReachSpecs.IsValidIndex(iSpec) )
+		return;
 	FReachSpec spec = GetLevel()->ReachSpecs(iSpec);
-	debugf(NAME_DevPath,"Reachspec from %s to %s", spec.Start->GetName(), spec.End->GetName());
+	debugf(NAME_DevPath,"Reachspec from %s to %s", spec.Start ? spec.Start->GetName() : "None", spec.End ? spec.End->GetName() : "None");
 	debugf(NAME_DevPath,"Distance %d, Height %f , Radius %f, reachflags %d", spec.distance, spec.CollisionHeight, spec.CollisionRadius, spec.reachFlags);
 
 	unguardSlow;
