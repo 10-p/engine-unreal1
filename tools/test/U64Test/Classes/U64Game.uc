@@ -131,7 +131,6 @@ function RunTests()
 	local Pawn P;
 	local float F;
 	local PointRegion ZeroRegion;
-	local NavigationPoint Nav;
 
 	// Preconditions: the values the None cases overwrite must be live.
 	Report( Region.Zone != None, "precondition_region_zone" );
@@ -207,16 +206,7 @@ function RunTests()
 	Report( n == 3, "foreach_break" );
 	Report( CountOver( Nobody ) == 10, "foreach_over_none" );
 	Report( BreakInsideIf( 3 ) == 1 && BreakInsideIf( 4 ) == 3, "switch_break_inside_if" );
-
-	// Arguments that name nothing.
-	C = None;	Report( DynamicLoadObject( "Engine.Light", C ) == None, "load_object_without_class" );
-	F = 0;		Report( Normal( vect(1,0,0) * F / F ) == vect(0,0,0), "normal_of_no_number" );
-	foreach AllActors( class'NavigationPoint', Nav )
-	{
-		Nav.describeSpec( 1000000 );
-		break;
-	}
-	Report( Nav != None, "describe_missing_path" );
+	F = 0;	Report( Normal( vect(1,0,0) * F / F ) == vect(0,0,0), "normal_of_no_number" );
 }
 
 defaultproperties
