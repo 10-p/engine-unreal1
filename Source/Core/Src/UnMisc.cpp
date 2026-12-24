@@ -1566,7 +1566,7 @@ CORE_API UBOOL appIsLockedSetting( const TCHAR* Section, const TCHAR* Key )
 {
 	if( !appServerCommand() )
 		return 0;
-	static const TCHAR* Keys[] = { TEXT("AdminPassword"), TEXT("ServerActors"), TEXT("ServerPackages") };
+	static const TCHAR* Keys[] = { TEXT("AdminPassword"), TEXT("ServerActors"), TEXT("ServerPackages"), TEXT("CdPath") };
 	for( INT i=0; i<ARRAY_COUNT(Keys); i++ )
 		if( appStrnicmp( Key, Keys[i], appStrlen(Keys[i]) )==0 )
 			return 1;
@@ -1628,9 +1628,12 @@ CORE_API UBOOL appIsGamePath( const TCHAR* Path )
 	unguard;
 }
 
+// The ini files of this run.
+static TCHAR GIni[256]=TEXT(""), GUserIni[256]=TEXT("");
+
 //
-// The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
-// are kept. The options are looked for anywhere in a part, as Parse does.
+// The command line for a new start of the game. Of the options that name files, a log in the System folder and the ini
+// files of this run are kept. The options are looked for anywhere in a part, as Parse does.
 //
 CORE_API FString appRelaunchParms( const TCHAR* Parms )
 {
@@ -1653,17 +1656,20 @@ CORE_API FString appRelaunchParms( const TCHAR* Parms )
 				Text += Char;
 		}
 
-		static const TCHAR* Options[] = { TEXT("LOG="),  TEXT("INI="),  TEXT("INI:"), TEXT("USERINI="), TEXT("ABSLOG="), TEXT("READINI="), TEXT("EXEC="), TEXT("CDPATH="), TEXT("INPUTTEST=") };
-		static const TCHAR* Exts   [] = { TEXT(".log"), TEXT(".ini"), NULL,         TEXT(".ini"),     NULL,            NULL,             NULL,          NULL,            NULL               };
+		static const TCHAR* Options[] = { TEXT("LOG="), TEXT("INI="), TEXT("USERINI="), TEXT("INI:"), TEXT("ABSLOG="), TEXT("READINI="), TEXT("EXEC="), TEXT("CDPATH="), TEXT("INPUTTEST="), TEXT("ALLADMIN"), TEXT("ADMINPASSWORD=") };
 		UBOOL Allowed = Part.Len()!=0;
 		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
 		{
 			for( const TCHAR* Found=appStrfind(*Text,Options[i]); Found && Allowed; Found=appStrfind(Found+1,Options[i]) )
 			{
 				FString Value = Found + appStrlen(Options[i]);
-				Allowed = Exts[i] && Value.Right(4)==Exts[i];
-				for( const TCHAR* c=*Value; *c && Allowed; c++ )
-					Allowed = appIsAlnum(*c) || *c=='_' || *c=='-' || *c=='.';
+				if( i==0 )
+				{
+					Allowed = Value.Right(4)==TEXT(".log");
+					for( const TCHAR* c=*Value; *c && Allowed; c++ )
+						Allowed = appIsAlnum(*c) || *c=='_' || *c=='-' || *c=='.';
+				}
+				else Allowed = i<=2 && Value==(i==1 ? GIni : GUserIni);
 			}
 		}
 		if( Allowed )
@@ -1676,7 +1682,7 @@ CORE_API FString appRelaunchParms( const TCHAR* Parms )
 }
 
 //
-// Whether an address is one for a web browser: http or https.
+// Whether an address is one for a program outside of the game: http, https, ftp or mailto.
 //
 CORE_API UBOOL appIsBrowserURL( const TCHAR* URL )
 {
@@ -1686,7 +1692,9 @@ CORE_API UBOOL appIsBrowserURL( const TCHAR* URL )
 			return 0;
 	return
 		appStrnicmp( URL, TEXT("http://"),  7 )==0
-	||	appStrnicmp( URL, TEXT("https://"), 8 )==0;
+	||	appStrnicmp( URL, TEXT("https://"), 8 )==0
+	||	appStrnicmp( URL, TEXT("ftp://"), 6 )==0
+	||	appStrnicmp( URL, TEXT("mailto:"), 7 )==0;
 	unguard;
 }
 
@@ -2183,7 +2191,6 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	GUfrontLog = ParseParam( appCmdLine(), TEXT("UFRONTLOG") );
 
 	// Ini.
-	TCHAR GIni[256]=TEXT("");
 	if( !Parse( appCmdLine(), TEXT("INI="), GIni, 256 ) )
 		appSprintf( GIni, TEXT("%s.ini"), InPackage );
 	if( GFileManager->FileSize(GIni)<0 && RequireConfig )
@@ -2196,7 +2203,6 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	}
 
 	// User Ini.
-	TCHAR GUserIni[256]=TEXT("");
 	if( !Parse( appCmdLine(), TEXT("USERINI="), GUserIni, 256 ) )
 		appStrcpy( GUserIni, TEXT("User.ini") );
 	if( GFileManager->FileSize(GUserIni)<0 && RequireConfig )
