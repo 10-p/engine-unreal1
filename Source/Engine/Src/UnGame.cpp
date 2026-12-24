@@ -594,19 +594,7 @@ UBOOL UGameEngine::Browse( FURL URL, const TMap<FString,FString>* TravelInfo, FS
 				delete GLevel->BrushTracker;
 				GLevel->BrushTracker = NULL;
 			}
-			// Leave the server and end the recording now: the level itself stays until the next garbage collection, and
-			// its server would keep the player until a timeout.
-			if( GLevel->NetDriver )
-			{
-				delete GLevel->NetDriver;
-				GLevel->NetDriver = NULL;
-			}
-			if( GLevel->DemoRecDriver )
-			{
-				delete GLevel->DemoRecDriver;
-				GLevel->DemoRecDriver = NULL;
-			}
-			// Otherwise opening the same map again would bring back this level, as it was left.
+			// Otherwise opening the same map again would bring back this level, as it was left and with its net driver.
 			ResetLoaders( GLevel->GetOuter(), 1, 0 );
 		}
 		NotifyLevelChange();
