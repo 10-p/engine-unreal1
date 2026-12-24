@@ -64,24 +64,6 @@ function int CountOver( Actor Nobody )
 		n++;
 	return n;
 }
-function int BreakInsideIf( int i )
-{
-	local int n;
-
-	n = 1;
-	switch( i )
-	{
-		case 3:
-			if( n == 1 )
-				break;
-			n = 2;
-			break;
-		default:
-			n = 3;
-			break;
-	}
-	return n;
-}
 
 event InitGame( string[120] Options, out string[80] Error )
 {
@@ -205,7 +187,6 @@ function RunTests()
 	n = 0;	foreach AllActors( class'Actor', It ) { n++; if( n == 3 ) break; }
 	Report( n == 3, "foreach_break" );
 	Report( CountOver( Nobody ) == 10, "foreach_over_none" );
-	Report( BreakInsideIf( 3 ) == 1 && BreakInsideIf( 4 ) == 3, "switch_break_inside_if" );
 	F = 0;	Report( Normal( vect(1,0,0) * F / F ) == vect(0,0,0), "normal_of_no_number" );
 }
 

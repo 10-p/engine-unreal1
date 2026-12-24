@@ -474,7 +474,7 @@ UBOOL UViewport::Exec( const char* Cmd, FOutputDevice* Out )
 	{
 		// Screenshot.
 		char File[32];
-		for( INT i=0; i<10000; i++ )
+		for( INT i=0; i<256; i++ )
 		{
 			appSprintf( File, "Shot%04i.bmp", i );
 			if( appFSize(File) < 0 )
