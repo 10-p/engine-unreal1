@@ -86,7 +86,6 @@ CORE_API UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Ou
 CORE_API UBOOL appIsLockedSetting( const TCHAR* Section, const TCHAR* Key );
 CORE_API const TCHAR* appFileNameOnly( const TCHAR* Path );
 CORE_API FString appConfigFileName( const TCHAR* Name );
-CORE_API UBOOL appIsGamePath( const TCHAR* Path );
 CORE_API FString appRelaunchParms( const TCHAR* Parms );
 CORE_API UBOOL appIsBrowserURL( const TCHAR* URL );
 

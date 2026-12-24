@@ -391,7 +391,7 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 		if( ParseToken( Cmd, URL.Map, 0 ) )
 		{
 			// While playing on a server it goes into the System folder.
-			if( appServerCommand() )
+			if( appServerScript() )
 				URL.Map = FString( appFileNameOnly(*URL.Map) );
 			if( URL.Map.Right(4)!=TEXT(".dem") )
 				URL.Map += TEXT(".dem");

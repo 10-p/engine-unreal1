@@ -1776,7 +1776,7 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 				while( *Str==' ' )
 					Str++;
 				if( appIsLockedSetting( Property->GetOwnerClass()->GetPathName(), Property->GetName() ) )
-					Ar.Logf( NAME_ExecWarning, TEXT("%s cannot be changed while playing on a server, after one has sent a package, or from a key"), PropertyName );
+					Ar.Logf( NAME_ExecWarning, TEXT("%s cannot be changed while playing on a server or after one has sent a package"), PropertyName );
 				else
 					GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
 			}

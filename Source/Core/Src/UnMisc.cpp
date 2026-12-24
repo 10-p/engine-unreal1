@@ -1556,18 +1556,14 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a setting stays as it is now: the folders of the game and of its logs, and what the player's own server starts
-// with, while playing on a server (appServerCommand).
+// Whether a setting stays as it is now: the folders of the game and of its logs, while playing on a server.
 //
 CORE_API UBOOL appIsLockedSetting( const TCHAR* Section, const TCHAR* Key )
 {
-	if( !appServerCommand() )
-		return 0;
-	static const TCHAR* Keys[] = { TEXT("AdminPassword"), TEXT("ServerActors"), TEXT("ServerPackages"), TEXT("CdPath") };
-	for( INT i=0; i<ARRAY_COUNT(Keys); i++ )
-		if( appStrnicmp( Key, Keys[i], appStrlen(Keys[i]) )==0 )
-			return 1;
-	return appStricmp( Section, TEXT("Core.System") )==0 || appStricmp( Section, TEXT("Engine.StatLog") )==0;
+	return appServerScript()
+	&&	(	appStricmp( Section, TEXT("Core.System") )==0
+		||	appStricmp( Section, TEXT("Engine.StatLog") )==0
+		||	appStricmp( Key, TEXT("CdPath") )==0 );
 }
 
 //
@@ -1593,35 +1589,6 @@ CORE_API FString appConfigFileName( const TCHAR* Name )
 	if( File.InStr(TEXT("."))!=INDEX_NONE && File.Right(4)!=TEXT(".ini") )
 		File += TEXT(".ini");
 	return File;
-	unguard;
-}
-
-//
-// Whether a path stays in the folder of the game: it is relative to System and goes up only once, at its start.
-//
-CORE_API UBOOL appIsGamePath( const TCHAR* Path )
-{
-	guard(appIsGamePath);
-	if( *Path=='/' || *Path=='\\' || appStrchr(Path,':') )
-		return 0;
-	for( INT Part=0; ; Part++ )
-	{
-		// Windows ignores spaces and dots at the end of a name.
-		INT   Len=0, Dots=0;
-		UBOOL Others=0;
-		for( ; Path[Len] && Path[Len]!='/' && Path[Len]!='\\'; Len++ )
-		{
-			if( Path[Len]=='.' )
-				Dots++;
-			else if( Path[Len]!=' ' )
-				Others = 1;
-		}
-		if( Dots>1 && !Others && (Part || Len!=2) )
-			return 0;
-		if( !Path[Len] )
-			return 1;
-		Path += Len+1;
-	}
 	unguard;
 }
 
