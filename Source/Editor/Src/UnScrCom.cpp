@@ -5289,7 +5289,7 @@ void VARARGS FScriptCompiler::AddResultText( char* Fmt, ... )
 {
 	char TempStr[4096];
 	GET_VARARGS(TempStr,Fmt);
-	debugf( NAME_Log, TempStr );
+	debugf( NAME_Log, "%s", TempStr );
 	if( ErrorText )
 		ErrorText->Log( TempStr );
 };

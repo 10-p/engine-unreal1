@@ -220,6 +220,8 @@ UNSDLViewport::UNSDLViewport( ULevel* InLevel, UNSDLClient* InClient )
 ,	Client( InClient )
 {
 	guard(UNSDLViewport::UNSDLViewport);
+	appMemset( KeyHeld, 0, sizeof(KeyHeld) );
+	Drawing = 0;
 
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 	SoftFB = NULL;
@@ -821,6 +823,7 @@ UBOOL UNSDLViewport::Lock( FPlane FlashScale, FPlane FlashFog, FPlane ScreenClea
 	// Success.
 	uunclock(Client->DrawCycles);
 
+	Drawing = 1;
 	return UViewport::Lock( FlashScale, FlashFog, ScreenClear, RenderLockFlags, HitData, HitSize );
 
 	unguard;
@@ -838,6 +841,7 @@ void UNSDLViewport::Unlock( UBOOL Blit )
 
 	// Unlock base.
 	UViewport::Unlock( Blit );
+	Drawing = 0;
 
 	// Blit, if desired.
 	if( Blit && hWnd && !OnHold )
@@ -1124,6 +1128,9 @@ UBOOL UNSDLViewport::CauseInputEvent( INT iKey, EInputAction Action, FLOAT Delta
 {
 	guard(UWindowsViewport::CauseInputEvent);
 
+	if( iKey > 0 && iKey < ARRAY_COUNT(KeyHeld) && ( Action == IST_Press || Action == IST_Release ) )
+		KeyHeld[iKey] = Action == IST_Press;
+
 	// Route to engine if a valid key
 	if( iKey > 0 )
 		return Client->Engine->InputEvent( this, (EInputKey)iKey, Action, Delta );
@@ -1257,6 +1264,26 @@ void UNSDLViewport::TickMoveStick( FLOAT DeltaTime )
 	unguard;
 }
 
+//
+// Characters that a key or an input method gave.
+//
+void UNSDLViewport::TypeText( const char* Text )
+{
+	guard(UNSDLViewport::TypeText);
+	for( const char *p = Text; *p && p < Text + SDL_TEXTINPUTEVENT_TEXT_SIZE; ++p )
+	{
+		if( *p < 0 )
+			break;
+		if( isprint( *p ) || *p == '\r' )
+			Client->Engine->Key( this, (EInputKey)*p );
+	}
+	unguard;
+}
+
+#if defined(__ANDROID__)
+static char GWaitingText[SDL_TEXTINPUTEVENT_TEXT_SIZE];
+#endif
+
 UBOOL UNSDLViewport::TickInput()
 {
 	guard(UNSDLViewport::TickInput);
@@ -1271,6 +1298,14 @@ UBOOL UNSDLViewport::TickInput()
 	for( INT k = 0; k < GHeldTapNum; k++ )
 		CauseInputEvent( GHeldTap[k], IST_Release );
 	GHeldTapNum = 0;
+
+	// What changes the window waits for the end of the frame it was asked for in.
+	while( LateCommands.Num() )
+	{
+		const FString Late = LateCommands(0);
+		LateCommands.Remove( 0 );
+		Exec( *Late, GSystem );
+	}
 
 	if( InputTest )
 		InputTest->Tick( this );
@@ -1302,6 +1337,9 @@ UBOOL UNSDLViewport::TickInput()
 		ReleasePad();
 	Client->FeedTouchPad();
 
+#if defined(__ANDROID__)
+	UBOOL WaitingTextIsNew = 0;
+#endif
 	while( SDL_PollEvent( &Ev ) )
 	{
 		switch( Ev.type )
@@ -1311,13 +1349,16 @@ UBOOL UNSDLViewport::TickInput()
 				QuitRequested = true;
 				return true;
 			case SDL_TEXTINPUT:
-				for( const char *p = Ev.text.text; *p && p < Ev.text.text + sizeof( Ev.text.text ); ++p )
-				{
-					if( *p < 0 )
-						break;
-					if( isprint( *p ) || *p == '\r' )
-						Client->Engine->Key( this, (EInputKey)*p );
-				}
+#if defined(__ANDROID__)
+				// SDL's Android code sends the letter of a key before the key, and the scripts take the letter after the key
+				// that opened the line for that key's own: it waits for the key, or for the next tick if it came without one.
+				if( GWaitingText[0] )
+					TypeText( GWaitingText );
+				appMemcpy( GWaitingText, Ev.text.text, sizeof(GWaitingText) );
+				WaitingTextIsNew = 1;
+#else
+				TypeText( Ev.text.text );
+#endif
 				break;
 			case SDL_KEYDOWN:
 				if( Ev.key.keysym.sym == SDLK_RETURN && (Ev.key.keysym.mod & KMOD_ALT) )
@@ -1344,9 +1385,18 @@ UBOOL UNSDLViewport::TickInput()
 				}
 #endif
 				CauseInputEvent( KeyMap[Ev.key.keysym.scancode], ( Ev.type == SDL_KEYDOWN ) ? IST_Press : IST_Release );
+#if defined(__ANDROID__)
+				if( Ev.type == SDL_KEYDOWN && GWaitingText[0] )
+				{
+					TypeText( GWaitingText );
+					GWaitingText[0] = 0;
+				}
+#endif
 				break;
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
+				if( Ev.button.button >= ARRAY_COUNT(MouseButtonMap) )
+					break;
 				if( !Client->UseMouse )
 					break;
 				CauseInputEvent( MouseButtonMap[Ev.button.button], ( Ev.type == SDL_MOUSEBUTTONDOWN ) ? IST_Press : IST_Release );
@@ -1489,6 +1539,20 @@ UBOOL UNSDLViewport::TickInput()
 		}
 	}
 
+#if defined(__ANDROID__)
+	if( GWaitingText[0] && !WaitingTextIsNew )
+	{
+		TypeText( GWaitingText );
+		GWaitingText[0] = 0;
+	}
+#endif
+
+	// The console keeps the release of a key that comes while it has the keyboard. The bindings take such a key for held, and
+	// its next press for no news: it is released until they have heard it.
+	for( INT i=1; i<ARRAY_COUNT(KeyHeld); i++ )
+		if( !KeyHeld[i] && Input->KeyDown( i ) )
+			CauseInputEvent( i, IST_Release );
+
 	// The sticks and triggers come from the pad's state every tick, not from SDL_CONTROLLERAXISMOTION. A joystick
 	// driver that reports no axis values when a pad opens (SDL's Emscripten one) makes SDL take the first value an
 	// axis reports as its resting point and post no event for it (SDL_PrivateJoystickAxis), so the first push of a
@@ -1533,10 +1597,45 @@ UBOOL UNSDLViewport::TickInput()
 	Command line.
 -----------------------------------------------------------------------------*/
 
+//
+// The two numbers of a size such as 1024x768. The old ones stay if one is missing.
+//
+static void ParseResolution( const char* Text, INT& X, INT& Y )
+{
+	const char* By = appStrchr(Text,'x') ? appStrchr(Text,'x') : appStrchr(Text,'X');
+	const INT NewX = appAtoi( Text ), NewY = By ? appAtoi( By+1 ) : 0;
+	if( NewX && NewY )
+	{
+		X = NewX;
+		Y = NewY;
+	}
+}
+
+//
+// Whether a command is put off to the next tick: a script can give one that changes the window or its render device
+// from inside of a frame, whose picture would lose its memory.
+//
+UBOOL UNSDLViewport::CommandWaits( const char* Cmd )
+{
+	guard(UNSDLViewport::CommandWaits);
+	if( !Drawing )
+		return 0;
+	const char* Str = Cmd;
+	if
+	(	!ParseCommand( &Str, "SetRes" )
+	&&	!ParseCommand( &Str, "ToggleFullscreen" )
+	&&	!ParseCommand( &Str, "EndFullscreen" )
+	&&	!ParseCommand( &Str, "Preferences" ) )
+		return 0;
+	new(LateCommands)FString( Cmd );
+	return 1;
+	unguard;
+}
+
 UBOOL UNSDLViewport::Exec( const char* Cmd, FOutputDevice* Out )
 {
 	guard(UNSDLViewport::Exec);
-	if( UViewport::Exec( Cmd, Out ) )
+	if( CommandWaits( Cmd ) || UViewport::Exec( Cmd, Out ) )
 	{
 		return 1;
 	}
@@ -1552,12 +1651,23 @@ UBOOL UNSDLViewport::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand(&Cmd, "GetCurrentRes") )
 	{
-		Out->Logf( "%ix%i", SizeX, SizeY );
+		// A size that waits for the end of the frame counts: who has just set one asks for it.
+		INT X=SizeX, Y=SizeY;
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+		for( INT i=0; i<LateCommands.Num(); i++ )
+		{
+			const char* Late = *LateCommands(i);
+			if( ParseCommand( &Late, "SetRes" ) )
+				ParseResolution( Late, X, Y );
+		}
+#endif
+		Out->Logf( "%ix%i", X, Y );
 		return 1;
 	}
 	else if( ParseCommand(&Cmd, "SetRes") )
 	{
-		INT X=appAtoi(Cmd), Y=appAtoi(appStrchr(Cmd,'x') ? appStrchr(Cmd,'x')+1 : appStrchr(Cmd,'X') ? appStrchr(Cmd,'X')+1 : "");
+		INT X=0, Y=0;
+		ParseResolution( Cmd, X, Y );
 		if( X && Y )
 		{
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)

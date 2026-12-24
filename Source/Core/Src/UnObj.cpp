@@ -817,12 +817,6 @@ void UObject::LoadConfig( FName Type, UClass* Class, const char* Filename )
 // Save configuration.
 //warning: Must be safe on class-default metaobjects.
 //
-// The settings that name folders to write and clean: script of a server does not save them, and SET never changes them
-// (a key binding such script has saved may hold the command).
-static UBOOL IsKeptSection( const char* Section )
-{
-	return !appStricmp(Section,"Core.System");
-}
 void UObject::SaveConfig( DWORD Flags, const char* Filename )
 {
 	guard(UObject::SaveConfig);
@@ -841,8 +835,7 @@ void UObject::SaveConfig( DWORD Flags, const char* Filename )
 				}
 				It->ExportText( Index, Value, (BYTE*)this, (BYTE*)this, 1 );
 				UClass* SaveClass = (It->PropertyFlags & CPF_GlobalConfig) ? It->GetOwnerClass() : GetClass();
-				if( !appServerScript() || !IsKeptSection(SaveClass->GetPathName()) )
-					SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
+				SetConfigString( SaveClass->GetPathName(), Key, Value, Filename );
 			}
 		}
 	}
@@ -1060,8 +1053,6 @@ void FObjectManager::InitProperties( UClass* Class, BYTE* Data, INT DataCount, U
 void FObjectManager::GlobalSetProperty( const char* Value, UClass* Class, UProperty* Property, INT Offset, UBOOL Immediate )
 {
 	guard(FObjectManager::GlobalSetProperty);
-	if( IsKeptSection(Property->GetOwnerClass()->GetPathName()) )
-		return;
 
 	// Apply to existing objects of the class, with notification.
 	if( Immediate )
@@ -1465,7 +1456,10 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 			{
 				while( *Str==' ' )
 					Str++;
-				GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
+				if( appIsProtectedSection( Property->GetOwnerClass()->GetPathName() ) )
+					Out->Logf( NAME_ExecWarning, "%s can only be changed in the ini file", PropertyName );
+				else
+					GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
 			}
 			else Out->Logf( NAME_ExecWarning, "Unrecognized property %s", PropertyName );
 		}
@@ -1748,11 +1742,15 @@ ULinkerLoad* FObjectManager::GetPackageLinker
 			Result = new( GetTransientPackage() )ULinkerLoad( InParent, NewFilename, LoadFlags );
 			if( !Result->Success )
 			{
-				// The file's header or tables are bad.
+				// The file's header is a newer one, or its header or tables are bad.
+				UBOOL Newer = Result->NewerFile;
 				delete Result;
 				Result = NULL;
 				char Why[512];
-				appSprintf( Why, LocalizeError("BinaryFormat"), NewFilename );
+				if( Newer )
+					appSprintf( Why, "The file '%s' was made for a newer version of the game", NewFilename );
+				else
+					appSprintf( Why, LocalizeError("BinaryFormat"), NewFilename );
 #ifdef __EMSCRIPTEN__
 				SafeLoadError( LoadFlags, Why, LocalizeError("FailedLoad"), InParent->GetName(), Why );
 				return NULL;
@@ -1910,7 +1908,7 @@ UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const c
 	{
 		UClass* Class = (UClass*)GObj.LoadObject( UClass::StaticClass, InParent, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
 		if( Class && !Class->IsChildOf(BaseClass) )
-			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetFullName() );
+			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetParent()->GetName(), BaseClass->GetName() );
 		return Class;
 	}
 	catch( char* Error )

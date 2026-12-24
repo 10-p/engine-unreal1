@@ -54,6 +54,8 @@ class NSDLDRV_API UNSDLViewport : public UViewport
 	void SetClientSize( INT NewX, INT NewY, UBOOL UpdateProfile );
 	void EndFullscreen();
 	UBOOL TickInput(); // returns true if the viewport has requested death
+	void TypeText( const char* Text );
+	UBOOL CommandWaits( const char* Cmd );	// puts a command off that changes the window, while a frame is drawn
 	UBOOL InMenu(); // the console is in its Menuing state (the pad's menu map applies)
 
 private:
@@ -88,6 +90,7 @@ private:
 	INT DisplayIndex;
 	SDL_Rect DisplaySize;
 	SWORD JoyAxis[SDL_CONTROLLER_AXIS_MAX];
+	BYTE KeyHeld[256]; // EInputKey: whether the last thing heard of the key is that it went down
 	SWORD MoveStick[2];	// the left stick's X and Y before any dead zone: the move stick (TickMoveStick)
 	void UpdatePadAxis( INT Axis, INT NewValue );	// one stick or trigger value, read from the pad's state
 	void TickMoveStick( FLOAT DeltaTime );
@@ -95,6 +98,8 @@ private:
 	FNSDLInputTest* InputTest;	// the input test channel (-INPUTTEST=), NULL without it
 	friend class FNSDLInputTest;
 	UBOOL QuitRequested;
+	UBOOL Drawing;	// between Lock and Unlock
+	TArray<FString> LateCommands;	// commands on the window's size that came while Drawing
 	DOUBLE InputUpdateTime;	// DOUBLE: see TickInput
 
 	// Info saved during captures and fullscreen sessions.

@@ -239,6 +239,9 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 			Out->Logf( "RELAUNCH is not available while playing on a server, after one has sent a package, or from a key." );
 			return 1;
 		}
+		char Parms[4096];
+		appRelaunchParms( Cmd, Parms, ARRAY_COUNT(Parms) );
+		Cmd = Parms;
 		Out->Logf( "Relaunch: %s", Cmd );
 #ifdef PLATFORM_WIN32
 		char ThisFile[256];
@@ -1080,7 +1083,7 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 	debugf( NAME_Log, "LaunchURL %s", URL );
 
 	// A web address only: anything else names a program or a file.
-	if( appStrnicmp( URL, "http://", 7 )!=0 && appStrnicmp( URL, "https://", 8 )!=0 )
+	if( !appIsBrowserURL( URL ) )
 	{
 		appSprintf( Error256, LocalizeError("UrlFailed") );
 		return;
@@ -1094,6 +1097,133 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 }
 
 /*-----------------------------------------------------------------------------
+	Names from scripts and packages.
+-----------------------------------------------------------------------------*/
+
+//
+// The settings that name folders to write and clean: they come from the ini file alone. SET never changes them, and
+// nothing writes them while the game runs.
+//
+CORE_API UBOOL appIsProtectedSection( const char* Section )
+{
+	return appStricmp( Section, "Core.System" )==0;
+}
+
+//
+// The last part of a path: the name of the file alone.
+//
+CORE_API const char* appFileNameOnly( const char* Path )
+{
+	for( const char* c=Path; *c; c++ )
+		if( *c=='/' || *c=='\\' || *c==':' )
+			Path = c+1;
+	return Path;
+}
+
+//
+// Whether a path stays in the folder of the game: it is relative to System and goes up only once, at its start.
+//
+CORE_API UBOOL appIsGamePath( const char* Path )
+{
+	guard(appIsGamePath);
+	if( *Path=='/' || *Path=='\\' || appStrchr(Path,':') )
+		return 0;
+	for( INT Part=0; ; Part++ )
+	{
+		// Windows ignores spaces and dots at the end of a name.
+		INT   Len=0, Dots=0;
+		UBOOL Others=0;
+		for( ; Path[Len] && Path[Len]!='/' && Path[Len]!='\\'; Len++ )
+		{
+			if( Path[Len]=='.' )
+				Dots++;
+			else if( Path[Len]!=' ' )
+				Others = 1;
+		}
+		if( Dots>1 && !Others && (Part || Len!=2) )
+			return 0;
+		if( !Path[Len] )
+			return 1;
+		Path += Len+1;
+	}
+	unguard;
+}
+
+//
+// The command line for a new start of the game. Of the options that name files, a log and an ini in the System folder
+// are kept. The options are looked for anywhere in a part, as Parse does.
+//
+CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
+{
+	guard(appRelaunchParms);
+	INT Used = 0;
+	*Result  = 0;
+	while( *Parms )
+	{
+		// The next part. Quotes keep spaces together.
+		char  Part[1024], Text[1024];
+		INT   PartLen=0, TextLen=0;
+		UBOOL Quoted=0, Allowed=1;
+		while( *Parms==' ' )
+			Parms++;
+		for( ; *Parms && (Quoted || *Parms!=' '); Parms++ )
+		{
+			const char Char = (BYTE)*Parms<' ' ? ' ' : *Parms;
+			if( PartLen>=(INT)ARRAY_COUNT(Part)-1 )
+				Allowed = 0;
+			else
+				Part[PartLen++] = Char;
+			if( *Parms=='"' )
+				Quoted = !Quoted;
+			else if( TextLen<(INT)ARRAY_COUNT(Text)-1 )
+				Text[TextLen++] = Char;
+		}
+		Part[PartLen] = Text[TextLen] = 0;
+
+		static const char* Options[] = { "LOG=",  "INI=",  "EXEC=", "INPUTTEST=" };
+		static const char* Exts   [] = { ".log",  ".ini",  NULL,    NULL         };
+		for( INT i=0; i<ARRAY_COUNT(Options) && Allowed; i++ )
+		{
+			for( const char* Found=appStrfind(Text,Options[i]); Found && Allowed; Found=appStrfind(Found+1,Options[i]) )
+			{
+				const char* Value = Found + appStrlen(Options[i]);
+				const INT   Len   = appStrlen( Value );
+				Allowed = Exts[i] && Len>=4 && appStricmp( Value+Len-4, Exts[i] )==0;
+				for( ; *Value && Allowed; Value++ )
+					Allowed = appIsAlnum(*Value) || *Value=='_' || *Value=='-' || *Value=='.';
+			}
+		}
+		if( !PartLen )
+			continue;
+		if( Allowed && Used+PartLen+2<=Size )
+		{
+			if( Used )
+				Result[Used++] = ' ';
+			appStrcpy( Result+Used, Part );
+			Used += PartLen;
+		}
+		else
+			debugf( NAME_Warning, "Relaunch: %s is not allowed", Part );
+	}
+	unguard;
+}
+
+//
+// Whether an address is one for a web browser: http or https.
+//
+CORE_API UBOOL appIsBrowserURL( const char* URL )
+{
+	guard(appIsBrowserURL);
+	for( const char* c=URL; *c; c++ )
+		if( (BYTE)*c<=' ' || *c=='"' || *c=='<' || *c=='>' || *c=='|' || *c=='`' )
+			return 0;
+	return
+		appStrnicmp( URL, "http://",  7 )==0
+	||	appStrnicmp( URL, "https://", 8 )==0;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	FGlobalPlatform file finding.
 -----------------------------------------------------------------------------*/
 
@@ -1103,6 +1233,10 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 UBOOL appFindPackageFile( const char* In, const FGuid* Guid, char* Out )
 {
 	guard(appFindPackageFile);
+
+	// Only from this computer while the game runs.
+	if( GIsRunning && !GIsEditor && (In[0]=='/' || In[0]=='\\') && (In[1]=='/' || In[1]=='\\') )
+		return 0;
 
 	// Don't return it if it's a library.
 	if( strlen(In)>4 && stricmp( In + strlen(In) - (sizeof(DLLEXT)-1), DLLEXT )==0 )
@@ -1690,7 +1824,8 @@ void SetConfigString
 )
 {
 	guard(SetConfigString);
-	GConfigCache.SetString( Section, Key, Value, Filename );
+	if( !GIsRunning || GIsEditor || !appIsProtectedSection( Section ) )
+		GConfigCache.SetString( Section, Key, Value, Filename );
 	unguard;
 }	
 

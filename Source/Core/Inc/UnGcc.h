@@ -82,6 +82,7 @@ enum {CACHE_LINE_SIZE   = 32}; // Cache line size.
 #endif
 
 // Variable arguments.
+// The message has to be an array: its size is the limit.
 #define GET_VARARGS(msg,fmt)	\
 {	\
 	va_list ArgPtr;	\

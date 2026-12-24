@@ -433,6 +433,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 	// Variables.
 	DWORD LoadFlags;
 	UBOOL BadTable;		// Whether the header or a table was found bad while loading them.
+	UBOOL NewerFile;	// Whether a newer version of the game wrote the file.
 	INT FileSize;
 	CHAR Status[256];
 
@@ -468,6 +469,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		// Read summary from file.
 		Success = 0;
 		BadTable = 0;
+		NewerFile = 0;
 		guard(LoadSummary);
 		*this << Summary;
 		ArVer = Summary.FileVersion;
@@ -479,12 +481,18 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 
 		// Check tag.
 		guard(CheckTag);
-		if( Summary.Tag != PACKAGE_FILE_TAG )
+		if( BadTable || Summary.Tag != PACKAGE_FILE_TAG )
 			return;
 		unguard;
 
 		// Validate the summary.
 		guard(CheckVersion);
+		enum {VERSION_NEW_HEADER=68};	// From this version on the header is another one, and its counts are not these.
+		if( (Summary.FileVersion & 0xffff) >= VERSION_NEW_HEADER )
+		{
+			NewerFile = 1;
+			return;
+		}
 		if( Summary.FileVersion < PACKAGE_MIN_VERSION )
 			if( !GSystem->YesNof( LocalizeQuery("OldVersion"), Filename ) )
 				throw( LocalizeError("Aborted") );
@@ -492,8 +500,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 
 		// The tables must fit the file. The sizes are those of the shortest entry of each table.
 		if
-		(	BadTable
-		||	!TableFits( Summary.NameCount,     Summary.NameOffset,     5  )
+		(	!TableFits( Summary.NameCount,     Summary.NameOffset,     5  )
 		||	!TableFits( Summary.ImportCount,   Summary.ImportOffset,   4  )
 		||	!TableFits( Summary.ExportCount,   Summary.ExportOffset,   8  )
 		||	!TableFits( Summary.HeritageCount, Summary.HeritageOffset, 16 ) )

@@ -1061,8 +1061,11 @@ const char* appStrfind( const char* str, const char* find )
 //
 CORE_API void VARARGS appThrowf( const char* Fmt, ... )
 {
+	// An error that is thrown again is an argument here and still in the static text.
 	static char TempStr[4096];
-	GET_VARARGS(TempStr,Fmt);
+	char Text[4096];
+	GET_VARARGS(Text,Fmt);
+	appStrcpy( TempStr, Text );
 	// Print the message before throwing, so a throw that nothing catches still names its cause.
 	fprintf( stdout, "[appThrowf] %s\n", TempStr );
 	fflush( stdout );
@@ -1602,6 +1605,9 @@ static char GLanguage[32]="int";
 CORE_API const char* Localize( const char* Section, const char* Key, const char* Package, const char* LangExt )
 {
 	guard(Localize);
+
+	// The package is a name, not a path.
+	Package = appFileNameOnly( Package );
 	FString Filename;	// a path of any length
 	LangExt = LangExt ? LangExt : GLanguage;
 TryAgain:

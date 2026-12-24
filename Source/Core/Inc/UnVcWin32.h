@@ -57,6 +57,7 @@ enum {CACHE_LINE_SIZE   = 32}; // Cache line size.
 #define STDCALL		__stdcall				/* Standard calling convention */
 
 // Variable arguments.
+// The message has to be an array: its size is the limit.
 #define GET_VARARGS(msg,fmt) {va_list va_;va_start(va_,fmt); appVsnprintf(msg,ARRAY_COUNT(msg),fmt,va_);va_end(va_);}
 // Compiler name.
 #ifdef _DEBUG

@@ -285,6 +285,12 @@ public:
 		Ar << AR_INDEX(N.iCollisionBound) << AR_INDEX(N.iRenderBound);
 		Ar << N.iZone[0] << N.iZone[1];
 		Ar << N.NumVertices;
+		if( Ar.IsLoading() && N.NumVertices>MAX_NODE_VERTICES )
+		{
+			// The renderer has room for so many and those that clipping adds.
+			debugf( NAME_Warning, "A BSP node with %i vertices, the limit is %i", (INT)N.NumVertices, (INT)MAX_NODE_VERTICES );
+			N.NumVertices = MAX_NODE_VERTICES;
+		}
 		Ar << N.iLeaf[0] << N.iLeaf[1];
 		return Ar;
 		unguard;
