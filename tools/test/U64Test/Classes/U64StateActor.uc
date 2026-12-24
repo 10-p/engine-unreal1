@@ -6,6 +6,13 @@ class U64StateActor expands Info;
 
 var int Stage;
 
+// A state change inside a statement: the rest of the statement still runs, then the new state begins.
+function int Jump()
+{
+	GotoState( 'Jumped', 'Here' );
+	return 1;
+}
+
 auto state Running
 {
 Begin:
@@ -14,14 +21,23 @@ Begin:
 	Goto( 'Second' );
 Second:
 	Stage = 2;
+	Stage = Stage + Jump() + Min( Len( "a text that moves the end of this code away from the new state's" ), 0 );
+	Stage = 9;
+}
+
+state Jumped
+{
+Here:
+	if( Stage == 3 )
+		Stage = 4;
 	GotoState( 'Finished' );
 }
 
 state Finished
 {
 Begin:
-	if( Stage == 2 )
-		Stage = 3;
+	if( Stage == 4 )
+		Stage = 5;
 	if( U64Game(Level.Game) != None )
-		U64Game(Level.Game).StateDone( Stage == 3 );
+		U64Game(Level.Game).StateDone( Stage == 5 );
 }

@@ -54,6 +54,35 @@ function OutByteThenInt( out byte OB, int X )	{ OB = X; }
 function Actor RetAfterObjs( Actor A1, Actor A2, int I )	{ return A2; }
 function int RetIntAfterObjs( Actor A1, Actor A2, int I )	{ return I; }
 
+function int CountOver( Actor Nobody )
+{
+	local Actor It;
+	local int n;
+
+	n = 10;
+	foreach Nobody.AllActors( class'Actor', It )
+		n++;
+	return n;
+}
+function int BreakInsideIf( int i )
+{
+	local int n;
+
+	n = 1;
+	switch( i )
+	{
+		case 3:
+			if( n == 1 )
+				break;
+			n = 2;
+			break;
+		default:
+			n = 3;
+			break;
+	}
+	return n;
+}
+
 event InitGame( string Options, out string Error )
 {
 	Super.InitGame( Options, Error );
@@ -102,6 +131,8 @@ function RunTests()
 	local Pawn P;
 	local float F;
 	local PointRegion ZeroRegion;
+	local NavigationPoint Nav;
+	local int SpecFlags, SpecDistance;
 
 	// Preconditions: the values the None cases overwrite must be live.
 	Report( Region.Zone != None, "precondition_region_zone" );
@@ -175,6 +206,19 @@ function RunTests()
 	Report( n > 10, "foreach_allactors" );
 	n = 0;	foreach AllActors( class'Actor', It ) { n++; if( n == 3 ) break; }
 	Report( n == 3, "foreach_break" );
+	Report( CountOver( Nobody ) == 10, "foreach_over_none" );
+	Report( BreakInsideIf( 3 ) == 1 && BreakInsideIf( 4 ) == 3, "switch_break_inside_if" );
+
+	// Arguments that name nothing.
+	C = None;	Report( DynamicLoadObject( "Engine.Light", C ) == None, "load_object_without_class" );
+	F = 0;		Report( Normal( vect(1,0,0) * F / F ) == vect(0,0,0), "normal_of_no_number" );
+	A = self;	OutA = self;
+	foreach AllActors( class'NavigationPoint', Nav )
+	{
+		Nav.describeSpec( 1000000, A, OutA, SpecFlags, SpecDistance );
+		break;
+	}
+	Report( Nav != None && A == None && OutA == None, "describe_missing_path" );
 }
 
 defaultproperties

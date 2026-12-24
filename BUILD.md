@@ -408,6 +408,9 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   once at most), the package of a localized text is a name without a path, an object's config is a file in the System
   folder, and no package is loaded from a network share (`\\server\...`) while the game runs. A package whose header or
   tables do not fit the file is refused with a message.
+- **Numbers in packages.** The counts and indices of models, textures (fire and water too), meshes and sounds are checked
+  once, when they are loaded or first used. A wrong one is replaced or left out, with a warning that names the object.
+  Script code that ends inside an instruction is an error.
 - **Playing on a server.** `appServerScript()` is true while the level comes from a remote server, and on a client from
   the first package opened that a server sent (a `.uxx` or `.tmp` file, by any path) until the game exits. `RELAUNCH`,
   commandlets started by script (`Commandlet.Main`) and the log files of `StatLogFile` and `TimeDemo` are then not
@@ -415,10 +418,12 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   packages once it has left. An address outside the game opens only when it is http or https and has no spaces, quotes or
   `<`, `>`, `|`, on any level.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
-  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
+  the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit). The last
+  packets of a client whose connection has ended open no new one for 5 seconds.
 - **A player's calls.** `ServerReStartGame` starts the map again only once the match has ended for that player (the pawn
   is in its `GameEnded` state), and `ShowPath` makes one path marker a second per player. A call at another time is
   ignored (`DevNet` in the log).
+- **Downloads.** A client takes a package of 1 GB at most, and not more of it than the server announced.
 - **Relaunch.** `RELAUNCH <arguments>` (Epic's command; the multiplayer server menu's dedicated start sends
   `<url> -server`): the game exits and its running executable starts again with the arguments. On Windows it starts
   at the command, as Epic's did; on Linux once the old process has ended. With `-server` the game binary is the
@@ -427,12 +432,14 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   takes `LOG=`, `INI=` and `USERINI=` only with the plain name of a `.log` or `.ini` file, which is one in the System
   folder, and leaves out the other options that name files or settings (`EXEC=`, `INPUTTEST=`, `-ini:` and others); the log
   has a warning for each argument left out.
+- **The player's class.** A class that the address or `[DefaultPlayer] Class` names and that is gone, or is none for a
+  player, gives way to the one of `DefUser.ini`, then to the game's own.
 - **Language.** `[Engine.Engine] Language` (`Init: Language: <ext>` in the log); localized properties are read from
   `<Package>.<lang>`, falling back to `<Package>.int` per key.
 - **Game pads.** `[NSDLDrv.NSDLClient] UseJoystick` (on by default) is read every tick, so the game's own option
-  opens or closes the first pad at once; pads hot-plug; sticks and triggers are read from the pad's state. The left
-  stick is the move stick: its dead zone (`DeadZoneXYZ`, 0.1) is radial, so every direction between the axes keeps
-  both of its parts. Out of it a player with physics gets the direction at full length on the bindings, so it sets off
+  (`windrv.windowsclient usejoystick`, which `GET` and `SET` take for this client's) opens or closes the first pad at
+  once; pads hot-plug; sticks and triggers are read from the pad's state. The left stick is the move stick: its dead
+  zone (`DeadZoneXYZ`, 0.1) is radial, so every direction between the axes keeps both of its parts. Out of it a player with physics gets the direction at full length on the bindings, so it sets off
   at once as on a key, and, with `PadTiltSpeed` (on unless the ini says False), the tilt past the dead zone is that share
   of full speed (`GMoveStickPawn`, `GMoveStickSpeed`, read in `APawn::calcVelocity`). On a client of a server the server
   moves the player at its own speed and corrects the client. With the switch off, a tilt below `PadWalkTilt` (0.5 of the
@@ -446,8 +453,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   viewport's width in `PadCursorSeconds` at full tilt), A clicks, Back and B are Escape, Start is Enter, the D-pad is the
   arrow keys (`GPadMenuKeys`), and the keys bound to `Fire` and `AltFire` click left and right. The mouse's own motion (a
   touch's on Android) takes the cursor back. A menu that waits for a key to bind gets the pad's own keys.
-- **Saves** sort their name, import and export tables with a stable sort, so the same save gives the same file on
-  every platform.
+- **Saves** are made where the game runs: `SAVEGAME` at a client of a server says so. They sort their name, import and
+  export tables with a stable sort, so the same save gives the same file on every platform.
 
 ## Release archives
 
