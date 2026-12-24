@@ -1908,7 +1908,15 @@ UClass* FObjectManager::LoadClass( UClass* BaseClass, UObject* InParent, const c
 	{
 		UClass* Class = (UClass*)GObj.LoadObject( UClass::StaticClass, InParent, InName, Filename, LoadFlags | LOAD_Throw, Sandbox );
 		if( Class && !Class->IsChildOf(BaseClass) )
+#ifdef __EMSCRIPTEN__
+		{
+			// A throw would escape the catch below and abort the module.
+			SafeLoadError( LoadFlags, "", LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetParent()->GetName(), BaseClass->GetName() );
+			return NULL;
+		}
+#else
 			appThrowf( LocalizeError("LoadClassMismatch"), Class->GetFullName(), BaseClass->GetParent()->GetName(), BaseClass->GetName() );
+#endif
 		return Class;
 	}
 	catch( char* Error )
