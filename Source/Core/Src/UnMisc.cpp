@@ -1951,10 +1951,6 @@ UBOOL appFindPackageFile( const TCHAR* In, const FGuid* Guid, TCHAR* Out, INT Ex
 	if( appStrlen(In)>=ARRAY_COUNT(Temp) )
 		return 0;
 
-	// Only from this computer while the game runs.
-	if( GIsRunning && !GIsEditor && (In[0]=='/' || In[0]=='\\') && (In[1]=='/' || In[1]=='\\') )
-		return 0;
-
 	// Don't return it if it's a library.
 	if( appStrlen(In)>appStrlen(DLLEXT) && appStricmp( In + appStrlen(In)-appStrlen(DLLEXT), DLLEXT )==0 )
 		return 0;
