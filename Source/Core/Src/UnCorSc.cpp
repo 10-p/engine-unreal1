@@ -2755,7 +2755,11 @@ void UObject::execDynamicLoadObject( FFrame& Stack, BYTE*& Result )
 	P_GET_OBJECT(UClass,Class);
 	P_FINISH;
 
-	*(UObject**)Result = GObj.LoadObject( Class, NULL, Name, NULL, LOAD_NoWarn | LOAD_KeepImports, NULL );
+	*(UObject**)Result = NULL;
+	if( Class )
+		*(UObject**)Result = GObj.LoadObject( Class, NULL, Name, NULL, LOAD_NoWarn | LOAD_KeepImports, NULL );
+	else
+		Stack.ScriptWarn( 0, "DynamicLoadObject: Missing Class" );
 
 	unguardexecSlow;
 }
