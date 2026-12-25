@@ -12,6 +12,13 @@ from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parents[2] / "Engine" / "Config"
 
+# XOpenGL's GL profile, VSync and buffers: natively the driver's compiled defaults.
+XOPENGL_WEB_KEYS = (
+    "OpenGLVersion=ES_WEBGL",
+    "UseVSync=Adaptive",
+    "UseBufferInvalidation=False",
+)
+
 
 def replace(text, old, new):
     if text.count(old) != 1:
@@ -32,6 +39,9 @@ def native_default(text):
     tcp, rest = tcp.split("\n[", 1)
     tcp = replace(tcp, "MaxClientRate=20000", "MaxClientRate=1000000")
     text = head + "[IpDrv.TcpNetDriver]\n" + tcp + "\n[" + rest
+    text = replace(text, "; Web: OpenGLVersion is ES_WEBGL whatever this says.\n", "")
+    for line in XOPENGL_WEB_KEYS:
+        text = replace(text, line + "\n", "")
     # The desktop window: fullscreen at the display's own resolution.
     return replace(text, "StartupFullscreen=False\n", "StartupFullscreen=False\nBorderlessFullscreen=True\n")
 

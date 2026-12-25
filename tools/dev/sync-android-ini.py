@@ -15,10 +15,15 @@ here = os.path.dirname(os.path.abspath(__file__))
 cfg = os.path.join(here, '..', '..', 'Engine', 'Config')
 out_dir = os.path.join(cfg, 'android')
 
-# (file, section, key, native value expected, Android value or None to leave the key out)
+# (file, section, key, native value expected or None when the native file must not have it, Android value or None to
+# leave the key out)
 DELTAS = [
     # The window is the whole screen: the client does not read this key on Android.
     ('Default.ini', 'NSDLDrv.NSDLClient', 'BorderlessFullscreen', 'True', None),
+] + [
+    # XOpenGL on GLES 3.0: the web's profile and feature set.
+    ('Default.ini', 'XOpenGLDrv.XOpenGLRenderDevice', key, None, value) for key, value in (
+        ('OpenGLVersion', 'ES_WEBGL'), ('UseVSync', 'On'), ('UseBufferInvalidation', 'False'))
 ]
 
 def build(name):
@@ -30,6 +35,15 @@ def build(name):
         if f != name:
             continue
         cur = None; done = False
+        if native is None:
+            head = lines.index('[' + section + ']')
+            end = head + 1
+            while end < len(lines) and '=' in lines[end]:
+                if lines[end].startswith(key + '='):
+                    sys.exit('%s [%s] %s: the native file has it, this script expects it not to: update DELTAS' % (name, section, key))
+                end += 1
+            lines.insert(end, key + '=' + android)
+            continue
         for i, line in enumerate(lines):
             m = re.match(r'\[(.+)\]\s*$', line)
             if m:

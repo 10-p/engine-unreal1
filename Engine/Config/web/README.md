@@ -4,8 +4,8 @@
 (`Source/Unreal/CMakeLists.txt`, which also relinks when they change), and `appInit` derives `Unreal.ini` and `User.ini`
 from them at boot. `Default.ini` carries the web's settings, among them the `[WebRTCDrv.WebRTCNetDriver]` and
 `[ProxyNetDrv.ProxyNetDriver]` sections a native install's inis do not have, the web's client and HUD defaults, and no
-save-slot names. Its render device is NOpenGLESDrv, as in the native and Android inis; the launcher's Software and Null
-entries pass their `-*RENDERER` switch.
+save-slot names. Its render device is NOpenGLESDrv, as in the native and Android inis; the launcher's other renderers
+pass their `-*RENDERER` switch.
 
 `../Default.ini` and `../DefUser.ini` are the native pair, which `tools/dev/sync-native-ini.py` writes from this one with
 the differences the script lists and the native release archives ship in `System/`; `tools/dev/sync-android-ini.py`
@@ -19,7 +19,7 @@ Every default ini this repo ships opens with a section of its own:
 
 ```ini
 [ConfigVersion]
-Version=3
+Version=4
 ```
 
 `appInit` makes a player's `Unreal.ini` as a byte copy of `Default.ini` on the first run and never refreshes it, so the
@@ -44,3 +44,4 @@ whitespace-only changes do not bump. The frontend's `ini-config-version` pre-com
 | 1 | The defaults when the number was introduced: an `Unreal.ini` without the section may lack any of them. |
 | 2 | The community master servers in `[Engine.GameEngine] ServerActors` and `[UBrowserAll]`, and `[ProxyNetDrv.ProxyNetDriver]`. |
 | 3 | `[ufront.Servers]`, the original rules for servers. Without the section all of them are off. |
+| 4 | `[XOpenGLDrv.XOpenGLRenderDevice]` and `[OpenGLDrv.OpenGLRenderDevice]`, the settings of XOpenGL and UTGLR. Without them each takes its compiled defaults: UTGLR without antialiasing, trilinear and anisotropic filtering. |
