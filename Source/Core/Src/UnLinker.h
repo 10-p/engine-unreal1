@@ -335,12 +335,14 @@ class ULinkerLoad : public ULinker, public FArchive
 	INT						ExportHash[256];
 	TArray<FLazyLoader*>	LazyLoaders;
 	FArchive*				Loader;
+	UBOOL					FileIsCopy;			// Whether the file is one that ReadCopy made: it goes away with the linker.
 
 	// Constructor; all errors here throw exceptions which are fully recoverable, but for a file whose header or tables
 	// are bad: it leaves Success at 0, for GetPackageLinker to report.
 	ULinkerLoad( UObject* InParent, const TCHAR* InFilename, DWORD InLoadFlags )
 	:	ULinker( InParent, InFilename )
 	,	LoadFlags( InLoadFlags )
+	,	FileIsCopy( 0 )
 	{
 		guard(ULinkerLoad::ULinkerLoad);
 		debugf( TEXT("Loading: %s"), InParent->GetFullName() );
@@ -1027,9 +1029,27 @@ private:
 		if( Loader )
 			delete Loader;
 		Loader = NULL;
+		if( FileIsCopy )
+			GFileManager->Delete( *Filename );
 
 		Super::Destroy();
 		unguardobj;
+	}
+
+	// Go on with a copy of the file: the file itself is about to be replaced.
+	UBOOL ReadCopy( const TCHAR* CopyName )
+	{
+		guard(ULinkerLoad::ReadCopy);
+		FArchive* Copy = GFileManager->Copy( CopyName, *Filename ) ? GFileManager->CreateFileReader( CopyName ) : NULL;
+		if( !Copy )
+			return 0;
+		Copy->Seek( Loader->Tell() );
+		delete Loader;
+		Loader     = Copy;
+		FileIsCopy = 1;
+		Filename   = CopyName;
+		return 1;
+		unguard;
 	}
 
 	// FArchive interface.

@@ -2725,11 +2725,11 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), *FillText( LocalizeProgress("Saving"), Filename ) );
 	UBOOL Success = 0;
 
-	// If we have a loader for the package, unload it to prevent conflicts. With KeepLoader one of another file stays,
-	// without its lazy data: a network connection numbers the objects by it.
+	// If we have a loader for the package, unload it to prevent conflicts. With KeepLoader it stays, without its
+	// lazy data: network connections number the objects by it.
 	ULinkerLoad* Kept = NULL;
 	for( INT i=0; i<GObjLoaders.Num() && KeepLoader; i++ )
-		if( GetLoader(i)->LinkerRoot==InOuter && GetLoader(i)->Filename!=Filename )
+		if( GetLoader(i)->LinkerRoot==InOuter )
 			Kept = GetLoader(i);
 	if( Kept )
 		Kept->DetachAllLazyLoaders( 1 );
@@ -3038,6 +3038,24 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	}
 	unclock(Time);
 	debugf( NAME_Log, TEXT("Save=%f"), GSecondsPerCycle*1000*Time );
+	if( Success && Kept && Kept->Filename==Filename )
+	{
+		// The file that Kept reads and that clients can download is replaced now.
+		FString CopyName = FString( Filename ) + TEXT(".tmp");
+		if( Kept->ReadCopy( *CopyName ) )
+		{
+			for( TObjectIterator<UPackageMap> It; It; ++It )
+				for( INT i=0; i<It->List.Num(); i++ )
+					if( It->List(i).Linker==Kept && It->List(i).URL!=TEXT("") )
+						It->List(i).URL = CopyName;
+		}
+		else
+		{
+			GFileManager->Delete( TempFilename );
+			GWarn->Logf( TEXT("%s"), *FillText( LocalizeError("SaveWarning"), Filename ) );
+			Success = 0;
+		}
+	}
 	if( Success )
 	{
 		// Move the temporary file.
