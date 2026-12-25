@@ -435,6 +435,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 	UBOOL BadTable;		// Whether the header or a table was found bad while loading them.
 	UBOOL NewerFile;	// Whether a newer version of the game wrote the file.
 	INT FileSize;
+	UBOOL FileIsCopy;	// Whether the file is one that ReadCopy made: it goes away with the linker.
 	CHAR Status[256];
 
 	// Constructor; all errors here throw exceptions which are fully recoverable, but for a file whose header or tables
@@ -443,6 +444,7 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 	:	ULinker( InParent, InFilename )
 	,	FArchiveFileLoad( InFilename )
 	,	LoadFlags( InLoadFlags )
+	,	FileIsCopy( 0 )
 	{
 		guard(ULinkerLoad::ULinkerLoad);
 		debugf( "Loading: %s", InParent->GetFullName() );
@@ -891,6 +893,22 @@ class ULinkerLoad : public ULinker, public FArchiveFileLoad
 		unguard;
 	}
 
+	// Go on with a copy of the file: the file itself is about to be replaced.
+	UBOOL ReadCopy( const char* CopyName )
+	{
+		guard(ULinkerLoad::ReadCopy);
+		FILE* Copy = appCopyFile( Filename, CopyName ) ? appFopen( CopyName, "rb" ) : NULL;
+		if( !Copy )
+			return 0;
+		appFseek( Copy, Tell(), USEEK_SET );
+		appFclose( File );
+		File       = Copy;
+		FileIsCopy = 1;
+		appStrncpy( Filename, CopyName, ARRAY_COUNT(Filename) );
+		return 1;
+		unguard;
+	}
+
 private:
 	// Return the loaded object corresponding to an export index; any errors are fatal.
 	UObject* CreateExport( INT Index )
@@ -1084,6 +1102,12 @@ private:
 		// Remove from object manager, if it has been added.
 		GObj.Loaders.RemoveItem( this );
 
+		if( FileIsCopy )
+		{
+			appFclose( File );
+			File = NULL;
+			appUnlink( Filename );
+		}
 		ULinker::Destroy();
 		unguardobj;
 	}

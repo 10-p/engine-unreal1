@@ -2279,7 +2279,7 @@ public:
 //
 // Save one specific object into an Unrealfile.
 //
-UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLevelFlags, const char* Filename, UBOOL NoWarn, UBOOL KeepLoader )
+UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLevelFlags, const char* Filename, UBOOL NoWarn, FPackageMap* NetMap )
 {
 	guard(FObjectManager::SavePackage);
 	check(InParent);
@@ -2311,12 +2311,16 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 	GSystem->StatusUpdatef( 0, 0, LocalizeProgress("Saving"), Filename );
 	UBOOL Success = 0;
 
-	// If we have a load-linker for the package, unload it. With KeepLoader one of another file stays: a network
-	// connection numbers the objects by it.
+	// If we have a load-linker for the package, unload it. One of NetMap stays: network connections number the objects
+	// by it.
+	ULinkerLoad* Kept = NULL;
+	for( INT i=0; NetMap && i<NetMap->Num(); i++ )
+		if( (*NetMap)(i).Parent==InParent )
+			Kept = (*NetMap)(i).Linker;
 	guard(UncacheLoader);
 	for( INT i=0; i<Loaders.Num(); i++ )
 	{
-		if( GetLoader(i)->LinkerRoot==InParent && !(KeepLoader && appStricmp( GetLoader(i)->Filename, Filename )!=0) )
+		if( GetLoader(i)->LinkerRoot==InParent && GetLoader(i)!=Kept )
 		{
 			debugf( NAME_Log, "Uncaching loader for: %s", GetLoader(i)->Filename );
 			delete Loaders(i);
@@ -2564,6 +2568,25 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 		delete Linker;
 	}
 	uunclock(Time); debugf(NAME_Log,"Save=%f",GSecondsPerCycle*1000*Time);
+	if( Success && Kept && appStricmp( Kept->Filename, Filename )==0 )
+	{
+		// The file that Kept reads and that clients can download is replaced now.
+		char CopyName[256];
+		appStrncpy( CopyName, Filename, ARRAY_COUNT(CopyName) );
+		appStrncat( CopyName, ".tmp", ARRAY_COUNT(CopyName) );
+		if( Kept->ReadCopy( CopyName ) )
+		{
+			for( INT i=0; i<NetMap->Num(); i++ )
+				if( (*NetMap)(i).Linker==Kept && (*NetMap)(i).URL[0] )
+					appStrncpy( (*NetMap)(i).URL, CopyName, ARRAY_COUNT((*NetMap)(i).URL) );
+		}
+		else
+		{
+			appUnlink( TempFilename );
+			GSystem->Warnf( LocalizeError("SaveWarning"), Filename );
+			Success = 0;
+		}
+	}
 	if( Success )
 	{
 		// Move the temporary file.
