@@ -1776,7 +1776,7 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 				while( *Str==' ' )
 					Str++;
 				if( appIsLockedSetting( Property->GetOwnerClass()->GetPathName(), Property->GetName() ) )
-					Ar.Logf( NAME_ExecWarning, TEXT("%s cannot be changed while playing on a server or after one has sent a package"), PropertyName );
+					Ar.Logf( NAME_ExecWarning, TEXT("%s cannot be changed: see [ufront.Servers] in the ini"), PropertyName );
 				else
 					GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
 			}
@@ -2701,7 +2701,7 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 
 	// The level of a server is not kept: its script would come back with it in a later game.
 	UPackage* Package = Cast<UPackage>( InOuter );
-	if( !GIsEditor && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
+	if( !GIsEditor && !GOriginalServerSaves && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
 	{
 		debugf( NAME_Log, TEXT("A server's level is not saved") );
 		return 0;

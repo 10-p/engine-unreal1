@@ -1553,10 +1553,13 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a setting stays as it is now: the folders of the game and of its logs, while playing on a server.
+// Whether a setting stays as it is now: the folders of the game and of its logs, while playing on a server, and always the
+// section that says what a server may do.
 //
 CORE_API UBOOL appIsLockedSetting( const TCHAR* Section, const TCHAR* Key )
 {
+	if( !GOriginalServerScripts && appStricmp( Section, TEXT("ufront.Servers") )==0 )
+		return 1;
 	return appServerScript()
 	&&	(	appStricmp( Section, TEXT("Core.System") )==0
 		||	appStricmp( Section, TEXT("Engine.StatLog") )==0
@@ -1599,6 +1602,8 @@ static TCHAR GIni[256]=TEXT(""), GUserIni[256]=TEXT("");
 CORE_API FString appRelaunchParms( const TCHAR* Parms )
 {
 	guard(appRelaunchParms);
+	if( GOriginalServerScripts )
+		return Parms;
 	FString Result;
 	while( *Parms )
 	{
@@ -2124,6 +2129,8 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	GConfig->Init( GIni, GUserIni, RequireConfig );
 	appMarkConfigVersion( GIni );
 	appMarkConfigVersion( GUserIni );
+	GConfig->GetBool( TEXT("ufront.Servers"), TEXT("OriginalServerScripts"), GOriginalServerScripts, GIni );
+	GConfig->GetBool( TEXT("ufront.Servers"), TEXT("OriginalServerSaves"), GOriginalServerSaves, GIni );
 	appApplyIniOverrides();
 	if( ParseParam( appCmdLine(), TEXT("safe") ) || appStrfind( appCmdLine(), TEXT("READINI=") ) )
 		GSafeMode = 1;
