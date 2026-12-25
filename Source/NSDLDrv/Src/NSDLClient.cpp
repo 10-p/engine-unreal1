@@ -176,6 +176,19 @@ void UNSDLClient::Destroy()
 {
 	guard(UNSDLClient::Destroy);
 
+	// At exit the client goes before its viewports: their render devices and windows need SDL's video still up.
+	for( INT i=0; i<Viewports.Num(); i++ )
+	{
+		UViewport* Viewport = Viewports(i);
+		if( Viewport->RenDev )
+		{
+			Viewport->RenDev->Exit();
+			delete Viewport->RenDev;
+			Viewport->RenDev = NULL;
+		}
+		Viewport->CloseWindow();
+	}
+
 	Controller = NULL;
 #if defined(__ANDROID__)
 	ExitTouchPad();
