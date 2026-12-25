@@ -4,7 +4,7 @@
 (`Source/Unreal/CMakeLists.txt`, which also relinks when they change), and `appInit` derives `Unreal.ini` and `User.ini`
 from them at boot. `Default.ini` carries the web's settings, among them the `[WebRTCDrv.WebRTCNetDriver]` and
 `[ProxyNetDrv.ProxyNetDriver]` sections a native install's inis do not have, the web's client and HUD defaults, and no
-save-slot names. Its render device is NOpenGLESDrv, as in the native and Android inis; the launcher's other renderers
+save-slot names. Its render device is XOpenGLDrv, as in the native and Android inis; the launcher's other renderers
 pass their `-*RENDERER` switch.
 
 `../Default.ini` and `../DefUser.ini` are the native pair, which `tools/dev/sync-native-ini.py` writes from this one with

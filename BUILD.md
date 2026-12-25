@@ -211,9 +211,9 @@ unshare -rn <repo>/tools/dev/census/play.sh <tree> -NOPENGLESRENDERER "DmDeck16?
 - The GCC runtime and winpthread link statically, so the exe imports only system DLLs and `OpenAL32.dll`, which
   the build copies beside it. `ucc.exe` is the console program.
 - `Source/Unreal/Src/Res/LaunchRes.rc` finds its icon beside itself (the build passes that directory to windres).
-- Renderers: NOpenGLDrv (the default), XOpenGLDrv and UTGLR through the system `opengl32`, SoftDrv and NullDrv. NOpenGLESDrv is not built (`BUILD_NOPENGLESDRV` is
+- Renderers: XOpenGLDrv (the default), UTGLR and NOpenGLDrv through the system `opengl32`, SoftDrv and NullDrv. NOpenGLESDrv is not built (`BUILD_NOPENGLESDRV` is
   off in both presets): a GLES2 context on Windows needs ANGLE's `libEGL.dll`/`libGLESv2.dll` beside the exe. An ini
-  or a saved choice that names it starts on NOpenGLDrv (`persisted render device ... -> preference order` in the
+  or a saved choice that names it starts on XOpenGLDrv (`persisted render device ... -> preference order` in the
   log).
 - The exe is a GUI program: read `System/Unreal.log`. In a console, Ctrl-C, Ctrl-Break or closing it requests a
   clean exit.
@@ -304,7 +304,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   (`GameActivity.applyRenderScale`, `SurfaceHolder.setFixedSize`): the compositor scales it to the screen and the
   engine sees a window of that size. SDL's surface view (`FrameSurface`) scales every touch and mouse position from
   the screen to that surface before SDL reads it, so a position lands where it is drawn at every scale.
-  The launcher's renderer selection, at the bottom of its page (the game's choice, then NOpenGLES, XOpenGL, UTGLR and
+  The launcher's renderer selection, at the bottom of its page (the game's choice, then XOpenGL, NOpenGLES, UTGLR and
   Software; Null for debugging), adds that render device's `-*RENDERER` switch after any command line the launcher was started
   with. The game keeps the device it last started with, also under "The game's choice": a device whose GPU draws the
   default wrong is switched once.
@@ -369,9 +369,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 - **Render devices.** `-NOPENGLRENDERER` (native and Windows), `-NOPENGLESRENDERER` (Linux, the web and Android),
   `-XOPENGLRENDERER`, `-UTGLRRENDERER`, `-SOFTWARERENDERER`, `-NULLRENDERER` pick the device before `Engine->Init`; a switch whose device initializes is
   saved as the player's choice (`[Engine.Engine] ufrontUserRenderDevice`). Without a switch the saved device is used
-  when it is in the build and is a hardware default or the player's choice, else the first of NOpenGLESDrv,
-  NOpenGLDrv, XOpenGLDrv and UTGLR that the build has: NOpenGLDrv on Windows, NOpenGLESDrv elsewhere. The web, native
-  and Android `Default.ini` name NOpenGLESDrv. A device that cannot
+  when it is in the build and is a hardware default or the player's choice, else the first of XOpenGLDrv,
+  UTGLR, NOpenGLESDrv and NOpenGLDrv that the build has. The web, native and Android `Default.ini` name XOpenGLDrv. A device that cannot
   start (a window or GL context the driver cannot give; no WebGL context in the browser; a failed Init) gives way to
   SoftDrv for the rest of the run, in a window without GL (`Render device <device> cannot start: falling back to
   SoftDrv.SoftwareRenderDevice for this run`, once), and `ToggleFullscreen` keeps SoftDrv. Nothing is written to the

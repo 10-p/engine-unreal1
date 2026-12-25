@@ -9,9 +9,9 @@ Based on [fgsfdsfgs/UE1](https://github.com/fgsfdsfgs/UE1). Build details, optio
 
 * **WebAssembly build:** every package in one static wasm that runs on a browser worker thread, with WebGL 2, a file system served by the host page and a frame loop that returns to the browser every frame.
 * **SDL2 client driver (NSDLDrv):** a resizable window that follows its real drawable size, pointer capture in play, game pads with hot-plug.
-* **OpenGL ES renderer (NOpenGLESDrv):** the default hardware renderer on the web, Linux and Android (the Windows builds leave it out), with antialiasing and anisotropic filtering.
-* **OpenGL renderer (NOpenGLDrv):** desktop GL, the default in the Windows builds (an option on Linux), with antialiasing and anisotropic filtering.
-* **OpenGL renderers (XOpenGLDrv, UTGLR):** OldUnreal's XOpenGLDrv and Chris Dohnal's UTGLR, fetched from their forks and built on every target (`-XOPENGLRENDERER`, `-UTGLRRENDERER`; UTGLR through gl4es on the web and Android).
+* **OpenGL ES renderer (NOpenGLESDrv):** on the web, Linux and Android (the Windows builds leave it out), with antialiasing and anisotropic filtering.
+* **OpenGL renderer (NOpenGLDrv):** desktop GL, in the Windows builds and as an option on Linux, with antialiasing and anisotropic filtering.
+* **OpenGL renderers (XOpenGLDrv, UTGLR):** OldUnreal's XOpenGLDrv (the default) and Chris Dohnal's UTGLR, fetched from their forks and built on every target (`-XOPENGLRENDERER`, `-UTGLRRENDERER`; UTGLR through gl4es on the web and Android).
 * **Software renderer (SoftDrv):** its portable C path on every target, with volumetric fog, mesh fog and texture smoothing matched to the original MMX kernels.
 * **Null renderer (NullDrv):** a render device that draws nothing, for headless runs.
 * **WebRTC net driver (WebRTCDrv):** multiplayer and the stock LAN server browser in the browser.
@@ -20,7 +20,7 @@ Based on [fgsfdsfgs/UE1](https://github.com/fgsfdsfgs/UE1). Build details, optio
 * **64-bit and ARM support:** x86_64 and arm64 builds that run the retail 32-bit packages unchanged.
 * **Windows build:** one static MinGW-w64 executable, cross-compiled from Linux or built under MSYS2.
 * **Command-line tool (ucc):** the dedicated server, the script compiler and the other commandlets, on Linux and Windows.
-* **Android build:** a Gradle/NDK project (`Android/`) for Android 7.0 and later: the engine as `libUnreal.so` under SDL's activity, NOpenGLESDrv on the device's OpenGL ES, openal-soft on OpenSL ES, the game folder copied into internal storage from a folder chosen with the system's folder picker (or read in place from shared storage), a resolution scale, an exit prompt on Back, an on-screen pad that is a virtual SDL controller (a touch is the mouse in the menus that show a cursor), hidden while a real pad is used and back on a touch, gyro aiming (a launcher switch, off by default, with horizontal and vertical sensitivities; slowed by the zoom as the mouse is), and a suspended game in the background (no tick, the OpenAL device paused).
+* **Android build:** a Gradle/NDK project (`Android/`) for Android 7.0 and later: the engine as `libUnreal.so` under SDL's activity, XOpenGLDrv on the device's OpenGL ES 3, openal-soft on OpenSL ES, the game folder copied into internal storage from a folder chosen with the system's folder picker (or read in place from shared storage), a resolution scale, an exit prompt on Back, an on-screen pad that is a virtual SDL controller (a touch is the mouse in the menus that show a cursor), hidden while a real pad is used and back on a touch, gyro aiming (a launcher switch, off by default, with horizontal and vertical sensitivities; slowed by the zoom as the mouse is), and a suspended game in the background (no tick, the OpenAL device paused).
 * **GCC and Clang support:** the engine compiles with GCC, Clang, Emscripten and MinGW-w64.
 * **Languages:** localized properties load, so menus and messages follow the chosen language.
 * Editor UI is not supported.

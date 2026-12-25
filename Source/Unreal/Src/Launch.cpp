@@ -367,10 +367,10 @@ static const FRenderSwitch GRenderSwitches[] =
 // Default when nothing is chosen: the first of these the build has.
 static const TCHAR* GRenderPreference[] =
 {
-	TEXT("NOpenGLESDrv.NOpenGLESRenderDevice"),
-	TEXT("NOpenGLDrv.NOpenGLRenderDevice"),
 	TEXT("XOpenGLDrv.XOpenGLRenderDevice"),
 	TEXT("OpenGLDrv.OpenGLRenderDevice"),
+	TEXT("NOpenGLESDrv.NOpenGLESRenderDevice"),
+	TEXT("NOpenGLDrv.NOpenGLRenderDevice"),
 };
 // The class a -*RENDERER switch requested (empty if none) — persisted after a successful Init().
 static FString GRequestedRenderDevice;
