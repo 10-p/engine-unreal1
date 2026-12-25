@@ -2,8 +2,8 @@
 //
 // Under -sOFFSCREEN_FRAMEBUFFER Emscripten draws "framebuffer 0" into a framebuffer of its own (libwebgl.js
 // createOffscreenFramebuffer: a single-sample RGBA texture + a depth renderbuffer) and copies it to the canvas at
-// emscripten_webgl_commit_frame. The context's `antialias` attribute reaches only the canvas, so NOpenGLESDrv
-// antialiases through this.
+// emscripten_webgl_commit_frame. The context's `antialias` attribute reaches only the canvas, so NOpenGLESDrv and
+// OpenGLDrv/UTGLR antialias through this; XOpenGLDrv multisamples framebuffers of its own.
 //
 // ufront_backbuffer_samples(n), called by a render device on its own context: n > 1 on WebGL 2 swaps the emulated
 // framebuffer for a multisampled one (n samples, clamped to MAX_SAMPLES; RGBA8 + DEPTH24_STENCIL8, the depth

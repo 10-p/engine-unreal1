@@ -11,6 +11,7 @@ Based on [fgsfdsfgs/UE1](https://github.com/fgsfdsfgs/UE1). Build details, optio
 * **SDL2 client driver (NSDLDrv):** a resizable window that follows its real drawable size, pointer capture in play, game pads with hot-plug.
 * **OpenGL ES renderer (NOpenGLESDrv):** the default hardware renderer on the web, Linux and Android (the Windows builds leave it out), with antialiasing and anisotropic filtering.
 * **OpenGL renderer (NOpenGLDrv):** desktop GL, the default in the Windows builds (an option on Linux), with antialiasing and anisotropic filtering.
+* **OpenGL renderers (XOpenGLDrv, UTGLR):** OldUnreal's XOpenGLDrv and Chris Dohnal's UTGLR, fetched from their forks and built on every target (`-XOPENGLRENDERER`, `-UTGLRRENDERER`; UTGLR through gl4es on the web and Android).
 * **Software renderer (SoftDrv):** its portable C path on every target, with volumetric fog, mesh fog and texture smoothing matched to the original MMX kernels.
 * **Null renderer (NullDrv):** a render device that draws nothing, for headless runs.
 * **WebRTC net driver (WebRTCDrv):** multiplayer and the stock LAN server browser in the browser.
@@ -30,16 +31,16 @@ The full list, with the medium and small changes, is in the frontend's change in
 ## Building
 
 Builds are 32-bit unless noted and use the CMake presets in `Source/`, so run every `cmake` command from `Source/`.
-The first configure of each preset needs network access: OpenAL Soft, libxmp and (Windows) SDL2 are fetched.
+The first configure of each preset needs network access: the XOpenGLDrv and UTGLR renderers, OpenAL Soft, libxmp, gl4es and (Windows) SDL2 are fetched.
 
 ### Linux x86
-1. Install git, cmake (>= 3.21), make, gcc and g++ with 32-bit (multilib) support, and a 32-bit SDL2.
+1. Install git, cmake (>= 3.21), make, gcc and g++ with 32-bit (multilib) support, and a 32-bit SDL2 and OpenGL.
    * Debian/Ubuntu:
      ```
      sudo dpkg --add-architecture i386 && sudo apt update
-     sudo apt install git cmake make gcc g++ gcc-multilib g++-multilib libsdl2-dev:i386
+     sudo apt install git cmake make gcc g++ gcc-multilib g++-multilib libsdl2-dev:i386 libgl-dev:i386
      ```
-   * Arch/Manjaro: enable `[multilib]`, then `sudo pacman -S git cmake make gcc lib32-glibc lib32-gcc-libs`.
+   * Arch/Manjaro: enable `[multilib]`, then `sudo pacman -S git cmake make gcc lib32-glibc lib32-gcc-libs lib32-mesa`.
      32-bit SDL2 is not in the official repos: install `lib32-sdl2-compat` from the AUR, or build SDL2 yourself (below).
 2. Build:
    ```
@@ -109,7 +110,10 @@ A dedicated server: `./ucc-bin server "DmDeck16?game=UnrealShare.DeathMatchGame"
 * Epic Games wrote Unreal and Unreal Engine 1, whose v400 source this engine is built from.
 * BearIvan (Ivan Sobolevskiy) imported the v200 source, the base of the port, and made it build with MSVC.
 * fgsfds ([fgsfdsfgs/UE1](https://github.com/fgsfdsfgs/UE1)) ported it to GCC and CMake and wrote the SDL2 client, the OpenGL, OpenGL ES and OpenAL drivers and the PS Vita port, with pull requests by BSzili (big-endian fixes, driver fixes, Hor+ widescreen) and babbygremlin (game speed above the standard frame rate).
-* The libraries: OpenAL Soft (Chris Robinson, kcat; LGPL), libxmp, SDL2, glad (David Herberth), glm (G-Truc Creation), TargetArch.cmake (Petroules Corporation) and Emscripten.
+* OldUnreal wrote XOpenGLDrv (Smirftsch, Sebastian "Han" Kaufel, Stijn Volckaert, Marco888, Buggie, Higor, rX; the repository was started by Ryan C. Gordon), used here through the fork 10-p/XOpenGLDrv (BSD-3); the DXT decoder in it is by Benjamin Dobell and Matthäus "Anteru" Chajdas (MIT, via gl4es).
+* Chris Dohnal wrote the UTGLR OpenGLDrv (fork 10-p/utglr-copy), on Daniel Vogel's (Loki) OpenGLDrv.
+* ptitSeb wrote gl4es, on Ryan Hileman's glshim.
+* The libraries: OpenAL Soft (Chris Robinson, kcat; LGPL), libxmp, SDL2, etcpak (Bartosz Taudul), astc-encoder (Arm), glad (David Herberth), glm (G-Truc Creation), TargetArch.cmake (Petroules Corporation) and Emscripten.
 
 ## Note
 

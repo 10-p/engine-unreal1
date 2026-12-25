@@ -72,6 +72,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT EMSCRIPTEN AND NOT ANDROID AND TAR
     COMMENT "Copying $<TARGET_SONAME_FILE_NAME:OpenAL> (openal-soft, the ufront fork) next to the executable")
 endif()
 
+# UE_HAS_GL4ES: gl4es is linked (OpenGLDrv/UTGLR on a GLES context), so the launcher sets its environment.
+if(TARGET gl4es::GL)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE UE_HAS_GL4ES=1)
+endif()
+
 # The web build emits a bare loader (SDLLaunch.{js,wasm,data}, no --shell-file). The frontend owns the host
 # page and injects the heavy glue at runtime; only the thin shims in vendor/glue are linked. Every render
 # device is in the --whole-archive static set; SDL2 is the Emscripten port.
@@ -83,8 +88,8 @@ if(EMSCRIPTEN)
     # default import list.
     "-sASYNCIFY_IMPORTS=['__syscall_openat']"
     # WebGL 2 only (NSDLViewport).
-    # GL_ENABLE_GET_PROC_ADDRESS keeps the entry points resolvable by name; FULL_ES2 gives NOpenGLESDrv the whole
-    # GLES2 API, client-side vertex arrays emulated.
+    # GL_ENABLE_GET_PROC_ADDRESS lets glad (XOpenGL) and gl4es (UTGLR) resolve entry points. FULL_ES2 is required
+    # by UTGLR: gl4es emits client-side vertex arrays, which WebGL rejects, and FULL_ES2 emulates them.
     -sGL_ENABLE_GET_PROC_ADDRESS=1
     -sMAX_WEBGL_VERSION=2
     -sMIN_WEBGL_VERSION=2
@@ -134,7 +139,7 @@ if(EMSCRIPTEN)
     # Emscripten's canvas resize with the viewport read guarded: a lost WebGL context answers it with null.
     "SHELL:--js-library ${CMAKE_SOURCE_DIR}/../vendor/glue/webgl-shim.js"
     # The multisampled emulated back buffer (ufront_backbuffer_samples) for the render devices that draw into
-    # framebuffer 0 (NOpenGLESDrv).
+    # framebuffer 0 (NOpenGLESDrv, OpenGLDrv/UTGLR).
     "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/msaa-backbuffer.js"
   )
   if(UE_WEB_PERF)
@@ -205,6 +210,13 @@ if(EMSCRIPTEN)
   set(META_DEPS)
   ufront_artifact_dep(META_DEPS openal-soft OpenALSoft "${OPENALSOFT_GIT_REPOSITORY}" "${OPENALSOFT_GIT_TAG}")
   ufront_artifact_dep(META_DEPS libxmp libxmp "${LIBXMP_GIT_REPOSITORY}" "${LIBXMP_GIT_TAG}" "${LIBXMP_SOURCE_DIR}")
+  if(BUILD_XOPENGLDRV)
+    ufront_artifact_dep(META_DEPS xopengl XOpenGLDrv "${XOPENGL_GIT_REPOSITORY}" "${XOPENGL_GIT_TAG}")
+  endif()
+  if(BUILD_UTGLR)
+    ufront_artifact_dep(META_DEPS utglr utglr "${UTGLR_GIT_REPOSITORY}" "${UTGLR_GIT_TAG}")
+    ufront_artifact_dep(META_DEPS gl4es GL4ES "${GL4ES_GIT_REPOSITORY}" "${GL4ES_GIT_TAG}" "${GL4ES_SOURCE_DIR}")
+  endif()
   find_program(NODE_EXECUTABLE node REQUIRED)
   # The emitter is an input to the artifact: LINK_DEPENDS forces the relink that re-runs POST_BUILD.
   set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS

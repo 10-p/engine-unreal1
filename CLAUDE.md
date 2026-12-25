@@ -17,6 +17,7 @@ v200 engine. The two engines diverge: never merge from engine-ut99. `ENGINE_VERS
 |-------|------|------|
 | This repo | `10-p/engine-unreal1` | UE1 source → web and native builds |
 | Frontend | `10-p/unreal-frontend-arch-private` | consumes `build-wasm-perf/SDLLaunch/`; host, UI, glue, publishing |
+| Fetched renderers | `10-p/XOpenGLDrv` (`ufront`), `10-p/utglr-copy` (`main`) | edited in their repos; `Source/XOpenGLDrv` and `Source/OpenGLDrv` hold the build glue |
 | Game assets | any local folder (never in git) | an Unreal v226 install; no build reads it |
 | Android app | `Android/` | the Gradle/NDK project: SDL's activity, the launcher, the on-screen pad (BUILD.md "Android") |
 | ARM device port (reference) | [10-p/UE1-funkey](https://github.com/10-p/UE1-funkey) | a SoftDrv port to a small ARM device; read it, do not cherry-pick its device workarounds |
@@ -63,8 +64,8 @@ v200 engine. The two engines diverge: never merge from engine-ut99. `ENGINE_VERS
   repos' comments, no glyphs or capitalised emphasis, no platform asides in shared code (a platform statement
   lives inside its `#ifdef`). A comment that disagrees with the code is a bug: fix one of them. Epic's and the
   upstream fork's comments are theirs: leave them. Log text is not a comment.
-- **Docs** (README.md, BUILD.md, this file, `Engine/Config/web/README.md`, `tools/asmport/NOTES.md`) describe the
-  current state in present tense: no phases, no history, no dates, no owner attributions, no measurements as
+- **Docs** (README.md, BUILD.md, this file, `Engine/Config/web/README.md`, `Source/OpenGLDrv/{PORTING,WEB-INTEGRATION}.md`,
+  `Source/XOpenGLDrv/{ENGINE_CHANGES,WEB_INTEGRATION}.md`, `tools/asmport/NOTES.md`) describe the current state in present tense: no phases, no history, no dates, no owner attributions, no measurements as
   proof. Rewrite from the code; every path, flag, preset and script a doc names must exist.
 - **Names** follow behaviour. Shared CMake options take the `UE_` prefix. Do not rename ini sections or keys
   players may have saved (e.g. `ufrontUserRenderDevice`), exported ABI symbols, or log lines the frontend

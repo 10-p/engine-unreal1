@@ -32,10 +32,27 @@ option(BUILD_STATIC "Link everything into a single binary" OFF)
 # always builds 64-bit. The C++ side does not read this option: PLATFORM_64BITS comes from the compiler (Core.h).
 option(UE_ALLOW_64BIT "Build x86_64 as a 64-bit (LP64) engine instead of demoting to -m32" OFF)
 
+# Render devices, one toggle each. The web build has XOpenGLDrv, OpenGLDrv/UTGLR (through gl4es) and NOpenGLESDrv;
+# natively the option default is NOpenGLESDrv only, and the presets turn on the rest. The sources of XOpenGLDrv and
+# UTGLR are fetched (the block above "# Subprojects"); only their build glue lives in-tree.
+if(EMSCRIPTEN)
+  set(_UFRONT_DEF_XOPENGL ON)
+  set(_UFRONT_DEF_GL4ES ON)
+else()
+  set(_UFRONT_DEF_XOPENGL OFF)
+  set(_UFRONT_DEF_GL4ES OFF)
+endif()
 option(BUILD_NOPENGLDRV "Build NOpenGLDrv (desktop OpenGL)" OFF)
 option(BUILD_NOPENGLESDRV "Build NOpenGLESDrv (GLES2; WebGL 2 on the web)" ON)
+option(BUILD_XOPENGLDRV "Build XOpenGLDrv (OldUnreal's; OpenGL 3.3, GLES 3, WebGL 2)" ${_UFRONT_DEF_XOPENGL})
+option(BUILD_UTGLR "Build OpenGLDrv (UTGLR; desktop OpenGL)" OFF)
+option(USE_GL4ES "Build OpenGLDrv (UTGLR) against gl4es (desktop GL -> GLES2): the web and Android" ${_UFRONT_DEF_GL4ES})
 option(BUILD_SOFTDRV "Build SoftDrv (CPU software renderer; -SOFTWARERENDERER)" ON)
 option(BUILD_NULLDRV "Build NullDrv (a render device that draws nothing; -NULLRENDERER)" ON)
+# USE_GL4ES (UTGLR's GLES back end) implies UTGLR.
+if(USE_GL4ES)
+  set(BUILD_UTGLR ON)
+endif()
 
 # Emscripten / WebAssembly: one static binary, no x86 asm, SDL2 and GLES2 from Emscripten's ports. The web
 # configuration is forced here, so the wasm presets need no -D flags.
@@ -45,12 +62,14 @@ if(EMSCRIPTEN)
   set(LOW_MEMORY OFF)
   set(BUILD_EDITOR ON)            # a runtime dependency (see the option)
   set(BUILD_NOPENGLDRV OFF)       # no desktop GL on the web
+  # XOpenGLDrv and OpenGLDrv/UTGLR (through USE_GL4ES) come from the option defaults above. NOpenGLESDrv is
+  # forced with set(), because option() only supplies a default and a cached OFF would win.
   set(BUILD_NOPENGLESDRV ON)
   set(BUILD_NULLSOUNDDRV ON)      # SoundDrv's silent audio subsystem
   set(BUILD_NOPENALDRV ON)        # OpenAL Soft + libxmp; the launcher selects it
   add_definitions(-DASM=0)        # Core/Render use their portable (non-x86) code paths
   # -pthread at compile time too: it defines __EMSCRIPTEN_PTHREADS__, which the threaded code paths are guarded
-  # on (NSDLViewport's WebGL context creation, appRequestExit), and gives every
+  # on (NSDLViewport's WebGL context creation, XOpenGL's entry-point resolver, appRequestExit), and gives every
   # object, the fetched trees included, the atomics a shared-memory link expects.
   add_compile_options(-pthread)
   # The SDL2 port at compile time too: <SDL2/SDL.h> exists in the Emscripten cache only once the port is
@@ -70,12 +89,16 @@ endif()
 # Android: the playable client as one shared library, libUnreal.so, loaded by the Gradle project's SDLActivity
 # (Android/). USE_SDL OFF is the headless ucc-bin of the android-*-ucc presets, which this block leaves alone.
 # SDL2 is fetched and built shared beside it (the Dependencies section), openal-soft and libxmp link in
-# statically, and the render devices are NOpenGLESDrv (GLES 2), SoftDrv and NullDrv.
+# statically, and the render devices are XOpenGLDrv (GLES 3), OpenGLDrv/UTGLR through gl4es (GLES 2),
+# NOpenGLESDrv (GLES 2), SoftDrv and NullDrv.
 if(ANDROID AND USE_SDL)
   set(BUILD_STATIC ON)
   set(BUILD_EDITOR ON)            # a runtime dependency (see the option)
   set(BUILD_NOPENGLDRV OFF)       # no desktop GL on Android
   set(BUILD_NOPENGLESDRV ON)
+  set(BUILD_XOPENGLDRV ON)
+  set(USE_GL4ES ON)
+  set(BUILD_UTGLR ON)
   set(BUILD_SOFTDRV ON)
   set(BUILD_NULLDRV ON)
   set(BUILD_NULLSOUNDDRV ON)
@@ -312,6 +335,35 @@ if(USE_SDL)
 endif()
 
 
+# The XOpenGLDrv and OpenGLDrv/UTGLR sources are fetched from their forks at configure time; the in-tree build
+# glue (Source/XOpenGLDrv, Source/OpenGLDrv) compiles them from XOPENGL_SOURCE_DIR / UTGLR_SOURCE_DIR. Neither
+# repo has a root CMakeLists.txt, so FetchContent_MakeAvailable only populates. To build a local checkout:
+#     cmake --preset native -DFETCHCONTENT_SOURCE_DIR_XOPENGLDRV=<path> -DFETCHCONTENT_SOURCE_DIR_UTGLR=<path>
+# GIT_TAG defaults to a branch; pin *_GIT_TAG to a commit for a reproducible build.
+if(BUILD_XOPENGLDRV)
+  set(XOPENGL_GIT_REPOSITORY "https://github.com/10-p/XOpenGLDrv.git" CACHE STRING "XOpenGLDrv git repo (OldUnreal fork)")
+  set(XOPENGL_GIT_TAG "ufront" CACHE STRING "XOpenGLDrv git tag/branch/commit")
+  include(FetchContent)
+  message(STATUS "XOpenGLDrv: fetching ${XOPENGL_GIT_REPOSITORY}@${XOPENGL_GIT_TAG}")
+  FetchContent_Declare(XOpenGLDrv
+    GIT_REPOSITORY "${XOPENGL_GIT_REPOSITORY}" GIT_TAG "${XOPENGL_GIT_TAG}" GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(XOpenGLDrv)
+  set(XOPENGL_SOURCE_DIR "${xopengldrv_SOURCE_DIR}")
+  message(STATUS "XOpenGLDrv: source = ${XOPENGL_SOURCE_DIR}")
+endif()
+
+if(BUILD_UTGLR)
+  set(UTGLR_GIT_REPOSITORY "https://github.com/10-p/utglr-copy.git" CACHE STRING "OpenGLDrv/UTGLR git repo (Dohnal drop + our port)")
+  set(UTGLR_GIT_TAG "main" CACHE STRING "OpenGLDrv/UTGLR git tag/branch/commit")
+  include(FetchContent)
+  message(STATUS "OpenGLDrv/UTGLR: fetching ${UTGLR_GIT_REPOSITORY}@${UTGLR_GIT_TAG}")
+  FetchContent_Declare(utglr
+    GIT_REPOSITORY "${UTGLR_GIT_REPOSITORY}" GIT_TAG "${UTGLR_GIT_TAG}" GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(utglr)
+  set(UTGLR_SOURCE_DIR "${utglr_SOURCE_DIR}")
+  message(STATUS "OpenGLDrv/UTGLR: source = ${UTGLR_SOURCE_DIR}")
+endif()
+
 # Subprojects
 
 set(INSTALL_TARGETS Core Engine Render IpDrv Fire UPak)
@@ -352,6 +404,51 @@ if(USE_SDL)
   list(APPEND INSTALL_TARGETS NSDLDrv)
 endif()
 
+# Static builds link every driver under --whole-archive. NOpenGLDrv, NOpenGLESDrv and XOpenGLDrv each carry a glad:
+# Thirdparty/glad and Thirdparty/glad_es give theirs private prefixes (glad_symbol_prefix.h), and on the web
+# NOpenGLESDrv compiles none (Emscripten links the GLES2 entry points), so they co-link.
+
+if(BUILD_UTGLR)
+  # gl4es (desktop GL -> GLES2) for OpenGLDrv/UTGLR on a GLES context (the web, Android), fetched when USE_GL4ES
+  # or on Emscripten; GL4ES_SOURCE_DIR names a local checkout. See Source/OpenGLDrv/PORTING.md.
+  if(USE_GL4ES OR EMSCRIPTEN)
+    set(GL4ES_SOURCE_DIR "" CACHE PATH "Local gl4es checkout (vanilla or fork). Empty => fetch from git.")
+    set(GL4ES_GIT_REPOSITORY "https://github.com/10-p/gl4es.git" CACHE STRING "gl4es git repo (the 10-p fork)")
+    set(GL4ES_GIT_TAG "ufront" CACHE STRING "gl4es git tag/branch/commit to fetch")
+    include(FetchContent)
+    if(GL4ES_SOURCE_DIR)
+      message(STATUS "gl4es: using local source ${GL4ES_SOURCE_DIR}")
+      FetchContent_Declare(GL4ES SOURCE_DIR "${GL4ES_SOURCE_DIR}")
+    else()
+      message(STATUS "gl4es: fetching ${GL4ES_GIT_REPOSITORY}@${GL4ES_GIT_TAG}")
+      FetchContent_Declare(GL4ES GIT_REPOSITORY "${GL4ES_GIT_REPOSITORY}" GIT_TAG "${GL4ES_GIT_TAG}" GIT_SHALLOW TRUE)
+    endif()
+    # Static lib, GLES2 target, no X11/EGL (NSDLDrv owns the context), explicit init.
+    set(NOX11 ON CACHE BOOL "" FORCE)
+    set(NOEGL ON CACHE BOOL "" FORCE)
+    set(STATICLIB ON CACHE BOOL "" FORCE)
+    set(DEFAULT_ES 2 CACHE STRING "" FORCE)
+    set(NO_INIT_CONSTRUCTOR ON CACHE BOOL "" FORCE)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)  # gl4es' old cmake_minimum_required vs CMake 4.x
+    FetchContent_MakeAvailable(GL4ES)
+    unset(CMAKE_POLICY_VERSION_MINIMUM)
+    if(NOT TARGET GL)
+      message(FATAL_ERROR "gl4es: expected static target 'GL' was not created.")
+    endif()
+    # gl4es hardcodes its archive output; redirect per build dir so native/wasm don't collide.
+    set_target_properties(GL PROPERTIES
+      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+    if(NOT TARGET gl4es::GL)
+      add_library(gl4es::GL ALIAS GL)  # namespaced handle; never silently falls back to system -lGL
+    endif()
+  endif()
+
+  # Build glue lives in-tree (Source/OpenGLDrv); it compiles/includes from ${UTGLR_SOURCE_DIR} (fetched).
+  add_subdirectory(OpenGLDrv)
+  list(APPEND INSTALL_TARGETS OpenGLDrv)
+endif()
+
 if(BUILD_NOPENGLDRV)
   add_subdirectory(NOpenGLDrv)
   list(APPEND INSTALL_TARGETS NOpenGLDrv)
@@ -360,6 +457,13 @@ endif()
 if(BUILD_NOPENGLESDRV)
   add_subdirectory(NOpenGLESDrv)
   list(APPEND INSTALL_TARGETS NOpenGLESDrv)
+endif()
+
+# XOpenGLDrv (OldUnreal; WebGL 2 / GLES3 on the web); see Source/XOpenGLDrv/ENGINE_CHANGES.md.
+if(BUILD_XOPENGLDRV)
+  # Build glue lives in-tree (Source/XOpenGLDrv); it compiles/includes from ${XOPENGL_SOURCE_DIR} (fetched).
+  add_subdirectory(XOpenGLDrv)
+  list(APPEND INSTALL_TARGETS XOpenGLDrv)
 endif()
 
 # SoftDrv: Epic's v400 CPU rasterizer, selected with -SOFTWARERENDERER.

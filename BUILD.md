@@ -34,7 +34,7 @@ cmake --preset windows   && cmake --build --preset windows   -j"$(nproc)"
 Every preset is `BUILD_STATIC`: all packages link into one executable (`--whole-archive`, `UNREAL_STATIC`), and
 `appGetDllHandle` resolves a package through the internal export table (`Source/Core/Src/UnStaticExports.cpp`) instead of
 `dlopen`/`LoadLibrary`. Every preset builds the stripped, GUI-less Editor package, which game content needs at run
-time. The playable presets have SoftDrv and NullDrv beside the GL renderer. `ucc` (the dedicated server, `make`, the
+time. The playable presets have SoftDrv and NullDrv beside the GL renderers. `ucc` (the dedicated server, `make`, the
 other commandlets) is built on every native target.
 
 ## CMake options
@@ -50,12 +50,15 @@ other commandlets) is built on every native target.
 | `USE_SDL` | ON | the SDL2 client and the game; OFF (the `android-*-ucc` presets) builds `ucc` alone |
 | `BUILD_EDITOR` | ON | the Editor package |
 | `BUILD_NOPENGLDRV`, `BUILD_NOPENGLESDRV`, `BUILD_SOFTDRV`, `BUILD_NULLDRV` | OFF, ON, ON, ON (the Windows presets have `BUILD_NOPENGLDRV` ON and `BUILD_NOPENGLESDRV` OFF) | render devices |
+| `BUILD_XOPENGLDRV`, `BUILD_UTGLR` | OFF, OFF (ON in every playable preset) | the fetched render devices: XOpenGLDrv and OpenGLDrv/UTGLR |
+| `USE_GL4ES` | OFF (ON on the web and Android) | build UTGLR against gl4es (desktop GL → GLES2); implies `BUILD_UTGLR` |
 | `BUILD_NOPENALDRV`, `BUILD_NULLSOUNDDRV` | ON, ON | audio devices (OpenAL, silent) |
 | `LOW_MEMORY` | OFF | compile for size, with smaller caches (no preset sets it) |
 | `SOFTDRV_MAX_SCREEN` | 4096 (8192 on the web presets) | the bound of SoftDrv's screen-sized tables |
 
 The web (`if(EMSCRIPTEN)` in `Source/CMakeLists.txt`) forces its own set: static, SDL, Editor, NOpenGLESDrv,
-SoftDrv, NullDrv, NOpenALDrv, the null audio device, no NOpenGLDrv, `ASM=0`, `-pthread` at compile time.
+SoftDrv, NullDrv, NOpenALDrv, the null audio device, no NOpenGLDrv, `ASM=0`, `-pthread` at compile time; XOpenGLDrv
+and UTGLR (through gl4es) are on by default there.
 
 ## Fetched libraries
 
@@ -64,6 +67,13 @@ The first configure of a preset fetches:
 - openal-soft from [10-p/openal-soft-web](https://github.com/10-p/openal-soft-web), branch `ufront/web`
   (`Source/cmake/OpenALSoft.cmake`): static on the web, a shared `libopenal.so.1` on native Linux;
 - libxmp `libxmp-4.7.1` (`Source/NOpenALDrv/CMakeLists.txt`; `LIBXMP_SOURCE_DIR` points at a local checkout);
+- XOpenGLDrv from [10-p/XOpenGLDrv](https://github.com/10-p/XOpenGLDrv), branch `ufront` (`XOPENGL_GIT_REPOSITORY`,
+  `XOPENGL_GIT_TAG`), and its texture encoders, etcpak and ARM's astc-encoder, at pinned commits (`ETCPAK_GIT_TAG`,
+  `ASTCENC_GIT_TAG`); the build glue and notes are in `Source/XOpenGLDrv`;
+- UTGLR from [10-p/utglr-copy](https://github.com/10-p/utglr-copy), branch `main` (`UTGLR_GIT_REPOSITORY`,
+  `UTGLR_GIT_TAG`), with its build glue and notes in `Source/OpenGLDrv`;
+- gl4es from [10-p/gl4es](https://github.com/10-p/gl4es), branch `ufront`, for UTGLR on the web and Android
+  (`GL4ES_GIT_REPOSITORY`, `GL4ES_GIT_TAG`; `GL4ES_SOURCE_DIR` points at a local checkout);
 - for `windows` when cross-compiling: SDL2 2.32.10's MinGW binaries and OpenAL Soft 1.25.2's Windows binaries,
   hash-pinned (`Source/cmake/SDL2Mingw.cmake`, `Source/cmake/OpenALMingw.cmake`).
 
@@ -98,9 +108,11 @@ fetched libraries, the main link flags and the files' checksums. The frontend's 
   optional proxynet module (`ue_proxynet_abi.h`, `proxynet-shim.js`: ProxyNetDrv's transport). They are
   `--js-library` inputs of the link, with `Source/Unreal/msaa-backbuffer.js`. The engine exports
   `ue_exec_command`, which runs a console command and returns its output.
-- **Rendering.** NOpenGLESDrv runs its GLES2 calls on WebGL 2. Its antialiasing (`NumAASamples`) is a
+- **Rendering.** NOpenGLESDrv runs its GLES2 calls on WebGL 2, and so does UTGLR through gl4es
+  (`Source/OpenGLDrv/WEB-INTEGRATION.md`); their antialiasing (`NumAASamples`; UTGLR's `UseAA` too) is a
   multisampled replacement for Emscripten's emulated back buffer (`msaa-backbuffer.js`), resolved at the present
-  and before any read of framebuffer 0. `Source/Unreal/offscreen-depth24.sh` rewrites the
+  and before any read of framebuffer 0. XOpenGLDrv draws with GLES 3 and multisamples framebuffers of its own
+  (`Source/XOpenGLDrv/WEB_INTEGRATION.md`). `Source/Unreal/offscreen-depth24.sh` rewrites the
   emitted loader so that emulated framebuffer has 24-bit depth and a stencil, and fails the build if the
   expected rewrites are not found.
 - **Exceptions.** The engine's objects are compiled without exception support, so on the web a throw is never
@@ -199,7 +211,7 @@ unshare -rn <repo>/tools/dev/census/play.sh <tree> -NOPENGLESRENDERER "DmDeck16?
 - The GCC runtime and winpthread link statically, so the exe imports only system DLLs and `OpenAL32.dll`, which
   the build copies beside it. `ucc.exe` is the console program.
 - `Source/Unreal/Src/Res/LaunchRes.rc` finds its icon beside itself (the build passes that directory to windres).
-- Renderers: NOpenGLDrv (the default), SoftDrv and NullDrv. NOpenGLESDrv is not built (`BUILD_NOPENGLESDRV` is
+- Renderers: NOpenGLDrv (the default), XOpenGLDrv and UTGLR through the system `opengl32`, SoftDrv and NullDrv. NOpenGLESDrv is not built (`BUILD_NOPENGLESDRV` is
   off in both presets): a GLES2 context on Windows needs ANGLE's `libEGL.dll`/`libGLESv2.dll` beside the exe. An ini
   or a saved choice that names it starts on NOpenGLDrv (`persisted render device ... -> preference order` in the
   log).
@@ -243,6 +255,7 @@ cd Android
 adb install -r app/build/outputs/apk/release/app-release.apk
 #   -Psdl2Dir=<dir>       a local SDL2 checkout (or SDL2_SOURCE_DIR)
 #   -PunrealAbis=x86_64   a test APK for one ABI (a comma-separated list) instead of all three
+#   -PxopenglDir=<dir>    a local XOpenGLDrv checkout (or XOPENGL_SOURCE_DIR)
 #   -PnativeDebug         the engine at the Gradle variant's own build type (-O0 for debug)
 ```
 
@@ -258,7 +271,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   reading the game folder in place from shared storage asks for All files access from Android 11, the storage
   permission before).
 - `if(ANDROID AND USE_SDL)` in `Source/CMakeLists.txt` forces the set: static, SDL, Editor, NOpenGLESDrv (the device's OpenGL
-  ES 2 through SDL's EGL), SoftDrv, NullDrv, NOpenALDrv, the null audio device, no NOpenGLDrv, `ASM=0`,
+  ES 2 through SDL's EGL), XOpenGLDrv (OpenGL ES 3), UTGLR through gl4es (OpenGL ES 2), SoftDrv, NullDrv, NOpenALDrv, the null audio device, no NOpenGLDrv, `ASM=0`,
   `-fno-delete-null-pointer-checks`. The arm64 compiler builds the 64-bit (LP64) engine (above), the armeabi-v7a one
   the 32-bit engine.
 - SDL2: one checkout for SDL's C library (`Source/cmake/SDL2Android.cmake` builds it shared, handed the checkout as
@@ -291,8 +304,8 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   (`GameActivity.applyRenderScale`, `SurfaceHolder.setFixedSize`): the compositor scales it to the screen and the
   engine sees a window of that size. SDL's surface view (`FrameSurface`) scales every touch and mouse position from
   the screen to that surface before SDL reads it, so a position lands where it is drawn at every scale.
-  The launcher's renderer selection, at the bottom of its page (the game's choice, then NOpenGLES and Software; Null
-  for debugging), adds that render device's `-*RENDERER` switch after any command line the launcher was started
+  The launcher's renderer selection, at the bottom of its page (the game's choice, then NOpenGLES, XOpenGL, UTGLR and
+  Software; Null for debugging), adds that render device's `-*RENDERER` switch after any command line the launcher was started
   with. The game keeps the device it last started with, also under "The game's choice": a device whose GPU draws the
   default wrong is switched once.
 - The log goes to logcat: every `Unreal.log` line under the tag `Unreal`, what is printed to stdout under
@@ -354,11 +367,11 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
 ## Run-time behaviour shared with the other engines
 
 - **Render devices.** `-NOPENGLRENDERER` (native and Windows), `-NOPENGLESRENDERER` (Linux, the web and Android),
-  `-SOFTWARERENDERER`, `-NULLRENDERER` pick the device before `Engine->Init`; a switch whose device initializes is
+  `-XOPENGLRENDERER`, `-UTGLRRENDERER`, `-SOFTWARERENDERER`, `-NULLRENDERER` pick the device before `Engine->Init`; a switch whose device initializes is
   saved as the player's choice (`[Engine.Engine] ufrontUserRenderDevice`). Without a switch the saved device is used
-  when it is in the build and is a hardware default or the player's choice, else the preference order: NOpenGLDrv on
-  Windows; NOpenGLESDrv, then NOpenGLDrv on native Linux; NOpenGLESDrv on the web and Android. The web, native and
-  Android `Default.ini` name NOpenGLESDrv. A device that cannot
+  when it is in the build and is a hardware default or the player's choice, else the first of NOpenGLESDrv,
+  NOpenGLDrv, XOpenGLDrv and UTGLR that the build has: NOpenGLDrv on Windows, NOpenGLESDrv elsewhere. The web, native
+  and Android `Default.ini` name NOpenGLESDrv. A device that cannot
   start (a window or GL context the driver cannot give; no WebGL context in the browser; a failed Init) gives way to
   SoftDrv for the rest of the run, in a window without GL (`Render device <device> cannot start: falling back to
   SoftDrv.SoftwareRenderDevice for this run`, once), and `ToggleFullscreen` keeps SoftDrv. Nothing is written to the
@@ -375,9 +388,10 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   the mode and keeps its size in `FullscreenViewportX/Y`. Leaving fullscreen gives the window back its size. The web and Android
   builds do not read the key.
 - **Antialiasing and anisotropic filtering.** NOpenGLESDrv and NOpenGLDrv have `NumAASamples` (default 4; 0 or 1 is
-  off) and `MaxAnisotropy` (default 16, clamped to the driver's maximum). Natively NSDLViewport asks for the
-  device's sample count when it creates the window. Log lines: `GLES2:`/`OpenGL: antialiasing <n>x
-  (multisampled window|multisampled back buffer)` or `… antialiasing off`.
+  off) and `MaxAnisotropy` (default 16, clamped to the driver's maximum), UTGLR the same two and the switch `UseAA`.
+  Natively NSDLViewport asks for the device's sample count when it creates the window. Log lines: `GLES2:`/`OpenGL:
+  antialiasing <n>x (multisampled window|multisampled back buffer)` or `… antialiasing off`; UTGLR on the web: `AA: <n>x
+  multisampled back buffer` or `AA: off`. XOpenGLDrv (`UseAA`, `NumAASamples`) multisamples framebuffers of its own.
 - **AutoFOV.** `[ufront.AutoFOV]` `AutoFOV` (0 off, 1 Hor+, 2 Adaptive, the default), `ReferenceAspect`,
   `WeaponScale`; `[AutoFOV]` log lines with `-UFRONTLOG`.
 - **`-UFRONTLOG`.** Also logs the port's diagnostic and repeated lines (`GUfrontLog`): the `[AutoFOV]` lines, the

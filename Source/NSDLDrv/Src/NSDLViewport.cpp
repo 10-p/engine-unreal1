@@ -286,16 +286,21 @@ void UNSDLViewport::UpdateWindowFrame()
 
 #ifndef __EMSCRIPTEN__
 //
-// The sample count a render device asks for: its NumAASamples as the ini sets it (read from the class's default
-// object); 0 for a device without the option.
+// The sample count a render device asks of the window's surface: its NumAASamples as the ini sets it (read from the
+// class's default object); 0 for a device without the option, or with its UseAA off.
 //
 static INT RenderDeviceAASamples( const TCHAR* Device )
 {
 	UClass* Class = Device[0] ? UObject::StaticLoadClass( URenderDevice::StaticClass(), NULL, Device, NULL, LOAD_NoWarn, NULL ) : NULL;
-	if( Class )
-		for( TFieldIterator<UIntProperty> It( Class ); It; ++It )
-			if( appStricmp( It->GetName(), TEXT("NumAASamples") )==0 )
-				return *(INT*)( (BYTE*)Class->GetDefaultObject() + It->Offset );
+	if( !Class )
+		return 0;
+	const BYTE* Defaults = (BYTE*)Class->GetDefaultObject();
+	for( TFieldIterator<UBoolProperty> It( Class ); It; ++It )
+		if( appStricmp( It->GetName(), TEXT("UseAA") )==0 && !( *(BITFIELD*)( Defaults + It->Offset ) & It->BitMask ) )
+			return 0;
+	for( TFieldIterator<UIntProperty> It( Class ); It; ++It )
+		if( appStricmp( It->GetName(), TEXT("NumAASamples") )==0 )
+			return *(INT*)( Defaults + It->Offset );
 	return 0;
 }
 #endif
@@ -312,7 +317,8 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 	UBOOL DoOpenGL=0;
 	UBOOL NoHard=ParseParam( appCmdLine(), "nohard" );
 	SDL_GLprofile GLProfile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-	// The web and Android context's GLES major: 3 (WebGL 2) on the web, 2 on Android.
+	// The web and Android context's GLES major (3 = WebGL 2 / GLES 3, 2 = GLES 2): on the web every GL device gets
+	// WebGL 2; on Android XOpenGLDrv gets GLES 3 and the others GLES 2. Set from the device name below.
 	INT WebGLESMajor = 2;
 	INT AASamples = 0;	// the multisampling asked of the window's GL surface
 
@@ -367,12 +373,17 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 		}
 		if( DoOpenGL && Temp.InStr(TEXT("GLES")) != INDEX_NONE )
 			GLProfile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
+		// XOpenGLDrv needs a GLES3 / WebGL 2 context, and multisamples framebuffers of its own.
+		const UBOOL IsXOpenGL = DoOpenGL && Temp.InStr(TEXT("XOPENGL")) != INDEX_NONE;
+		if( IsXOpenGL )
+			WebGLESMajor = 3;
 #ifdef __EMSCRIPTEN__
-		// WebGL 2: NOpenGLESDrv's GLES2 calls run on it unchanged, and its antialiasing needs it (msaa-backbuffer.js).
+		// WebGL 2 for every GL device: NOpenGLESDrv's and gl4es's (OpenGLDrv/UTGLR) GLES2 calls run on it unchanged,
+		// and their antialiasing needs it (msaa-backbuffer.js).
 		if( DoOpenGL )
 			WebGLESMajor = 3;
 #else
-		if( DoOpenGL )
+		if( DoOpenGL && !IsXOpenGL )
 			AASamples = RenderDeviceAASamples( *Temp );
 #endif
 	}
@@ -434,7 +445,8 @@ void UNSDLViewport::OpenWindow( PTRINT InParentWindow, UBOOL Temporary, INT NewX
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES );
 #elif defined(__ANDROID__)
-			// Android has GLES only: GLES 2.0 for NOpenGLESDrv, with a 24-bit depth buffer (SDL's default asks for 16).
+			// Android has GLES only: GLES 3.0 for XOpenGLDrv, GLES 2.0 for NOpenGLESDrv and OpenGLDrv/UTGLR's gl4es
+			// (WebGLESMajor, from the device name above), with a 24-bit depth buffer (SDL's default asks for 16).
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, WebGLESMajor );
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 0 );
 			SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES );

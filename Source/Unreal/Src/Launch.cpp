@@ -356,6 +356,8 @@ static const FRenderSwitch GRenderSwitches[] =
 {
 	{ TEXT("NOPENGLRENDERER"),   TEXT("NOpenGLDrv.NOpenGLRenderDevice") },
 	{ TEXT("NOPENGLESRENDERER"), TEXT("NOpenGLESDrv.NOpenGLESRenderDevice") },
+	{ TEXT("XOPENGLRENDERER"),   TEXT("XOpenGLDrv.XOpenGLRenderDevice") },
+	{ TEXT("UTGLRRENDERER"),     TEXT("OpenGLDrv.OpenGLRenderDevice") },
 	// -SOFTWARERENDERER: Epic's CPU rasterizer through its portable C paths.
 	{ TEXT("SOFTWARERENDERER"),  TEXT("SoftDrv.SoftwareRenderDevice") },
 	// -NULLRENDERER: a render device that draws nothing and needs no GL context (headless runs). It is not in
@@ -367,6 +369,8 @@ static const TCHAR* GRenderPreference[] =
 {
 	TEXT("NOpenGLESDrv.NOpenGLESRenderDevice"),
 	TEXT("NOpenGLDrv.NOpenGLRenderDevice"),
+	TEXT("XOpenGLDrv.XOpenGLRenderDevice"),
+	TEXT("OpenGLDrv.OpenGLRenderDevice"),
 };
 // The class a -*RENDERER switch requested (empty if none) — persisted after a successful Init().
 static FString GRequestedRenderDevice;
@@ -538,7 +542,26 @@ static UEngine* InitEngine()
 	// The stats logging ends in appCreateProc, a fork/exec of a batcher an app does not carry.
 	GConfig->SetString( TEXT("Engine.GameInfo"),           TEXT("bWorldLog"), TEXT("False") );
 	GConfig->SetString( TEXT("Engine.GameInfo"),           TEXT("bLocalLog"), TEXT("False") );
+	// gl4es, OpenGLDrv/UTGLR's GL layer, reads these when the device starts it: no precompiled-shader archive in the
+	// home folder, and on the emulator, whose GLES translator corrupts GL_BGRA uploads, BGRA swizzled by gl4es.
+	setenv( "LIBGL_NOPSA", "1", 1 );
+	{
+		char Qemu[PROP_VALUE_MAX] = {0}, Hardware[PROP_VALUE_MAX] = {0};
+		__system_property_get( "ro.kernel.qemu", Qemu );
+		__system_property_get( "ro.hardware", Hardware );
+		if( Qemu[0]=='1' || strstr( Hardware, "goldfish" ) || strstr( Hardware, "ranchu" ) )
+		{
+			debugf( TEXT("OpenGLDrv: Android emulator detected -> LIBGL_NOBGRA=1 (gl4es swizzles BGRA uploads)") );
+			setenv( "LIBGL_NOBGRA", "1", 1 );
+		}
+	}
 #endif
+#ifdef UE_HAS_GL4ES
+	// Read by gl4es when OpenGLDrv starts it: a new fixed-function program is built in the background where the
+	// context can tell a link is done without waiting; until then a draw that needs it uses a stand-in or is skipped.
+	setenv( "LIBGL_ASYNCPROGRAMS", "1", 1 );
+#endif
+
 	// Replace the subsystems the ini names but this build lacks (the retail WinDrv.WindowsClient and
 	// Galaxy.GalaxyAudioSubsystem), before Engine->Init() loads them. Each list is best real driver first.
 	{
