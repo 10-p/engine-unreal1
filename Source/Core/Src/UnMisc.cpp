@@ -1553,12 +1553,19 @@ CORE_API const TCHAR* LocalizeGeneral( const ANSICHAR* Key, const TCHAR* Package
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a setting stays as it is now: the folders of the game and of its logs, while playing on a server, and always the
-// section that says what a server may do.
+// Whether a section is [ufront.Servers], which is set in the ini file only: the config cache writes nothing to it.
+//
+CORE_API UBOOL appIsServerSection( const TCHAR* Section )
+{
+	return appStricmp( Section, TEXT("ufront.Servers") )==0;
+}
+
+//
+// Whether a setting stays as it is now: the folders of the game and of its logs, while playing on a server.
 //
 CORE_API UBOOL appIsLockedSetting( const TCHAR* Section, const TCHAR* Key )
 {
-	if( !GOriginalServerScripts && appStricmp( Section, TEXT("ufront.Servers") )==0 )
+	if( appIsServerSection( Section ) )
 		return 1;
 	return appServerScript()
 	&&	(	appStricmp( Section, TEXT("Core.System") )==0

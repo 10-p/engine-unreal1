@@ -410,8 +410,8 @@ was (`NOpenALDrv: output paused (the app is in the background)` / `output resume
   https, ftp or mailto and has no spaces, quotes or `<`, `>`, `|`. Servers are not limited, nor is a client that has only
   met installed packages once it has left.
 - **The original rules for servers.** `[ufront.Servers]` of `Unreal.ini`, read once at the start.
-  `OriginalServerScripts=True`: none of the limits above, nor those of `RELAUNCH` below, as in v226; while it is False
-  the game itself never writes this section. `OriginalServerSaves=True`: a game on a server can be saved.
+  `OriginalServerScripts=True`: none of the limits above, nor those of `RELAUNCH` below, as in v226.
+  `OriginalServerSaves=True`: a game on a server can be saved. The game itself never writes this section.
 - **New connections.** A server on UDP takes 60 new connections per address and minute, then ignores that address until
   the minute is over: `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (0 or no key is 60, a negative value no limit).
 - **Status queries.** A server's query port gives an address 8 answers at once and then one a second, and 100 a second in

@@ -105,6 +105,7 @@ class FConfigCacheIni : public FConfigCache, public TMap<FString,FConfigFile>
 public:
 	// Basic functions.
 	FString SystemIni, UserIni;
+	FConfigSection Nowhere;	// takes what is written to a section that is set in the file only
 	FConfigCacheIni()
 	{}
 	~FConfigCacheIni()
@@ -203,6 +204,11 @@ public:
 	TMultiMap<FString,FString>* GetSectionPrivate( const TCHAR* Section, UBOOL Force, UBOOL Const, const TCHAR* Filename )
 	{
 		guard(FConfigCacheIni::GetSectionPrivate);
+		if( (Force || !Const) && appIsServerSection( Section ) )
+		{
+			Nowhere.Empty();
+			return &Nowhere;
+		}
 		FConfigFile* File = Find( Filename, Force );
 		if( !File )
 			return NULL;
@@ -239,6 +245,8 @@ public:
 	void EmptySection( const TCHAR* Section, const TCHAR* Filename )
 	{
 		guard(FConfigCacheIni::EmptySection);
+		if( appIsServerSection( Section ) )
+			return;
 		FConfigFile* File = Find( Filename, 0 );
 		if( File )
 		{
