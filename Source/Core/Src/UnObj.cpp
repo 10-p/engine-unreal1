@@ -2279,7 +2279,7 @@ public:
 //
 // Save one specific object into an Unrealfile.
 //
-UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLevelFlags, const char* Filename, UBOOL NoWarn )
+UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLevelFlags, const char* Filename, UBOOL NoWarn, UBOOL KeepLoader )
 {
 	guard(FObjectManager::SavePackage);
 	check(InParent);
@@ -2311,11 +2311,12 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 	GSystem->StatusUpdatef( 0, 0, LocalizeProgress("Saving"), Filename );
 	UBOOL Success = 0;
 
-	// If we have a load-linker for the package, unload it.
+	// If we have a load-linker for the package, unload it. With KeepLoader one of another file stays: a network
+	// connection numbers the objects by it.
 	guard(UncacheLoader);
 	for( INT i=0; i<Loaders.Num(); i++ )
 	{
-		if( GetLoader(i)->LinkerRoot==InParent )
+		if( GetLoader(i)->LinkerRoot==InParent && !(KeepLoader && appStricmp( GetLoader(i)->Filename, Filename )!=0) )
 		{
 			debugf( NAME_Log, "Uncaching loader for: %s", GetLoader(i)->Filename );
 			delete Loaders(i);

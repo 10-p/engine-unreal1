@@ -416,6 +416,33 @@ void ULevel::CleanupDestroyed( UBOOL bForce )
 	if( GIsEditor )
 		return;
 
+	// A path that loses an end goes away, out of the lists of the points that stay as well.
+	guard(CleanupPaths);
+	UBOOL Lost=0;
+	for( INT i=0; i<ReachSpecs.Num(); i++ )
+	{
+		FReachSpec& Spec = ReachSpecs(i);
+		if( (Spec.Start && Spec.Start->bDeleteMe) || (Spec.End && Spec.End->bDeleteMe) )
+		{
+			Spec.Start = Spec.End = NULL;
+			Lost       = 1;
+		}
+	}
+	for( INT i=0; i<Num() && Lost; i++ )
+	{
+		ANavigationPoint* Nav = Cast<ANavigationPoint>( Actors(i) );
+		INT* Lists[] = { Nav ? Nav->Paths : NULL, Nav ? Nav->upstreamPaths : NULL, Nav ? Nav->PrunedPaths : NULL };
+		for( INT j=0; Nav && j<ARRAY_COUNT(Lists); j++ )
+			for( INT From=0, To=0; From<ARRAY_COUNT(Nav->Paths); From++ )
+			{
+				const INT iSpec = Lists[j][From];
+				Lists[j][From]  = -1;
+				if( !ReachSpecs.IsValidIndex(iSpec) || ReachSpecs(iSpec).End )
+					Lists[j][To++] = iSpec;
+			}
+	}
+	unguard;
+
 	guard(FinishDestroyedActors);
 	while( FirstDeleted!=NULL )
 	{

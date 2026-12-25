@@ -1315,7 +1315,7 @@ void UGameEngine::SaveGame( INT Position )
 		delete GLevel->BrushTracker;
 	}
 	GLevel->CleanupDestroyed( 1 );
-	if( GObj.SavePackage( GLevel->GetParent(), GLevel, 0, Filename ) )
+	if( GObj.SavePackage( GLevel->GetParent(), GLevel, 0, Filename, 0, GLevel->NetDriver!=NULL ) )
 	{
 		// Copy the hub stack.
 		INT i;

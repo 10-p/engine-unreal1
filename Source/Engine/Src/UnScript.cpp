@@ -2053,6 +2053,9 @@ UBOOL AActor::ProcessRemoteFunction( UFunction* Function, void* Parms, FFrame* S
 	}
 	else if( Level->NetMode==NM_Client )
 	{
+		// A saved game of a client has no server.
+		if( !XLevel->NetDriver )
+			return Absorb;
 		Connection = XLevel->NetDriver->ServerConnection;
 		check(Connection);
 		Ch = Connection->GetActorChannel( this );
