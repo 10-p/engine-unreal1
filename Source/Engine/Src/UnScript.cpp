@@ -1533,6 +1533,8 @@ UBOOL AActor::ProcessRemoteFunction( UFunction* Function, void* Parms, FFrame* S
 
 	// Get the connection.
 	UBOOL           IsServer   = Level->NetMode==NM_DedicatedServer || Level->NetMode==NM_ListenServer;
+	if( !IsServer && !GetLevel()->NetDriver ) // a saved game of a client has no server
+		return Absorb;
 	UNetConnection* Connection = IsServer ? ClientConnection : GetLevel()->NetDriver->ServerConnection;
 	check(Connection);
 

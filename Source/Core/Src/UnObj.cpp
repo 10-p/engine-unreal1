@@ -2692,7 +2692,7 @@ public:
 //
 // Save one specific object into an Unrealfile.
 //
-UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags, const TCHAR* Filename, FOutputDevice* Error, ULinkerLoad* Conform )
+UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags, const TCHAR* Filename, FOutputDevice* Error, ULinkerLoad* Conform, UBOOL KeepLoader )
 {
 	guard(UObject::SavePackage);
 	check(InOuter);
@@ -2725,8 +2725,16 @@ UBOOL UObject::SavePackage( UObject* InOuter, UObject* Base, DWORD TopLevelFlags
 	GWarn->StatusUpdatef( 0, 0, TEXT("%s"), *FillText( LocalizeProgress("Saving"), Filename ) );
 	UBOOL Success = 0;
 
-	// If we have a loader for the package, unload it to prevent conflicts.
-	ResetLoaders( InOuter, 0, 1 );
+	// If we have a loader for the package, unload it to prevent conflicts. With KeepLoader one of another file stays,
+	// without its lazy data: a network connection numbers the objects by it.
+	ULinkerLoad* Kept = NULL;
+	for( INT i=0; i<GObjLoaders.Num() && KeepLoader; i++ )
+		if( GetLoader(i)->LinkerRoot==InOuter && GetLoader(i)->Filename!=Filename )
+			Kept = GetLoader(i);
+	if( Kept )
+		Kept->DetachAllLazyLoaders( 1 );
+	else
+		ResetLoaders( InOuter, 0, 1 );
 
 	// Untag all objects and names.
 	guard(Untag);

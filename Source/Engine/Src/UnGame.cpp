@@ -1815,7 +1815,7 @@ void UGameEngine::SaveGame( INT Position )
 		GLevel->BrushTracker = NULL;
 	}
 	GLevel->CleanupDestroyed( 1 );
-	if( SavePackage( GLevel->GetOuter(), GLevel, 0, Filename, GLog ) )
+	if( SavePackage( GLevel->GetOuter(), GLevel, 0, Filename, GLog, NULL, GLevel->NetDriver!=NULL ) )
 	{
 		CopyHubStack( INDEX_NONE, Position, GLevel->GetLevelInfo()->HubStackLevel );
 	}
