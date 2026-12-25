@@ -1471,7 +1471,7 @@ UBOOL FObjectManager::Exec( const char* Cmd, FOutputDevice* Out )
 				while( *Str==' ' )
 					Str++;
 				if( appIsLockedSection( Property->GetOwnerClass()->GetPathName() ) )
-					Out->Logf( NAME_ExecWarning, "%s cannot be changed while playing on a server or after one has sent a package", PropertyName );
+					Out->Logf( NAME_ExecWarning, "%s cannot be changed: see [ufront.Servers] in the ini", PropertyName );
 				else
 					GObj.GlobalSetProperty( Str, Class, Property, Property->Offset, 1 );
 			}
@@ -2288,7 +2288,7 @@ UBOOL FObjectManager::SavePackage( UObject* InParent, UObject* Base, DWORD TopLe
 
 	// The level of a server is not kept: its script would come back with it in a later game.
 	UPackage* Package = Cast<UPackage>( InParent );
-	if( !GIsEditor && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
+	if( !GIsEditor && !GOriginalServerSaves && (GIsRemoteClient || (Package && (Package->PackageFlags & PKG_Unsecure))) )
 	{
 		debugf( NAME_Log, "A server's level is not saved" );
 		return 0;

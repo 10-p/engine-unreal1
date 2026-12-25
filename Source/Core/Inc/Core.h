@@ -118,6 +118,8 @@ CORE_API extern UBOOL					GIsEditor;
 CORE_API extern UBOOL					GIsClient;
 CORE_API extern UBOOL					GIsRemoteClient;
 CORE_API UBOOL appServerScript();
+CORE_API extern UBOOL					GOriginalServerScripts;
+CORE_API extern UBOOL					GOriginalServerSaves;
 CORE_API extern INT GInputCommands;	// Above 0 while the commands of a key or an alias run.
 CORE_API UBOOL appServerPackage( const char* Filename );
 CORE_API extern UBOOL					GIsServer;

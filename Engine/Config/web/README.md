@@ -18,7 +18,7 @@ Every default ini this repo ships opens with a section of its own:
 
 ```ini
 [ConfigVersion]
-Version=1
+Version=2
 ```
 
 `appInit` makes a player's `Unreal.ini` as a byte copy of `Default.ini` on the first run and never refreshes it, so the
@@ -41,3 +41,4 @@ whitespace-only changes do not bump. The frontend's `ini-config-version` pre-com
 | Version | What a player on the version before lacks |
 |---------|-------------------------------------------|
 | 1 | The defaults when the number was introduced: an `Unreal.ini` without the section may lack any of them. |
+| 2 | `[ufront.Servers]`, the original rules for servers. Without the section all of them are off. |

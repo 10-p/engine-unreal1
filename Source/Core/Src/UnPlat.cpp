@@ -234,7 +234,7 @@ UBOOL FGlobalPlatform::Exec( const char* Cmd, FOutputDevice* Out )
 	}
 	else if( ParseCommand( &Cmd, "RELAUNCH" ) )
 	{
-		if( GIsRemoteClient || GInputCommands>0 )
+		if( !GOriginalServerScripts && (GIsRemoteClient || GInputCommands>0) )
 		{
 			Out->Logf( "RELAUNCH is not available while playing on a server, or from a key." );
 			return 1;
@@ -635,6 +635,8 @@ void appInit()
 	// Init config cache.
 	GConfigCache.Init( Ini );
 	appMarkConfigVersion( Ini );
+	GetConfigBool( "ufront.Servers", "OriginalServerScripts", GOriginalServerScripts, Ini );
+	GetConfigBool( "ufront.Servers", "OriginalServerSaves", GOriginalServerSaves, Ini );
 	appApplyIniOverrides();
 
 	// Language.
@@ -1103,11 +1105,14 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a section stays as it is now: the one of the game's folders, while playing on a server.
+// Whether a section stays as it is now: the one of the game's folders, while playing on a server, and always the one that
+// says what a server may do.
 //
 CORE_API UBOOL appIsLockedSection( const char* Section )
 {
-	return appServerScript() && appStricmp( Section, "Core.System" )==0;
+	return
+		(!GOriginalServerScripts && appStricmp( Section, "ufront.Servers" )==0)
+	||	(appServerScript() && appStricmp( Section, "Core.System" )==0);
 }
 
 //
@@ -1117,6 +1122,11 @@ CORE_API UBOOL appIsLockedSection( const char* Section )
 CORE_API void appRelaunchParms( const char* Parms, char* Result, INT Size )
 {
 	guard(appRelaunchParms);
+	if( GOriginalServerScripts )
+	{
+		appStrncpy( Result, Parms, Size );
+		return;
+	}
 	char Ini[256];
 	if( !Parse( appCmdLine(), "INI=", Ini, ARRAY_COUNT(Ini) ) )
 		appSprintf( Ini, "%s.ini", appPackage() );
