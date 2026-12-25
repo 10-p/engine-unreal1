@@ -1105,13 +1105,13 @@ void appLaunchURL( const char* URL, const char* Parms, char* Error256 )
 -----------------------------------------------------------------------------*/
 
 //
-// Whether a section stays as it is now: the one of the game's folders, while playing on a server, and always the one that
-// says what a server may do.
+// Whether a section stays as it is now: the one of the game's folders, while playing on a server, and always
+// [ufront.Servers], which is set in the ini file only.
 //
 CORE_API UBOOL appIsLockedSection( const char* Section )
 {
 	return
-		(!GOriginalServerScripts && appStricmp( Section, "ufront.Servers" )==0)
+		appStricmp( Section, "ufront.Servers" )==0
 	||	(appServerScript() && appStricmp( Section, "Core.System" )==0);
 }
 
