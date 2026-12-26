@@ -25,6 +25,9 @@ class UScriptOverrides : public UObject
 {
 public:
 	void execLadderWinParams( FFrame& Stack, RESULT_DECL );
+	void execNewGameCreated( FFrame& Stack, RESULT_DECL );
+	void execNewGameOK( FFrame& Stack, RESULT_DECL );
+	void RunOwnScript( UFunction* Function );
 };
 
 //
@@ -117,6 +120,119 @@ static UBOOL CheckLadderWinParams( UFunction* Function )
 }
 
 /*-----------------------------------------------------------------------------
+	UMenu.UMenuNewGameClientWindow, Unreal Gold's.
+-----------------------------------------------------------------------------*/
+
+// The window's script has two games, Unreal and Return to Na Pali. The campaigns that .int files announce
+// follow in its list: Object=(Name=Game.Game,Class=Class,MetaClass=UnrealShare.SinglePlayer,
+// Description="<map>;[<picture>;]<title>"). Each item carries its map as its second value.
+
+// The two functions, and the byte offsets of the window's GameCombo, Games and StartMaps, found when they are bound.
+static UFunction* GNewGameCreated=NULL;
+static UFunction* GNewGameOK=NULL;
+static INT GNewGameCombo=-1, GNewGameTitles=-1, GNewGameMaps=-1;
+
+// Runs the script that a function without parameters has in its package.
+void UScriptOverrides::RunOwnScript( UFunction* Function )
+{
+	guard(UScriptOverrides::RunOwnScript);
+	FFrame Frame( this, Function, 0, appAlloca(Function->PropertiesSize) );
+	appMemzero( Frame.Locals, Function->PropertiesSize );
+	ProcessInternal( Frame, NULL );
+	for( UProperty* P=Function->ConstructorLink; P; P=P->ConstructorLinkNext )
+		P->DestroyValue( Frame.Locals + P->Offset );
+	unguard;
+}
+
+static void AddCampaign( UObject* Combo, const FString& Title, const FString& Map )
+{
+	guard(AddCampaign);
+	struct { FString S, S2; INT SortWeight; } Parms;
+	Parms.S          = Title;
+	Parms.S2         = Map;
+	Parms.SortWeight = 0;
+	Combo->ProcessEvent( Combo->FindFunctionChecked(TEXT("AddItem")), &Parms );
+	unguard;
+}
+
+//
+// function Created(): the window as its script makes it, then its list made again with the campaigns.
+//
+void UScriptOverrides::execNewGameCreated( FFrame& Stack, RESULT_DECL )
+{
+	guard(UScriptOverrides::execNewGameCreated);
+	P_FINISH;
+	RunOwnScript( GNewGameCreated );
+	UObject* Combo  = *(UObject**)((BYTE*)this + GNewGameCombo);
+	FString* Titles = (FString*)((BYTE*)this + GNewGameTitles);
+	FString* Maps   = (FString*)((BYTE*)this + GNewGameMaps);
+	if( !Combo )
+		return;
+	Combo->ProcessEvent( Combo->FindFunctionChecked(TEXT("Clear")), NULL );
+	AddCampaign( Combo, Titles[0], Maps[0] );
+	TCHAR File[256];
+	if( appFindPackageFile( *Maps[1], NULL, File ) )
+		AddCampaign( Combo, Titles[1], Maps[1] );
+	TArray<FRegistryObjectInfo> List;
+	UClass* SinglePlayer = FindObject<UClass>( ANY_PACKAGE, TEXT("SinglePlayer") );
+	if( SinglePlayer )
+		GetRegistryObjects( List, UClass::StaticClass(), SinglePlayer, 0 );
+	for( INT i=0; i<List.Num(); i++ )
+	{
+		FString Title = List(i).Description;
+		INT Cut = Title.InStr( TEXT(";") );
+		if( appStricmp( *List(i).Object, TEXT("Game.Game") )!=0 || Cut<=0 )
+			continue;
+		FString Map = Title.Left( Cut );
+		for( ; Cut>=0; Cut=Title.InStr( TEXT(";") ) )
+			Title = Title.Mid( Cut+1 );
+		AddCampaign( Combo, Title, Map );
+	}
+	INT First = 0;
+	Combo->ProcessEvent( Combo->FindFunctionChecked(TEXT("SetSelectedIndex")), &First );
+	unguardexec;
+}
+
+//
+// function OKClicked(): the script starts the first game's map, which is now the chosen one's.
+//
+void UScriptOverrides::execNewGameOK( FFrame& Stack, RESULT_DECL )
+{
+	guard(UScriptOverrides::execNewGameOK);
+	P_FINISH;
+	UObject* Combo = *(UObject**)((BYTE*)this + GNewGameCombo);
+	if( Combo )
+	{
+		FString Map;
+		Combo->ProcessEvent( Combo->FindFunctionChecked(TEXT("GetValue2")), &Map );
+		if( Map.Len() )
+			*(FString*)((BYTE*)this + GNewGameMaps) = Map;
+		INT First = 0;
+		Combo->ProcessEvent( Combo->FindFunctionChecked(TEXT("SetSelectedIndex")), &First );
+	}
+	RunOwnScript( GNewGameOK );
+	unguardexec;
+}
+
+// The window class has the list and the two arrays of two that the C++ uses, and the functions no parameters.
+static UBOOL CheckNewGame( UFunction* Function )
+{
+	guard(CheckNewGame);
+	UClass* Class = Function->GetOwnerClass();
+	UObjectProperty* Combo  = FindField<UObjectProperty>( Class, TEXT("GameCombo") );
+	UStrProperty*    Titles = FindField<UStrProperty>( Class, TEXT("Games") );
+	UStrProperty*    Maps   = FindField<UStrProperty>( Class, TEXT("StartMaps") );
+	if( Function->ParmsSize!=0 || !Combo || !Titles || !Maps || Titles->ArrayDim!=2 || Maps->ArrayDim!=2 )
+		return 0;
+	GNewGameCombo  = Combo->Offset;
+	GNewGameTitles = Titles->Offset;
+	GNewGameMaps   = Maps->Offset;
+	(appStricmp( Function->GetName(), TEXT("Created") )==0 ? GNewGameCreated : GNewGameOK) = Function;
+	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	The overrides.
 -----------------------------------------------------------------------------*/
 
@@ -138,6 +254,13 @@ static const FScriptOverride GScriptOverrides[] =
 	{ TEXT("UTMenu"), TEXT("UTLadderStub"), TEXT("SetupWinParams"), 316, 0x8659E580,
 	  CheckLadderWinParams, (Native)&UScriptOverrides::execLadderWinParams,
 	  TEXT("the ladder windows take the largest 4:3 box that fits the menus, at most 1024x768") },
+	// Unreal Gold's UMenu.u.
+	{ TEXT("UMenu"), TEXT("UMenuNewGameClientWindow"), TEXT("Created"), 547, 0xDE4C41E9,
+	  CheckNewGame, (Native)&UScriptOverrides::execNewGameCreated,
+	  TEXT("the New Game window lists the campaigns of the .int files") },
+	{ TEXT("UMenu"), TEXT("UMenuNewGameClientWindow"), TEXT("OKClicked"), 112, 0xE94090AC,
+	  CheckNewGame, (Native)&UScriptOverrides::execNewGameOK,
+	  TEXT("and starts the chosen one") },
 };
 
 // The function's export as stored in its package file, read from the file (the linker's own reader is left alone).

@@ -35,6 +35,20 @@ enum EAIFunctions
 	AI_PollWaitForLanding = 528,
 };
 
+//
+// The classes that .int files announce for a class. Game.Game is none: a line with that name describes a campaign
+// (UnScriptOverride.cpp reads it), and the classic New Game menu asks for the same entry until its class loads.
+//
+static void GetIntClasses( TArray<FRegistryObjectInfo>& List, UClass* MetaClass )
+{
+	guard(GetIntClasses);
+	UObject::GetRegistryObjects( List, UClass::StaticClass(), MetaClass, 0 );
+	for( INT i=List.Num()-1; i>=0; i-- )
+		if( appStricmp( *List(i).Object, TEXT("Game.Game") )==0 )
+			List.Remove( i );
+	unguard;
+}
+
 void AActor::execGetNextInt( FFrame& Stack, RESULT_DECL )
 {
 	guard(AActor::execGetNextInt);
@@ -46,7 +60,7 @@ void AActor::execGetNextInt( FFrame& Stack, RESULT_DECL )
 	UClass* TempClass = FindObjectChecked<UClass>( ANY_PACKAGE, *ClassName );
 
 	TArray<FRegistryObjectInfo> List;
-	GetRegistryObjects( List, UClass::StaticClass(), TempClass, 0 );
+	GetIntClasses( List, TempClass );
 
 	*(FString*)Result = (CurrentInt<List.Num()) ? List(CurrentInt).Object : TEXT("");
 
@@ -66,7 +80,7 @@ void AActor::execGetNextIntDesc( FFrame& Stack, RESULT_DECL )
 	UClass* TempClass = FindObjectChecked<UClass>( ANY_PACKAGE, *ClassName );
 
 	TArray<FRegistryObjectInfo> List;
-	GetRegistryObjects( List, UClass::StaticClass(), TempClass, 0 );
+	GetIntClasses( List, TempClass );
 
 	*EntryName = (CurrentInt<List.Num()) ? List(CurrentInt).Object : TEXT("");
 	*Description = (CurrentInt<List.Num()) ? List(CurrentInt).Description : TEXT("");
