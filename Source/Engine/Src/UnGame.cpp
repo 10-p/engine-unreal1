@@ -227,8 +227,20 @@ void UGameEngine::Init()
 		// Create viewport.
 		UViewport* Viewport = Client->NewViewport( NAME_None );
 
-		// Create console.
-		UClass* ConsoleClass = StaticLoadClass( UConsole::StaticClass(), NULL, TEXT("ini:Engine.Engine.Console"), NULL, LOAD_NoFail, NULL );
+		// Create console. The default one, UMenu's desktop, is in an Unreal Gold install and not in a v226 patch's,
+		// whose menu is UBrowser's console.
+		const TCHAR* ConsoleName = TEXT("ini:Engine.Engine.Console");
+		FString Configured, Package;
+		TCHAR Found[256];
+		if
+		(	GConfig->GetString( TEXT("Engine.Engine"), TEXT("Console"), Configured )
+		&&	Configured.Split( TEXT("."), &Package, NULL )
+		&&	!appFindPackageFile( *Package, NULL, Found ) )
+		{
+			ConsoleName = TEXT("UBrowser.UBrowserConsole");
+			debugf( NAME_Init, TEXT("Console %s is not installed: using %s"), *Configured, ConsoleName );
+		}
+		UClass* ConsoleClass = StaticLoadClass( UConsole::StaticClass(), NULL, ConsoleName, NULL, LOAD_NoFail, NULL );
 		Viewport->Console = ConstructObject<UConsole>( ConsoleClass );
 		Viewport->Console->_Init( Viewport );
 

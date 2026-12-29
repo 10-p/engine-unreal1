@@ -19,7 +19,7 @@ Every default ini this repo ships opens with a section of its own:
 
 ```ini
 [ConfigVersion]
-Version=7
+Version=8
 ```
 
 `appInit` makes a player's `Unreal.ini` as a byte copy of `Default.ini` on the first run and never refreshes it, so the
@@ -46,5 +46,6 @@ whitespace-only changes do not bump. The frontend's `ini-config-version` pre-com
 | 3 | `[ufront.Servers]`, the original rules for servers. Without the section all of them are off. |
 | 4 | `[XOpenGLDrv.XOpenGLRenderDevice]` and `[OpenGLDrv.OpenGLRenderDevice]`, the settings of XOpenGL and UTGLR. Without them each takes its compiled defaults: UTGLR without antialiasing, trilinear and anisotropic filtering. |
 | 5 | `GameRenderDevice` in `[Engine.Engine]` names XOpenGL: an ini from before keeps its renderer. |
-| 6 | On the web, `Console=UMenu.UnrealConsole` in `[Engine.Engine]` and UMenu's sections: Unreal Gold's menus. An ini from before keeps the classic menu. Natively a v226 install has no `UMenu.u`, so the classic menu is the default. |
+| 6 | On the web, `Console=UMenu.UnrealConsole` in `[Engine.Engine]` and UMenu's sections: Unreal Gold's menus. An ini from before keeps the classic menu. |
 | 7 | On the web, `LANTabName=UBrowserLAN` in `[UBrowser.UBrowserMainClientWindow]`: Find LAN Games opens the LAN page. |
+| 8 | Natively, what 6 and 7 brought to the web: the desktop is the default menu. An install without `UMenu.u` (v226's patch, not Unreal Gold) starts with the classic menu whatever the ini names. |
