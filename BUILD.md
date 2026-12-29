@@ -494,6 +494,6 @@ files and `Engine/Config/{Default,DefUser}.ini`, and a `README.txt` for its plat
 engine binary, that each Windows exe imports only system DLLs, that `meta.json` names the commit built and that the
 APK packages all three ABIs and is signed with the key the job made; and uploads each platform's release archive,
 the APK (`unreal-<version>-android-test.apk`, `assembleRelease` signed with that throwaway key: it cannot update an
-installed release) and the web build for 7 days. The version is `package.py version`'s. A push to `main` also
+installed release) and the web build for 2 days. The version is `package.py version`'s. A push to `main` also
 replaces the rolling `latest` release with those files and the packer's notes. CI does not run the game, and it makes
 no versioned release.
