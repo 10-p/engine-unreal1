@@ -488,7 +488,7 @@ files and `Engine/Config/{Default,DefUser}.ini`, and a `README.txt` for its plat
 
 ## CI
 
-`.github/workflows/build.yml` runs on every push and pull request. It checks the generated inis
+`.github/workflows/build.yml` runs on every push and pull request, and on demand. It checks the generated inis
 (`tools/dev/sync-*-ini.py --check`) and `release/release.json`; builds `native` and `native64` (in an
 `ubuntu:24.04` container), `windows` and `windows64`, `wasm` and the Android APK; checks that each Linux build is one
 engine binary, that each Windows exe imports only system DLLs, that `meta.json` names the commit built and that the
