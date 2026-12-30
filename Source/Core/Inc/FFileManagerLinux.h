@@ -27,10 +27,13 @@ public:
 	,	Error			( InError )
 	,	Size			( InSize )
 	,	Pos				( 0 )
+	,	FilePos			( 0 )
 	,	BufferBase		( 0 )
 	,	BufferCount		( 0 )
 	{
 		guard(FArchiveFileReader::FArchiveFileReader);
+		// The buffer here is the only one.
+		setvbuf( File, NULL, _IONBF, 0 );
 		fseek( File, 0, SEEK_SET );
 		ArIsLoading = ArIsPersistent = 1;
 		unguard;
@@ -42,33 +45,25 @@ public:
 			Close();
 		unguard;
 	}
+	// The hint, an object's size, is no limit: the next object is mostly the one behind it in the file.
 	void Precache( INT HintCount )
 	{
 		guardSlow(FArchiveFileReader::Precache);
-		checkSlow(Pos==BufferBase+BufferCount);
-		BufferBase = Pos;
-		BufferCount = Min( Min( HintCount, (INT)(ARRAY_COUNT(Buffer) - (Pos&(ARRAY_COUNT(Buffer)-1))) ), Size-Pos );
-		if( fread( Buffer, BufferCount, 1, File )!=1 && BufferCount!=0 )
-		{
-			ArIsError = 1;
-			Error->Logf( TEXT("fread failed: BufferCount=%i Error=%i"), BufferCount, ferror(File) );
+		if( Pos>=BufferBase && Pos<BufferBase+BufferCount )
 			return;
-		}
+		BufferBase  = Pos;
+		BufferCount = Min( (INT)(ARRAY_COUNT(Buffer) - (Pos&(ARRAY_COUNT(Buffer)-1))), Size-Pos );
+		if( !ReadFile( Buffer, BufferCount ) )
+			BufferCount = 0;
 		unguardSlow;
 	}
+	// The buffer stays: a place in it is read from there.
 	void Seek( INT InPos )
 	{
 		guard(FArchiveFileReader::Seek);
 		check(InPos>=0);
 		check(InPos<=Size);
-		if( fseek(File,InPos,SEEK_SET) )
-		{
-			ArIsError = 1;
-			Error->Logf( TEXT("seek Failed %i/%i: %i %i"), InPos, Size, Pos, ferror(File) );
-		}
-		Pos         = InPos;
-		BufferBase  = Pos;
-		BufferCount = 0;
+		Pos = InPos;
 		unguard;
 	}
 	INT Tell()
@@ -93,18 +88,13 @@ public:
 		guardSlow(FArchiveFileReader::Serialize);
 		while( Length>0 )
 		{
-			INT Copy = Min( Length, BufferBase+BufferCount-Pos );
-			if( Copy==0 )
+			INT Copy = Pos>=BufferBase ? Min( Length, BufferBase+BufferCount-Pos ) : 0;
+			if( Copy<=0 )
 			{
 				if( Length >= ARRAY_COUNT(Buffer) )
 				{
-					if( fread( V, Length, 1, File )!=1 )
-					{
-						ArIsError = 1;
-						Error->Logf( TEXT("fread failed: Length=%i Error=%i"), Length, ferror(File) );
-					}
+					ReadFile( V, Length );
 					Pos += Length;
-					BufferBase += Length;
 					return;
 				}
 				Precache( MAXINT );
@@ -125,13 +115,36 @@ public:
 		unguardSlow;
 	}
 protected:
+	// Count bytes from Pos on.
+	UBOOL ReadFile( void* V, INT Count )
+	{
+		if( Count<=0 )
+			return 1;
+		if( FilePos!=Pos && fseek( File, Pos, SEEK_SET ) )
+		{
+			ArIsError = 1;
+			FilePos   = -1;
+			Error->Logf( TEXT("seek Failed %i/%i: %i"), Pos, Size, ferror(File) );
+			return 0;
+		}
+		if( fread( V, Count, 1, File )!=1 )
+		{
+			ArIsError = 1;
+			FilePos   = -1;
+			Error->Logf( TEXT("fread failed: Count=%i Error=%i"), Count, ferror(File) );
+			return 0;
+		}
+		FilePos = Pos+Count;
+		return 1;
+	}
 	FILE*			File;
 	FOutputDevice*	Error;
 	INT				Size;
 	INT				Pos;
+	INT				FilePos;		// where the next fread starts; -1: unknown
 	INT				BufferBase;
 	INT				BufferCount;
-	BYTE			Buffer[1024];
+	BYTE			Buffer[4096];
 };
 class FArchiveFileWriter : public FArchive
 {
