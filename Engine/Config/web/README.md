@@ -19,7 +19,7 @@ Every default ini this repo ships opens with a section of its own:
 
 ```ini
 [ConfigVersion]
-Version=8
+Version=9
 ```
 
 `appInit` makes a player's `Unreal.ini` as a byte copy of `Default.ini` on the first run and never refreshes it, so the
@@ -49,3 +49,4 @@ whitespace-only changes do not bump. The frontend's `ini-config-version` pre-com
 | 6 | On the web, `Console=UMenu.UnrealConsole` in `[Engine.Engine]` and UMenu's sections: Unreal Gold's menus. An ini from before keeps the classic menu. |
 | 7 | On the web, `LANTabName=UBrowserLAN` in `[UBrowser.UBrowserMainClientWindow]`: Find LAN Games opens the LAN page. |
 | 8 | Natively, what 6 and 7 brought to the web: the desktop is the default menu. An install without `UMenu.u` (v226's patch, not Unreal Gold) starts with the classic menu whatever the ini names. |
+| 9 | `GUIScale=2` in `[UMenu.UMenuRootWindow]`: the menus and their text twice as large (the Video menu's Font Size). An ini from before keeps 1. |
