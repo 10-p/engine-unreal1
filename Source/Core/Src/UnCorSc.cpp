@@ -3735,9 +3735,9 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 		}
 		Stack.Code++;
 
-		// Execute the code.
+		// Execute the code: ProcessInternal, or a wrapping override (UnScriptOverride.cpp).
 		if( !SkipIt )
-			ProcessInternal( NewStack, Result );
+			(this->*Function->Func)( NewStack, Result );
 
 		// Copy back outparms.
 		while( --Out >= Outs )

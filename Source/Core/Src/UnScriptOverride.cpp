@@ -8,6 +8,9 @@
 	script `native` function is: callers' bytecode is unchanged, and a mod's or another release's version of the
 	function keeps its own script. Overrides are for client-side functions called from script only (no
 	replication, no ProcessEvent).
+
+	An override that wraps its function (bWraps) runs the function's own script itself, on the frame it is given: the
+	function is not made a native, and the engine may call it as an event.
 =============================================================================*/
 
 #include "CorePrivate.h"
@@ -27,6 +30,7 @@ public:
 	void execLadderWinParams( FFrame& Stack, RESULT_DECL );
 	void execNewGameCreated( FFrame& Stack, RESULT_DECL );
 	void execNewGameOK( FFrame& Stack, RESULT_DECL );
+	void execPlayerInput( FFrame& Stack, RESULT_DECL );
 	void RunOwnScript( UFunction* Function );
 };
 
@@ -233,6 +237,45 @@ static UBOOL CheckNewGame( UFunction* Function )
 }
 
 /*-----------------------------------------------------------------------------
+	Engine.PlayerPawn.PlayerInput.
+-----------------------------------------------------------------------------*/
+
+// Where a PlayerPawn has SmoothMouseX, SmoothMouseY and bMaxMouseSmoothing, found when the override is bound.
+static INT           GSmoothMouseX=-1, GSmoothMouseY=-1;
+static UBoolProperty* GMaxMouseSmoothing=NULL;
+
+//
+// event PlayerInput( float DeltaTime ): the script averages the mouse with SmoothMouseX and SmoothMouseY, the frame
+// before's, and takes it as it moved where they are zero. With bMaxMouseSmoothing, an input option, the average stays.
+//
+void UScriptOverrides::execPlayerInput( FFrame& Stack, RESULT_DECL )
+{
+	guardSlow(UScriptOverrides::execPlayerInput);
+	if( !(*(BITFIELD*)((BYTE*)this + GMaxMouseSmoothing->Offset) & GMaxMouseSmoothing->BitMask) )
+	{
+		*(FLOAT*)((BYTE*)this + GSmoothMouseX) = 0.f;
+		*(FLOAT*)((BYTE*)this + GSmoothMouseY) = 0.f;
+	}
+	ProcessInternal( Stack, Result );
+	unguardSlow;
+}
+
+static UBOOL CheckPlayerInput( UFunction* Function )
+{
+	guard(CheckPlayerInput);
+	UClass* Class = Function->GetOwnerClass();
+	UFloatProperty* X = FindField<UFloatProperty>( Class, TEXT("SmoothMouseX") );
+	UFloatProperty* Y = FindField<UFloatProperty>( Class, TEXT("SmoothMouseY") );
+	GMaxMouseSmoothing = FindField<UBoolProperty>( Class, TEXT("bMaxMouseSmoothing") );
+	if( !X || !Y || !GMaxMouseSmoothing )
+		return 0;
+	GSmoothMouseX = X->Offset;
+	GSmoothMouseY = Y->Offset;
+	return 1;
+	unguard;
+}
+
+/*-----------------------------------------------------------------------------
 	The overrides.
 -----------------------------------------------------------------------------*/
 
@@ -246,6 +289,7 @@ struct FScriptOverride
 	UBOOL			(*Check)( UFunction* Function );	// the parameters (and what the C++ needs from them)
 	Native			Func;			// the C++
 	const TCHAR*	What;			// for the log line
+	UBOOL			bWraps;			// the C++ runs the function's own script
 };
 
 static const FScriptOverride GScriptOverrides[] =
@@ -261,6 +305,10 @@ static const FScriptOverride GScriptOverrides[] =
 	{ TEXT("UMenu"), TEXT("UMenuNewGameClientWindow"), TEXT("OKClicked"), 112, 0xE94090AC,
 	  CheckNewGame, (Native)&UScriptOverrides::execNewGameOK,
 	  TEXT("and starts the chosen one") },
+	// v226's Engine.u, Unreal Gold's too.
+	{ TEXT("Engine"), TEXT("PlayerPawn"), TEXT("PlayerInput"), 1204, 0xD9BD016C,
+	  CheckPlayerInput, (Native)&UScriptOverrides::execPlayerInput,
+	  TEXT("the view turns by what the mouse moved, unless bMaxMouseSmoothing is on"), 1 },
 };
 
 // The function's export as stored in its package file, read from the file (the linker's own reader is left alone).
@@ -329,7 +377,8 @@ UBOOL BindScriptOverride( UFunction* Function )
 			debugf( NAME_Init, TEXT("ufront: %s keeps its script: its parameters are not the listed ones"), Function->GetFullName() );
 			return 0;
 		}
-		Function->FunctionFlags |= FUNC_Native;
+		if( !Entry.bWraps )
+			Function->FunctionFlags |= FUNC_Native;
 		Function->Func = Entry.Func;
 		debugf( NAME_Init, TEXT("ufront: %s runs as C++: %s"), Function->GetFullName(), Entry.What );
 		return 1;
